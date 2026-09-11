@@ -1,0 +1,154 @@
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from historian.config import Settings
+
+
+def valid_settings(**overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "database_url": "postgresql://historian:password@localhost:5432/historian",
+        "api_key": "test-secret",
+        "provider_config_path": Path("providers.json"),
+        "mcp_allowed_hosts": ["localhost"],
+    }
+    values.update(overrides)
+    return Settings.model_validate(values)
+
+
+def test_settings_defaults_are_locked() -> None:
+    settings = valid_settings()
+
+    assert settings.bootstrap_start == datetime(2020, 1, 1, tzinfo=UTC)
+    assert settings.raw_trade_retention_days == 3
+    assert settings.archive_monthly_max_bytes == 536_870_912
+    assert settings.archive_hard_max_bytes == 2_147_483_648
+    assert settings.archive_min_free_bytes == 536_870_912
+    assert settings.archive_min_free_ratio == 0.05
+    assert settings.archive_max_parallel_downloads == 1
+    assert settings.statistics_retention_days == {
+        "PT1M": None,
+        "PT1H": None,
+        "P1D": None,
+        "P1W": None,
+        "P1M": None,
+        "P1Y": None,
+    }
+    assert settings.statistics_retention_batch_rows == 5000
+    assert settings.statistics_retention_interval_seconds == 3600
+
+
+@pytest.mark.parametrize("days", [0, 8])
+def test_raw_trade_retention_must_be_between_one_and_seven(days: int) -> None:
+    with pytest.raises(ValidationError):
+        valid_settings(raw_trade_retention_days=days)
+
+
+@pytest.mark.parametrize("ratio", [0, 1, -0.1, 1.1])
+def test_archive_free_ratio_is_strictly_between_zero_and_one(ratio: float) -> None:
+    with pytest.raises(ValidationError):
+        valid_settings(archive_min_free_ratio=ratio)
+
+
+def test_statistics_retention_requires_exact_duration_keys() -> None:
+    with pytest.raises(ValidationError):
+        valid_settings(statistics_retention_days={"PT1M": 90})
+
+
+def test_statistics_retention_rejects_non_positive_ttl() -> None:
+    retention = valid_settings().statistics_retention_days.copy()
+    retention["PT1M"] = 0
+    with pytest.raises(ValidationError):
+        valid_settings(statistics_retention_days=retention)
+
+
+def test_statistics_retention_parent_cannot_expire_before_child() -> None:
+    retention = {
+        "PT1M": 90,
+        "PT1H": 30,
+        "P1D": None,
+        "P1W": None,
+        "P1M": None,
+        "P1Y": None,
+    }
+    with pytest.raises(ValidationError):
+        valid_settings(statistics_retention_days=retention)
+
+
+def test_production_statistics_retention_profile_is_valid() -> None:
+    retention = {
+        "PT1M": 90,
+        "PT1H": 730,
+        "P1D": None,
+        "P1W": None,
+        "P1M": None,
+        "P1Y": None,
+    }
+    settings = valid_settings(statistics_retention_days=retention)
+    assert settings.statistics_retention_days == retention
+
+
+def test_pool_bounds_and_archive_caps_are_validated() -> None:
+    with pytest.raises(ValidationError):
+        valid_settings(db_pool_min_size=11, db_pool_max_size=10)
+    with pytest.raises(ValidationError):
+        valid_settings(archive_monthly_max_bytes=3_000_000_000)
+    with pytest.raises(ValidationError):
+        valid_settings(archive_max_parallel_downloads=2)
+
+
+def test_required_strings_cannot_be_empty() -> None:
+    with pytest.raises(ValidationError):
+        valid_settings(api_key="")
+    with pytest.raises(ValidationError):
+        valid_settings(provider_config_path="")
+
+
+def test_database_url_accepts_unprefixed_environment_alias(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://historian:password@db/historian")
+    monkeypatch.setenv("HISTORIAN_API_KEY", "test-secret")
+    monkeypatch.setenv("HISTORIAN_PROVIDER_CONFIG_PATH", "providers.json")
+    monkeypatch.setenv("HISTORIAN_MCP_ALLOWED_HOSTS", '["localhost"]')
+
+    settings = Settings()  # type: ignore[call-arg]
+
+    assert settings.database_url.get_secret_value().endswith("@db/historian")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("api_port", 0),
+        ("db_pool_min_size", 0),
+        ("db_command_timeout_seconds", 0),
+        ("shutdown_timeout_seconds", 0),
+        ("archive_monthly_max_bytes", 0),
+        ("archive_hard_max_bytes", 0),
+        ("archive_min_free_bytes", 0),
+        ("statistics_pt1m_recompute_days", 0),
+        ("statistics_pt1h_recompute_days", 0),
+        ("statistics_retention_batch_rows", 0),
+        ("statistics_retention_interval_seconds", 0),
+        ("open_interest_poll_seconds", 0),
+    ],
+)
+def test_positive_settings_reject_zero(field: str, value: int) -> None:
+    with pytest.raises(ValidationError):
+        valid_settings(**{field: value})
+
+
+def test_bootstrap_start_must_be_timezone_aware() -> None:
+    with pytest.raises(ValidationError):
+        valid_settings(bootstrap_start=datetime(2020, 1, 1))
+
+
+def test_settings_repr_hides_secrets() -> None:
+    settings = valid_settings()
+    representation = repr(settings)
+
+    assert "test-secret" not in representation
+    assert "password" not in representation
