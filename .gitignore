@@ -5,6 +5,9 @@
 # Local implementation plans (maintained outside repository history)
 historian/document/
 
+# Isolated implementation worktrees
+.worktrees/
+
 # Secrets and local configuration
 .env
 .env.*
