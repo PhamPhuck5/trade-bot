@@ -1,0 +1,37 @@
+services:
+  timescaledb:
+    image: timescale/timescaledb-ha:pg17.10-ts2.29.2-all
+    environment:
+      POSTGRES_DB: historian
+      POSTGRES_USER: historian
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-historian-dev}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U historian -d historian"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    ports:
+      - "${HISTORIAN_DB_PORT:-5432}:5432"
+    volumes:
+      - historian-db:/home/postgres/pgdata/data
+
+  historian:
+    build: .
+    profiles: ["app"]
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://historian:${POSTGRES_PASSWORD:-historian-dev}@timescaledb:5432/historian
+      HISTORIAN_API_KEY: ${HISTORIAN_API_KEY:?set HISTORIAN_API_KEY}
+      HISTORIAN_PROVIDERS_FILE: /config/providers.json
+      HISTORIAN_MCP_ALLOWED_HOSTS: '["localhost","localhost:*","127.0.0.1","127.0.0.1:*","historian","historian:*"]'
+    volumes:
+      - ./providers.example.json:/config/providers.json:ro
+      - historian-archive:/data/archive-tmp
+      - historian-exports:/data/exports
+
+volumes:
+  historian-db:
+  historian-archive:
+  historian-exports:
