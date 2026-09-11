@@ -1,0 +1,122 @@
+"""Ordered application startup and bounded reverse-order shutdown."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+
+from fastapi import FastAPI
+
+from historian.config import Settings
+from historian.db.migrations import MigrationRunner, default_migration_directory
+from historian.db.pool import Database
+from historian.db.schema import verify_schema
+from historian.logging import configure_logging
+from historian.mcp.server import MountedMCP
+from historian.runtime.models import StartupPhase
+from historian.runtime.providers import ProviderRegistry, load_provider_configuration
+from historian.runtime.startup import StartupCoordinator
+from historian.runtime.supervisor import Supervisor
+
+RuntimeContextFactory = Callable[[], AbstractAsyncContextManager[object]]
+logger = logging.getLogger(__name__)
+
+
+def create_lifespan(
+    *,
+    settings: Settings,
+    provider_registry: ProviderRegistry,
+    runtime_contexts: Sequence[RuntimeContextFactory],
+    mounted_mcp: MountedMCP,
+) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        configure_logging(settings.log_level)
+        configuration = load_provider_configuration(settings.provider_config_path)
+        providers = provider_registry.build_all(configuration.providers, configuration.credentials)
+        readiness = app.state.readiness
+        database = Database(
+            settings.database_url.get_secret_value(),
+            min_size=settings.db_pool_min_size,
+            max_size=settings.db_pool_max_size,
+            command_timeout=settings.db_command_timeout_seconds,
+        )
+        supervisor = Supervisor()
+        app.state.database = database
+        app.state.supervisor = supervisor
+        for component in ("database", "schema", "mcp_runtime", "supervisor"):
+            await readiness.register_component(component, required=True)
+
+        try:
+            await readiness.set_startup_phase(StartupPhase.MIGRATING)
+            logger.info(
+                "database migration started",
+                extra={"event": "startup_migration_started", "startup_phase": "migrating"},
+            )
+            await database.connect()
+            await readiness.set_component("database", healthy=True)
+            async with database.acquire() as connection:
+                applied = await MigrationRunner(default_migration_directory()).run(connection)
+                for migration in applied:
+                    logger.info(
+                        "database migration applied",
+                        extra={
+                            "event": "startup_migration_applied",
+                            "startup_phase": "migrating",
+                            "migration_version": migration.version,
+                        },
+                    )
+                await verify_schema(connection)
+            logger.info(
+                "database migration completed",
+                extra={"event": "startup_migration_completed", "startup_phase": "migrating"},
+            )
+            await readiness.set_component("schema", healthy=True)
+            await readiness.set_startup_phase(StartupPhase.INITIALIZING)
+
+            async with AsyncExitStack() as stack:
+                await stack.enter_async_context(mounted_mcp.server.session_manager.run())
+                await readiness.set_component("mcp_runtime", healthy=True)
+                for context_factory in runtime_contexts:
+                    await stack.enter_async_context(context_factory())
+                await supervisor.start()
+                await readiness.set_component("supervisor", healthy=True)
+                coordinator = StartupCoordinator(
+                    providers,
+                    readiness,
+                    retry_initial_seconds=settings.provider_retry_initial_seconds,
+                    retry_max_seconds=settings.provider_retry_max_seconds,
+                    progress_log_interval_seconds=(settings.startup_progress_log_interval_seconds),
+                )
+                supervisor.create_task(coordinator.run(), name="startup-coordinator", critical=True)
+                try:
+                    yield
+                finally:
+                    await readiness.set_component(
+                        "mcp_runtime", healthy=False, reason_code="runtime_stopping"
+                    )
+                    await readiness.set_component(
+                        "supervisor", healthy=False, reason_code="runtime_stopping"
+                    )
+                    await supervisor.stop(timeout=settings.shutdown_timeout_seconds)
+        except BaseException:
+            await readiness.set_startup_phase(StartupPhase.FAILED)
+            raise
+        finally:
+            logger.info(
+                "startup shutdown started",
+                extra={"event": "startup_shutdown_started", "startup_phase": "stopping"},
+            )
+            await readiness.set_startup_phase(StartupPhase.STOPPING)
+            await readiness.set_component(
+                "supervisor", healthy=False, reason_code="runtime_stopping"
+            )
+            await supervisor.stop(timeout=settings.shutdown_timeout_seconds)
+            await database.close()
+            logger.info(
+                "startup shutdown completed",
+                extra={"event": "startup_shutdown_completed", "startup_phase": "stopping"},
+            )
+
+    return lifespan
