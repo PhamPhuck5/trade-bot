@@ -1,0 +1,171 @@
+"""Reversible readiness state derived from components and stream evidence."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+
+from historian.runtime.models import (
+    DataHealthSnapshot,
+    ReadinessSnapshot,
+    StartupPhase,
+    StreamPhase,
+    StreamProgress,
+    StreamRequirement,
+)
+
+
+class ReadinessRegistry:
+    def __init__(self, *, recovery_stable_seconds: int) -> None:
+        self._lock = asyncio.Lock()
+        self._components: dict[str, tuple[bool, bool, str | None]] = {}
+        self._requirements: dict[str, StreamRequirement] = {}
+        self._progress: dict[str, StreamProgress] = {}
+        self._stable_seconds = recovery_stable_seconds
+        self._clear_since: datetime | None = None
+        self._snapshot = ReadinessSnapshot(
+            ready=False,
+            startup_phase=StartupPhase.INITIALIZING,
+            checked_at=datetime.now(UTC),
+            blockers=("runtime_initializing",),
+            required_streams_current=0,
+            required_streams_total=0,
+            optional_streams_failed=0,
+        )
+
+    async def register_component(self, name: str, *, required: bool) -> None:
+        async with self._lock:
+            self._components[name] = (required, False, "component_initializing")
+            if required:
+                self._force_unready(f"component_unhealthy:{name}")
+
+    async def set_component(
+        self, name: str, *, healthy: bool, reason_code: str | None = None
+    ) -> None:
+        async with self._lock:
+            required = self._components.get(name, (True, False, None))[0]
+            self._components[name] = (required, healthy, reason_code)
+            if required and not healthy:
+                self._force_unready(reason_code or f"component_unhealthy:{name}")
+
+    async def register_stream(self, requirement: StreamRequirement) -> None:
+        async with self._lock:
+            if requirement.stream_key in self._requirements:
+                raise ValueError(f"duplicate stream key: {requirement.stream_key}")
+            self._requirements[requirement.stream_key] = requirement
+            if requirement.required_for_ready:
+                self._force_unready(f"stream_not_current:{requirement.stream_key}")
+
+    async def update_stream(self, stream_key: str, progress: StreamProgress) -> None:
+        async with self._lock:
+            if stream_key not in self._requirements:
+                raise KeyError(stream_key)
+            self._progress[stream_key] = progress
+            requirement = self._requirements[stream_key]
+            if requirement.required_for_ready and progress.phase in {
+                StreamPhase.FAILED,
+                StreamPhase.STALE,
+                StreamPhase.STOPPED,
+            }:
+                self._force_unready(progress.reason_code or f"stream_failed:{stream_key}")
+
+    async def set_startup_phase(self, phase: StartupPhase) -> None:
+        async with self._lock:
+            self._snapshot = ReadinessSnapshot(
+                ready=self._snapshot.ready,
+                startup_phase=phase,
+                checked_at=self._snapshot.checked_at,
+                blockers=self._snapshot.blockers,
+                required_streams_current=self._snapshot.required_streams_current,
+                required_streams_total=self._snapshot.required_streams_total,
+                optional_streams_failed=self._snapshot.optional_streams_failed,
+            )
+
+    async def evaluate(self, now: datetime) -> ReadinessSnapshot:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("readiness evaluation requires timezone-aware now")
+        async with self._lock:
+            blockers: list[str] = []
+            for name, (required, healthy, reason) in self._components.items():
+                if required and not healthy:
+                    blockers.append(reason or f"component_unhealthy:{name}")
+
+            required_total = 0
+            required_current = 0
+            optional_failed = 0
+            for key, requirement in self._requirements.items():
+                state = self._progress.get(key)
+                if not requirement.required_for_ready:
+                    if state is not None and state.phase in {StreamPhase.FAILED, StreamPhase.STALE}:
+                        optional_failed += 1
+                    continue
+                required_total += 1
+                if state is None or not (
+                    state.phase is StreamPhase.CURRENT
+                    and state.subscribed
+                    and state.first_valid_persisted
+                    and state.catchup_complete
+                    and state.committed_watermark is not None
+                ):
+                    blockers.append(f"stream_not_current:{key}")
+                    continue
+                lag = (now - state.committed_watermark).total_seconds()
+                if lag > requirement.max_lag_seconds + requirement.disconnect_grace_seconds:
+                    blockers.append(f"stream_stale:{key}")
+                    continue
+                required_current += 1
+
+            ready = self._snapshot.ready
+            if blockers:
+                ready = False
+                self._clear_since = None
+            elif not ready:
+                if self._clear_since is None:
+                    self._clear_since = now
+                ready = (now - self._clear_since).total_seconds() >= self._stable_seconds
+
+            phase = StartupPhase.READY if ready else self._snapshot.startup_phase
+            if blockers and phase is StartupPhase.READY:
+                phase = StartupPhase.DEGRADED
+            self._snapshot = ReadinessSnapshot(
+                ready=ready,
+                startup_phase=phase,
+                checked_at=now,
+                blockers=tuple(sorted(set(blockers))),
+                required_streams_current=required_current,
+                required_streams_total=required_total,
+                optional_streams_failed=optional_failed,
+            )
+            return self._snapshot
+
+    def snapshot(self) -> ReadinessSnapshot:
+        return self._snapshot
+
+    def data_health(self) -> DataHealthSnapshot:
+        optional_failed = sum(
+            1
+            for key, requirement in self._requirements.items()
+            if not requirement.required_for_ready
+            and (state := self._progress.get(key)) is not None
+            and state.phase in {StreamPhase.FAILED, StreamPhase.STALE}
+        )
+        required_failed = any(
+            requirement.required_for_ready
+            and (state := self._progress.get(key)) is not None
+            and state.phase is StreamPhase.FAILED
+            for key, requirement in self._requirements.items()
+        )
+        status = "failed" if required_failed else "degraded" if optional_failed else "healthy"
+        return DataHealthSnapshot(status, optional_failed, len(self._requirements))
+
+    def _force_unready(self, blocker: str) -> None:
+        self._clear_since = None
+        self._snapshot = ReadinessSnapshot(
+            ready=False,
+            startup_phase=StartupPhase.DEGRADED,
+            checked_at=self._snapshot.checked_at,
+            blockers=(blocker,),
+            required_streams_current=self._snapshot.required_streams_current,
+            required_streams_total=self._snapshot.required_streams_total,
+            optional_streams_failed=self._snapshot.optional_streams_failed,
+        )
