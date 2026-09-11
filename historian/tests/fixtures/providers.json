@@ -1,0 +1,28 @@
+{
+  "config_version": 1,
+  "providers": [
+    {
+      "id": "fake_primary",
+      "adapter": "fake",
+      "enabled": true,
+      "required_for_ready": true,
+      "environment": "test",
+      "disconnect_grace_seconds": 5,
+      "credential_env": {},
+      "markets": [
+        {
+          "type": "spot",
+          "symbols": ["BTCUSDT"],
+          "feeds": {
+            "agg_trade": {
+              "enabled": true,
+              "required_for_ready": true,
+              "max_lag_seconds": 30,
+              "poll_seconds": null
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
