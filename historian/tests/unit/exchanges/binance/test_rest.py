@@ -7,7 +7,14 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from historian.domain.market import AggTrade, FeedType, MarketType
+from historian.domain.market import (
+    AggTrade,
+    Candle,
+    FeedType,
+    FundingSettlement,
+    MarketType,
+    OpenInterestSample,
+)
 from historian.exchanges.binance.rest import BinanceRecentSource, BinanceRestClient
 from historian.exchanges.errors import SourceContractError, SourceUnavailable
 
@@ -128,6 +135,99 @@ async def test_retry_after_is_bounded_before_a_successful_retry() -> None:
 
     assert payload.server_time == 1
     assert sleeps == [60.0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [500, 501, 505, 599])
+async def test_every_server_error_is_retried(status: int) -> None:
+    calls = 0
+    sleeps: list[float] = []
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(status)
+        return httpx.Response(200, json={"serverTime": 1, "symbols": []})
+
+    client, http_client = rest_client(handler, sleeps=sleeps)
+    async with http_client:
+        payload = await client.fetch_exchange_info()
+
+    assert payload.server_time == 1
+    assert calls == 2
+    assert sleeps == [1.0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 401, 404, 418])
+async def test_non_retryable_client_error_fails_once_with_sanitized_code(status: int) -> None:
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(status, text="api-secret-that-must-not-escape")
+
+    client, http_client = rest_client(handler)
+    async with http_client:
+        with pytest.raises(SourceUnavailable) as caught:
+            await client.fetch_exchange_info()
+
+    assert calls == 1
+    assert caught.value.code == "source_http_error"
+    assert str(caught.value) == "source_http_error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("retry_after", "expected_delay"),
+    [
+        ("5", 5.0),
+        ("Thu, 01 Jan 2026 00:00:10 GMT", 10.0),
+        ("not-a-retry-date", 1.0),
+    ],
+)
+async def test_retry_after_supports_seconds_http_date_and_safe_fallback(
+    retry_after: str,
+    expected_delay: float,
+) -> None:
+    calls = 0
+    sleeps: list[float] = []
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(503, headers={"Retry-After": retry_after})
+        return httpx.Response(200, json={"serverTime": 1, "symbols": []})
+
+    client, http_client = rest_client(handler, sleeps=sleeps)
+    async with http_client:
+        await client.fetch_exchange_info()
+
+    assert sleeps == [expected_delay]
+
+
+@pytest.mark.asyncio
+async def test_timeout_is_retried_then_exposed_as_sanitized_transport_failure() -> None:
+    calls = 0
+    sleeps: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ReadTimeout("provider-url-and-secret", request=request)
+
+    client, http_client = rest_client(handler, sleeps=sleeps)
+    async with http_client:
+        with pytest.raises(SourceUnavailable) as caught:
+            await client.fetch_exchange_info()
+
+    assert calls == 3
+    assert sleeps == [1.0, 2.0]
+    assert caught.value.code == "source_transport_error"
+    assert str(caught.value) == "source_transport_error"
 
 
 @pytest.mark.asyncio
@@ -291,3 +391,131 @@ async def test_usdm_time_series_use_the_locked_native_endpoints() -> None:
         request for request in requests if request.url.path == "/futures/data/openInterestHist"
     )
     assert history_request.url.params["period"] == "5m"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("feed_type", "expected_type", "expected_source"),
+    [
+        (FeedType.CANDLE, Candle, "exchange_rest"),
+        (FeedType.FUNDING, FundingSettlement, "funding_rate_rest"),
+        (FeedType.OPEN_INTEREST, OpenInterestSample, "historical_rest"),
+    ],
+)
+async def test_recent_source_dispatches_each_non_trade_feed(
+    feed_type: FeedType,
+    expected_type: type[Candle] | type[FundingSettlement] | type[OpenInterestSample],
+    expected_source: str,
+) -> None:
+    calls = 0
+    start_ms = 1_767_225_600_000
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            return httpx.Response(200, json=[])
+        if request.url.path == "/fapi/v1/klines":
+            return httpx.Response(
+                200,
+                json=[
+                    [
+                        start_ms,
+                        "10",
+                        "12",
+                        "9",
+                        "11",
+                        "2",
+                        start_ms + 59_999,
+                        "22",
+                        3,
+                        "1",
+                        "11",
+                        "0",
+                    ]
+                ],
+            )
+        if request.url.path == "/fapi/v1/fundingRate":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "symbol": "BTCUSDT",
+                        "fundingTime": start_ms,
+                        "fundingRate": "0.0001",
+                        "markPrice": "11",
+                    }
+                ],
+            )
+        if request.url.path == "/futures/data/openInterestHist":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "symbol": "BTCUSDT",
+                        "sumOpenInterest": "123.4",
+                        "sumOpenInterestValue": "1357.4",
+                        "timestamp": start_ms,
+                    }
+                ],
+            )
+        raise AssertionError(f"unexpected path: {request.url.path}")
+
+    client, http_client = rest_client(handler, market_type=MarketType.USD_M_PERPETUAL)
+    source = BinanceRecentSource(
+        {MarketType.USD_M_PERPETUAL: client},
+        clock=lambda: utc("2026-01-01T00:01:01Z"),
+    )
+    async with http_client:
+        rows = [
+            row
+            async for row in source.fetch(
+                instrument_id=7,
+                market_type=MarketType.USD_M_PERPETUAL,
+                symbol="BTCUSDT",
+                feed_type=feed_type,
+                start=utc("2026-01-01T00:00:00Z"),
+                end=utc("2026-01-01T00:01:00Z"),
+            )
+        ]
+
+    assert len(rows) == 1
+    assert isinstance(rows[0], expected_type)
+    assert rows[0].source == expected_source
+
+
+@pytest.mark.asyncio
+async def test_recent_source_rejects_missing_market_and_unsupported_market_feed() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise AssertionError("unsupported source must fail before HTTP")
+
+    spot_client, http_client = rest_client(handler)
+    source = BinanceRecentSource(
+        {MarketType.SPOT: spot_client},
+        clock=lambda: utc("2026-01-01T00:01:01Z"),
+    )
+    common = {
+        "instrument_id": 7,
+        "symbol": "BTCUSDT",
+        "start": utc("2026-01-01T00:00:00Z"),
+        "end": utc("2026-01-01T00:01:00Z"),
+    }
+    async with http_client:
+        with pytest.raises(SourceContractError, match="^unsupported_market$"):
+            _ = [
+                row
+                async for row in source.fetch(
+                    **common,
+                    market_type=MarketType.USD_M_PERPETUAL,
+                    feed_type=FeedType.FUNDING,
+                )
+            ]
+        with pytest.raises(SourceContractError, match="^unsupported_source_endpoint$"):
+            _ = [
+                row
+                async for row in source.fetch(
+                    **common,
+                    market_type=MarketType.SPOT,
+                    feed_type=FeedType.FUNDING,
+                )
+            ]

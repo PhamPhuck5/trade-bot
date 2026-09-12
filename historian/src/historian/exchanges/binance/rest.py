@@ -352,7 +352,7 @@ class BinanceRestClient:
                 await self._sleeper(self._backoff(attempt))
                 continue
 
-            if response.status_code in RETRYABLE_STATUS:
+            if response.status_code in RETRYABLE_STATUS or 500 <= response.status_code < 600:
                 if attempt == self._max_attempts:
                     raise SourceUnavailable("source_retry_exhausted")
                 await self._sleeper(self._bounded_retry_after(response, attempt))

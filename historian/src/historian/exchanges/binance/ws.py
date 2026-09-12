@@ -131,7 +131,8 @@ class BinanceLiveClient:
         try:
             await session.capture_frontiers()
         except BaseException:
-            await session.aclose()
+            with suppress(Exception):
+                await session.aclose()
             raise
         return session
 
@@ -156,6 +157,7 @@ class BinanceLiveSession:
         self._frontier_signal = asyncio.Event()
         self._failure: SourceContractError | SourceUnavailable | None = None
         self._closed = False
+        self._close_lock = asyncio.Lock()
         self._events_started = False
         self._receive_task = asyncio.create_task(self._receive_loop())
 
@@ -185,19 +187,40 @@ class BinanceLiveSession:
             yield item
 
     async def wait_closed(self) -> None:
-        with suppress(asyncio.CancelledError):
-            await self._receive_task
-        await self._connection.wait_closed()
-
-    async def aclose(self) -> None:
         if self._closed:
             return
-        self._closed = True
-        self._receive_task.cancel()
-        with suppress(asyncio.CancelledError):
+        try:
             await self._receive_task
-        await self._connection.close()
-        await self._connection.wait_closed()
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                with suppress(Exception):
+                    await self.aclose()
+                raise
+        failure = self._failure
+        try:
+            await self.aclose()
+        except SourceUnavailable:
+            if failure is None:
+                raise
+        if failure is not None:
+            raise failure
+
+    async def aclose(self) -> None:
+        async with self._close_lock:
+            if self._closed:
+                return
+            self._receive_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._receive_task
+            try:
+                await self._connection.close()
+                await self._connection.wait_closed()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                raise SourceUnavailable("source_websocket_close_error") from None
+            self._closed = True
 
     async def _receive_loop(self) -> None:
         required = {binding.requirement.stream_key for binding in self._bindings.values()}
