@@ -7,9 +7,11 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from historian.domain.market import MarketType
 from historian.exchanges.binance.models import (
+    BinanceAggTradePayload,
     decode_exchange_info,
     decode_rest_agg_trade,
     decode_rest_funding,
@@ -19,6 +21,7 @@ from historian.exchanges.binance.models import (
     decode_ws_kline,
 )
 from historian.exchanges.binance.normalize import (
+    funding_source_priority,
     normalize_agg_trade,
     normalize_candle,
     normalize_funding,
@@ -173,7 +176,7 @@ def test_funding_and_open_interest_keep_authoritative_source_semantics(load_json
     funding = normalize_funding(
         decode_rest_funding(load_json("binance/usdm_funding.json")),
         instrument_id=8,
-        source="exchange_rest",
+        source="funding_rate_rest",
         received_time=received,
     )
     oi = normalize_open_interest(
@@ -190,6 +193,28 @@ def test_funding_and_open_interest_keep_authoritative_source_semantics(load_json
     assert oi.open_interest == Decimal("81234.56700000")
     assert oi.open_interest_value == Decimal("7921755105.87650000")
     assert (oi.source, oi.source_priority) == ("historical_rest", 20)
+
+
+def test_funding_source_has_deterministic_boundary_priority(load_json, utc):
+    assert funding_source_priority("funding_rate_rest") == 20
+    record = normalize_funding(
+        decode_rest_funding(load_json("binance/usdm_funding.json")),
+        instrument_id=8,
+        source="funding_rate_rest",
+        received_time=utc("2026-01-02T03:05:00Z"),
+    )
+    assert record.source == "funding_rate_rest"
+
+
+@pytest.mark.parametrize("source", ["", "exchange_rest", "websocket", "funding_estimate"])
+def test_unknown_funding_source_is_rejected(load_json, utc, source):
+    with pytest.raises(SourceContractError, match="^source_contract_error$"):
+        normalize_funding(
+            decode_rest_funding(load_json("binance/usdm_funding.json")),
+            instrument_id=8,
+            source=source,
+            received_time=utc("2026-01-02T03:05:00Z"),
+        )
 
 
 def test_current_open_interest_has_lower_priority(utc):
@@ -211,6 +236,41 @@ def test_rest_agg_trade_decoder_discards_only_endpoint_envelope(load_json):
     payload = decode_rest_agg_trade(load_json("binance/spot_agg_trade.json"))
     assert payload.aggregate_id == 26129
     assert not hasattr(payload, "symbol")
+
+
+def test_source_model_rejects_unknown_selected_field():
+    with pytest.raises(ValidationError):
+        BinanceAggTradePayload.model_validate(
+            {
+                "aggregate_id": 1,
+                "price": "1.0",
+                "quantity": "2.0",
+                "first_trade_id": 1,
+                "last_trade_id": 2,
+                "event_time": 1767323045000,
+                "buyer_is_maker": True,
+                "unknown_selected_field": "must-not-cross-boundary",
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid_id"),
+    [("a", True), ("a", 1.0), ("f", False), ("l", 2.0)],
+)
+def test_decoder_rejects_boolean_and_float_native_ids(field, invalid_id):
+    raw = {
+        "a": 1,
+        "p": "1.0",
+        "q": "2.0",
+        "f": 1,
+        "l": 2,
+        "T": 1767323045000,
+        "m": True,
+        field: invalid_id,
+    }
+    with pytest.raises(SourceContractError, match="^source_contract_error$"):
+        decode_ws_agg_trade(raw)
 
 
 @pytest.mark.parametrize(

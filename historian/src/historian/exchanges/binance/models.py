@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from historian.domain.market import MarketType
 from historian.exchanges.errors import SourceContractError
 
-STRICT_SOURCE = ConfigDict(extra="forbid", frozen=True)
+STRICT_SOURCE = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
 class BinanceAggTradePayload(BaseModel):

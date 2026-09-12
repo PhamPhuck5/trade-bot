@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from types import MappingProxyType
 from typing import Literal
 
 from historian.domain.market import (
@@ -32,6 +33,7 @@ CANDLE_SOURCE_PRIORITY = {
     "exchange_archive": 20,
 }
 OPEN_INTEREST_SOURCE_PRIORITY = {"current_poll": 10, "historical_rest": 20}
+FUNDING_SOURCE_PRIORITY = MappingProxyType({"funding_rate_rest": 20})
 AGG_TRADE_SOURCES = frozenset({"websocket", "rest_repair"})
 
 
@@ -73,6 +75,14 @@ def require_utc(value: datetime) -> datetime:
     if value.utcoffset() != timedelta(0):
         raise SourceContractError("source_contract_error")
     return value.astimezone(UTC)
+
+
+def funding_source_priority(source: str) -> int:
+    """Validate the authoritative Binance funding source and return its priority."""
+    try:
+        return FUNDING_SOURCE_PRIORITY[source]
+    except (KeyError, TypeError):
+        raise SourceContractError("source_contract_error") from None
 
 
 def normalize_instruments(
@@ -199,8 +209,7 @@ def normalize_funding(
     if not isinstance(payload, BinanceFundingPayload):
         raise SourceContractError("source_contract_error")
     _require_instrument_id(instrument_id)
-    if not source.strip():
-        raise SourceContractError("source_contract_error")
+    funding_source_priority(source)
     interval = payload.funding_interval_minutes
     if interval is not None and (isinstance(interval, bool) or interval <= 0):
         raise SourceContractError("source_contract_error")
