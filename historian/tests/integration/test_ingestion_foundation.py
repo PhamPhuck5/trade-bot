@@ -1,18 +1,27 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import asyncpg
 import pytest
 import pytest_asyncio
 
 from historian.db.migrations import MigrationRunner
 from historian.db.pool import Database
-from historian.domain.market import InstrumentSnapshot, MarketType
+from historian.domain.market import AggTrade, FeedType, InstrumentSnapshot, MarketType
+from historian.repositories.checkpoints import (
+    CanonicalBatch,
+    CheckpointError,
+    CheckpointToken,
+    IngestionUnitOfWork,
+)
+from historian.repositories.gaps import GapRepository, GapSpec, GapStateError
 from historian.repositories.instruments import MetadataConflictError, MetadataRepository
 
 
@@ -269,3 +278,339 @@ async def test_as_known_at_uses_latest_observation_not_after_cutoff(
     assert known is not None
     assert known.tick_size == Decimal("0.01")
     assert known.price_precision == 3
+
+
+class SyntheticWriteError(RuntimeError):
+    pass
+
+
+class TradeWriter:
+    def __init__(self, failure: type[BaseException] | None = None) -> None:
+        self._failure = failure
+
+    async def write(self, connection: asyncpg.Connection, records: tuple[AggTrade, ...]) -> int:
+        for record in records:
+            await connection.execute(
+                """
+                INSERT INTO market_trades(
+                    instrument_id,event_time,native_aggregate_id,
+                    first_native_trade_id,last_native_trade_id,price,quantity,
+                    quote_quantity,buyer_is_maker,source,received_time
+                ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+                """,
+                record.instrument_id,
+                record.event_time,
+                record.native_aggregate_id,
+                record.first_native_trade_id,
+                record.last_native_trade_id,
+                record.price,
+                record.quantity,
+                record.quote_quantity,
+                record.buyer_is_maker,
+                record.source,
+                record.received_time,
+            )
+        if self._failure is not None:
+            raise self._failure("synthetic_write_failure")
+        return len(records)
+
+
+@pytest_asyncio.fixture
+async def instrument_id(metadata_repo: MetadataRepository, snapshots: Snapshots) -> int:
+    result = await metadata_repo.apply(snapshots.active, utc("2026-01-01T00:00:00Z"))
+    return result.instrument_id
+
+
+@pytest.fixture
+def trade_batch(instrument_id: int) -> CanonicalBatch:
+    event_time = utc("2026-01-02T03:04:05Z")
+    trade = AggTrade(
+        instrument_id=instrument_id,
+        event_time=event_time,
+        native_aggregate_id=101,
+        first_native_trade_id=201,
+        last_native_trade_id=202,
+        price=Decimal("42000.25"),
+        quantity=Decimal("0.10"),
+        quote_quantity=Decimal("4200.025"),
+        buyer_is_maker=False,
+        source="websocket",
+        received_time=utc("2026-01-02T03:04:06Z"),
+    )
+    return CanonicalBatch(
+        stream_key="binance:spot:BTCUSDT:agg_trade",
+        instrument_id=instrument_id,
+        feed_type=FeedType.AGG_TRADE,
+        records=(trade,),
+        checkpoint=CheckpointToken(event_time, 101, {"native_id": 101}),
+    )
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_batch_and_checkpoint_commit_together(
+    metadata_database: Database, trade_batch: CanonicalBatch
+) -> None:
+    inserted = await IngestionUnitOfWork(metadata_database).commit(trade_batch, TradeWriter())
+
+    assert inserted == 1
+    async with metadata_database.acquire() as connection:
+        assert await connection.fetchval("SELECT count(*) FROM market_trades") == 1
+        checkpoint = await connection.fetchrow(
+            """
+            SELECT last_event_time,last_native_sequence,checkpoint
+            FROM collector_checkpoints WHERE stream_key=$1
+            """,
+            trade_batch.stream_key,
+        )
+    assert checkpoint is not None
+    assert checkpoint["last_event_time"] == trade_batch.checkpoint.last_event_time
+    assert checkpoint["last_native_sequence"] == 101
+    assert json.loads(checkpoint["checkpoint"]) == {"native_id": 101}
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [SyntheticWriteError, asyncio.CancelledError])
+async def test_batch_and_checkpoint_roll_back_together(
+    metadata_database: Database,
+    trade_batch: CanonicalBatch,
+    failure: type[BaseException],
+) -> None:
+    with pytest.raises(failure):
+        await IngestionUnitOfWork(metadata_database).commit(trade_batch, TradeWriter(failure))
+
+    async with metadata_database.acquire() as connection:
+        assert await connection.fetchval("SELECT count(*) FROM market_trades") == 0
+        assert await connection.fetchval("SELECT count(*) FROM collector_checkpoints") == 0
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("event_time", "sequence"),
+    [
+        (utc("2026-01-02T03:04:04Z"), 102),
+        (utc("2026-01-02T03:04:06Z"), 100),
+    ],
+)
+async def test_checkpoint_position_cannot_regress(
+    metadata_database: Database,
+    trade_batch: CanonicalBatch,
+    event_time: datetime,
+    sequence: int,
+) -> None:
+    uow = IngestionUnitOfWork(metadata_database)
+    await uow.commit(trade_batch, TradeWriter())
+    next_trade = replace(trade_batch.records[0], event_time=event_time, native_aggregate_id=102)
+    regressing = replace(
+        trade_batch,
+        records=(next_trade,),
+        checkpoint=CheckpointToken(event_time, sequence, {}),
+    )
+
+    with pytest.raises(CheckpointError, match="^checkpoint_regression$"):
+        await uow.commit(regressing, TradeWriter())
+
+    async with metadata_database.acquire() as connection:
+        assert await connection.fetchval("SELECT count(*) FROM market_trades") == 1
+        position = await connection.fetchrow(
+            """
+            SELECT last_event_time,last_native_sequence
+            FROM collector_checkpoints WHERE stream_key=$1
+            """,
+            trade_batch.stream_key,
+        )
+    assert tuple(position.values()) == (
+        trade_batch.checkpoint.last_event_time,
+        trade_batch.checkpoint.last_native_sequence,
+    )
+
+
+def gap_spec(
+    instrument_id: int,
+    start: str,
+    end: str,
+    *,
+    first_sequence: int = 10,
+    last_sequence: int = 20,
+) -> GapSpec:
+    return GapSpec(
+        stream_key="binance:spot:BTCUSDT:agg_trade",
+        instrument_id=instrument_id,
+        feed_type="agg_trade",
+        gap_start=utc(start),
+        gap_end=utc(end),
+        first_sequence=first_sequence,
+        last_sequence=last_sequence,
+    )
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_gap_replay_is_idempotent_and_adjacent_ranges_coalesce(
+    metadata_database: Database, instrument_id: int
+) -> None:
+    repository = GapRepository(metadata_database)
+    first = gap_spec(instrument_id, "2026-01-02T00:00:00Z", "2026-01-02T00:01:00Z")
+
+    gap_id = await repository.record(first, "native_sequence_gap")
+    assert await repository.record(first, "native_sequence_gap") == gap_id
+    assert (
+        await repository.record(
+            gap_spec(
+                instrument_id,
+                "2026-01-02T00:00:30Z",
+                "2026-01-02T00:02:00Z",
+                first_sequence=15,
+                last_sequence=30,
+            ),
+            "native_sequence_gap",
+        )
+        == gap_id
+    )
+    assert (
+        await repository.record(
+            gap_spec(
+                instrument_id,
+                "2026-01-02T00:02:00Z",
+                "2026-01-02T00:03:00Z",
+                first_sequence=31,
+                last_sequence=40,
+            ),
+            "native_sequence_gap",
+        )
+        == gap_id
+    )
+
+    async with metadata_database.acquire() as connection:
+        rows = await connection.fetch(
+            """
+            SELECT id,gap_start,gap_end,first_sequence,last_sequence
+            FROM ingestion_gaps ORDER BY created_at
+            """
+        )
+    assert len(rows) == 1
+    assert rows[0]["gap_start"] == utc("2026-01-02T00:00:00Z")
+    assert rows[0]["gap_end"] == utc("2026-01-02T00:03:00Z")
+    assert rows[0]["first_sequence"] == 10
+    assert rows[0]["last_sequence"] == 40
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_gap_different_reason_does_not_coalesce(
+    metadata_database: Database, instrument_id: int
+) -> None:
+    repository = GapRepository(metadata_database)
+    gap = gap_spec(instrument_id, "2026-01-02T00:00:00Z", "2026-01-02T00:01:00Z")
+
+    await repository.record(gap, "native_sequence_gap")
+    await repository.record(
+        gap_spec(instrument_id, "2026-01-02T00:00:30Z", "2026-01-02T00:01:30Z"),
+        "buffer_overflow",
+    )
+
+    async with metadata_database.acquire() as connection:
+        assert await connection.fetchval("SELECT count(*) FROM ingestion_gaps") == 2
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_two_claimers_never_receive_the_same_gap(
+    metadata_database: Database, instrument_id: int
+) -> None:
+    repository = GapRepository(metadata_database)
+    await repository.record(
+        gap_spec(instrument_id, "2026-01-02T00:00:00Z", "2026-01-02T00:01:00Z"),
+        "native_sequence_gap",
+    )
+
+    first, second = await asyncio.gather(
+        repository.claim_due(utc("2026-01-02T01:00:00Z"), 1),
+        GapRepository(metadata_database).claim_due(utc("2026-01-02T01:00:00Z"), 1),
+    )
+
+    claimed_ids = [claim.id for claims in (first, second) for claim in claims]
+    assert len(claimed_ids) == 1
+    assert len(set(claimed_ids)) == 1
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_gap_transitions_require_an_active_claim(
+    metadata_database: Database, instrument_id: int
+) -> None:
+    repository = GapRepository(metadata_database)
+    gap_id = await repository.record(
+        gap_spec(instrument_id, "2026-01-02T00:00:00Z", "2026-01-02T00:01:00Z"),
+        "native_sequence_gap",
+    )
+    now = utc("2026-01-02T01:00:00Z")
+
+    with pytest.raises(GapStateError, match="^gap_state_conflict$"):
+        await repository.mark_resolved(gap_id, now)
+    claim = (await repository.claim_due(now, 1))[0]
+    await repository.mark_retry(claim.id, utc("2026-01-02T01:00:05Z"), "source_unavailable")
+    with pytest.raises(GapStateError, match="^gap_state_conflict$"):
+        await repository.mark_resolved(claim.id, now)
+    retry_claim = (await repository.claim_due(utc("2026-01-02T01:00:05Z"), 1))[0]
+    await repository.mark_resolved(retry_claim.id, utc("2026-01-02T01:00:06Z"))
+
+    async with metadata_database.acquire() as connection:
+        row = await connection.fetchrow(
+            "SELECT status,attempt_count,last_error,resolved_at FROM ingestion_gaps WHERE id=$1",
+            gap_id,
+        )
+    assert tuple(row.values()) == ("resolved", 2, None, utc("2026-01-02T01:00:06Z"))
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_stale_repair_claim_can_be_recovered(
+    metadata_database: Database, instrument_id: int
+) -> None:
+    repository = GapRepository(metadata_database)
+    gap_id = await repository.record(
+        gap_spec(instrument_id, "2026-01-02T00:00:00Z", "2026-01-02T00:01:00Z"),
+        "native_sequence_gap",
+    )
+    assert len(await repository.claim_due(utc("2026-01-02T01:00:00Z"), 1)) == 1
+    async with metadata_database.acquire() as connection:
+        await connection.execute(
+            "UPDATE ingestion_gaps SET updated_at=$2 WHERE id=$1",
+            gap_id,
+            utc("2026-01-02T00:55:00Z"),
+        )
+
+    assert await repository.recover_stale(utc("2026-01-02T00:56:00Z")) == 1
+    recovered = await repository.claim_due(utc("2026-01-02T01:00:01Z"), 1)
+
+    assert len(recovered) == 1
+    assert recovered[0].id == gap_id
+    assert recovered[0].attempt_count == 2
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_gap_error_codes_are_sanitized_before_persistence(
+    metadata_database: Database, instrument_id: int
+) -> None:
+    repository = GapRepository(metadata_database)
+    gap_id = await repository.record(
+        gap_spec(instrument_id, "2026-01-02T00:00:00Z", "2026-01-02T00:01:00Z"),
+        "native_sequence_gap",
+    )
+    claim = (await repository.claim_due(utc("2026-01-02T01:00:00Z"), 1))[0]
+
+    await repository.mark_retry(
+        claim.id,
+        utc("2026-01-02T01:00:01Z"),
+        "postgresql://user:secret@db/private sql SELECT *",
+    )
+
+    async with metadata_database.acquire() as connection:
+        error_code = await connection.fetchval(
+            "SELECT last_error FROM ingestion_gaps WHERE id=$1", gap_id
+        )
+    assert error_code == "repair_failed"
