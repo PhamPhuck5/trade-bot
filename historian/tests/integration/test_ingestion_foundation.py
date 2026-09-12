@@ -155,6 +155,38 @@ async def test_metadata_change_appends_observation_and_updates_current(
 
 @pytest.mark.database
 @pytest.mark.asyncio
+async def test_identity_drift_is_rejected_without_rewriting_as_known_history(
+    metadata_database: Database,
+    metadata_repo: MetadataRepository,
+    snapshots: Snapshots,
+) -> None:
+    first_at = utc("2026-01-01T00:00:00Z")
+    first = await metadata_repo.apply(snapshots.active, first_at)
+    drifted = replace(
+        snapshots.active,
+        base_asset="WBTC",
+        onboard_time=utc("2025-12-01T00:00:00Z"),
+    )
+
+    with pytest.raises(MetadataConflictError, match="^metadata_identity_conflict$"):
+        await metadata_repo.apply(drifted, utc("2026-01-02T00:00:00Z"))
+
+    known = await metadata_repo.as_known_at(first.instrument_id, first_at)
+    assert known is not None
+    assert known.base_asset == "BTC"
+    assert known.onboard_time is None
+    async with metadata_database.acquire() as connection:
+        assert (
+            await connection.fetchval(
+                "SELECT count(*) FROM instrument_metadata_observations WHERE instrument_id=$1",
+                first.instrument_id,
+            )
+            == 1
+        )
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
 async def test_same_timestamp_with_different_metadata_is_rejected_without_current_update(
     metadata_database: Database,
     metadata_repo: MetadataRepository,

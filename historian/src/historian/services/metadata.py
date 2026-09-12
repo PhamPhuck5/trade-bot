@@ -89,6 +89,8 @@ def enforce_allowlist(
 ) -> tuple[tuple[InstrumentSnapshot, ...], tuple[tuple[MarketType, str], ...]]:
     by_key: dict[tuple[MarketType, str], InstrumentSnapshot] = {}
     for item in snapshots:
+        if item.exchange != spec.adapter:
+            raise MetadataServiceError("metadata_source_exchange_mismatch")
         key = (item.market_type, item.exchange_symbol.upper())
         if key in by_key:
             raise MetadataServiceError("duplicate_metadata_instrument")

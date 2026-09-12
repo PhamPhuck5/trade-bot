@@ -1,15 +1,23 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import asyncpg
 import pytest
 
+from historian.db.pool import Database
 from historian.domain.market import InstrumentSnapshot, MarketType
-from historian.repositories.instruments import MetadataApplyResult, canonical_metadata_hash
+from historian.repositories.instruments import (
+    MetadataApplyResult,
+    MetadataRepository,
+    MetadataRepositoryError,
+    canonical_metadata_hash,
+)
 from historian.runtime.models import FeedSpec, MarketSpec, ProviderSpec
-from historian.services.metadata import MetadataService
+from historian.services.metadata import MetadataService, MetadataServiceError
 
 
 def snapshot(**changes: object) -> InstrumentSnapshot:
@@ -113,6 +121,73 @@ class FakeMetadataSource:
         return self.snapshots
 
 
+class FailingAcquire:
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+
+    async def __aenter__(self) -> None:
+        raise self.error
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+
+class FailingPool:
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+
+    def acquire(self) -> FailingAcquire:
+        return FailingAcquire(self.error)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["apply", "as_known_at", "load_current"])
+async def test_unconnected_pool_failure_is_sanitized(operation: str) -> None:
+    repository = MetadataRepository(
+        Database(
+            "postgresql://secret@localhost/historian",
+            min_size=1,
+            max_size=1,
+            command_timeout=1,
+        )
+    )
+
+    with pytest.raises(MetadataRepositoryError, match="^metadata_persistence_error$"):
+        if operation == "apply":
+            await repository.apply(snapshot(), datetime(2026, 1, 1, tzinfo=UTC))
+        elif operation == "as_known_at":
+            await repository.as_known_at(1, datetime(2026, 1, 1, tzinfo=UTC))
+        else:
+            await repository.load_current("binance")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        asyncpg.InterfaceError("secret_interface_detail"),
+        TimeoutError("secret_timeout_detail"),
+        OSError("secret_os_detail"),
+    ],
+)
+async def test_expected_acquire_failures_are_sanitized(failure: BaseException) -> None:
+    repository = MetadataRepository(FailingPool(failure))  # type: ignore[arg-type]
+
+    with pytest.raises(MetadataRepositoryError) as captured:
+        await repository.load_current("binance")
+
+    assert str(captured.value) == "metadata_persistence_error"
+    assert "secret" not in str(captured.value)
+
+
+@pytest.mark.asyncio
+async def test_pool_cancellation_is_propagated() -> None:
+    repository = MetadataRepository(FailingPool(asyncio.CancelledError()))  # type: ignore[arg-type]
+
+    with pytest.raises(asyncio.CancelledError):
+        await repository.load_current("binance")
+
+
 @pytest.mark.asyncio
 async def test_cached_load_performs_no_provider_io() -> None:
     cached = (snapshot(),)
@@ -148,3 +223,17 @@ async def test_refresh_applies_present_allowlist_and_reports_missing_as_degraded
     assert [item.exchange_symbol for item in repository.applied] == ["BTCUSDT"]
     assert degraded == [("primary", "metadata_allowlist_missing")]
     assert source.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_refresh_rejects_snapshot_from_a_different_exchange_adapter() -> None:
+    repository = FakeMetadataRepository(())
+    source = FakeMetadataSource((snapshot(exchange="kraken"),))
+    service = MetadataService(
+        repository, {"primary": provider_spec("BTCUSDT")}, {"primary": source}
+    )
+
+    with pytest.raises(MetadataServiceError, match="^metadata_source_exchange_mismatch$"):
+        await service.refresh_provider("primary", datetime(2026, 1, 1, tzinfo=UTC))
+
+    assert repository.applied == []

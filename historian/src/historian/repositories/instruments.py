@@ -60,6 +60,8 @@ class MetadataRepository:
                 instrument_id = await self._find_instrument_id(connection, snapshot)
                 current_exists = instrument_id is not None
                 if instrument_id is not None:
+                    if not await self._identity_matches(connection, instrument_id, snapshot):
+                        raise MetadataConflictError("metadata_identity_conflict")
                     existing_hash = await self._load_hash_at(connection, instrument_id, observed_at)
                     if existing_hash is not None:
                         if existing_hash != digest:
@@ -81,7 +83,14 @@ class MetadataRepository:
                 return MetadataApplyResult(instrument_id, True, digest)
         except MetadataRepositoryError:
             raise
-        except (asyncpg.PostgresError, TypeError, ValueError) as error:
+        except (
+            asyncpg.PostgresError,
+            asyncpg.InterfaceError,
+            RuntimeError,
+            OSError,
+            TypeError,
+            ValueError,
+        ) as error:
             raise MetadataRepositoryError("metadata_persistence_error") from error
 
     async def as_known_at(self, instrument_id: int, at: datetime) -> InstrumentSnapshot | None:
@@ -115,7 +124,12 @@ class MetadataRepository:
                     instrument_id,
                     at,
                 )
-        except asyncpg.PostgresError as error:
+        except (
+            asyncpg.PostgresError,
+            asyncpg.InterfaceError,
+            RuntimeError,
+            OSError,
+        ) as error:
             raise MetadataRepositoryError("metadata_persistence_error") from error
         return None if row is None else _snapshot_from_row(row)
 
@@ -139,7 +153,12 @@ class MetadataRepository:
                     """,
                     normalized_exchange,
                 )
-        except asyncpg.PostgresError as error:
+        except (
+            asyncpg.PostgresError,
+            asyncpg.InterfaceError,
+            RuntimeError,
+            OSError,
+        ) as error:
             raise MetadataRepositoryError("metadata_persistence_error") from error
         return tuple(_snapshot_from_row(row) for row in rows)
 
@@ -159,6 +178,34 @@ class MetadataRepository:
                 snapshot.market_type.value,
                 snapshot.exchange_symbol,
             ),
+        )
+
+    @staticmethod
+    async def _identity_matches(
+        connection: asyncpg.Connection,
+        instrument_id: int,
+        snapshot: InstrumentSnapshot,
+    ) -> bool:
+        row = await connection.fetchrow(
+            """
+            SELECT symbol, base_asset, quote_asset, margin_asset, contract_type,
+                   onboard_time, delivery_time
+            FROM instruments
+            WHERE id=$1
+            FOR UPDATE
+            """,
+            instrument_id,
+        )
+        if row is None:
+            raise MetadataRepositoryError("metadata_persistence_error")
+        return tuple(row.values()) == (
+            snapshot.symbol,
+            snapshot.base_asset,
+            snapshot.quote_asset,
+            snapshot.margin_asset,
+            snapshot.contract_type,
+            snapshot.onboard_time,
+            snapshot.delivery_time,
         )
 
     @staticmethod
