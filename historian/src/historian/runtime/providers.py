@@ -14,6 +14,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
+from historian.exchanges.errors import ProviderConfigError
 from historian.runtime.models import (
     FeedSpec,
     MarketSpec,
@@ -48,10 +49,6 @@ class ProviderRuntime(Protocol):
 
 
 ProviderFactory = Callable[[ProviderSpec, RedactedCredentials], ProviderRuntime]
-
-
-class ProviderConfigError(RuntimeError):
-    """Public-safe provider configuration failure with a stable reason code."""
 
 
 class _FeedDocument(BaseModel):
