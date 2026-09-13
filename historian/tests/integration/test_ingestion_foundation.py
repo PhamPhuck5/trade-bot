@@ -25,7 +25,7 @@ from historian.domain.market import (
     MarketType,
 )
 from historian.exchanges.binance.adapter import BinanceAdapter
-from historian.exchanges.errors import ProviderConfigError, SourceUnavailable
+from historian.exchanges.errors import ProviderConfigError, SourceContractError, SourceUnavailable
 from historian.ingestion.base import FeedPipelineRegistry, StreamBinding
 from historian.repositories.checkpoints import (
     CanonicalBatch,
@@ -1045,11 +1045,13 @@ class FakeRuntimeLiveSession:
         self,
         bindings: tuple[StreamBinding, ...],
         *,
+        fail_close: bool = False,
         fail_events: bool = False,
         fail_after_events: bool = False,
         events_per_binding: int = 1,
     ) -> None:
         self._bindings = bindings
+        self._fail_close = fail_close
         self._fail_events = fail_events
         self._fail_after_events = fail_after_events
         self._events_per_binding = events_per_binding
@@ -1078,6 +1080,8 @@ class FakeRuntimeLiveSession:
 
     async def aclose(self) -> None:
         self.closed = True
+        if self._fail_close:
+            raise SourceUnavailable("source_websocket_close_error")
 
 
 class FakeRuntimeLiveClient:
@@ -1085,11 +1089,13 @@ class FakeRuntimeLiveClient:
         self,
         *,
         fail_connect: bool = False,
+        fail_close: bool = False,
         fail_events: bool = False,
         fail_after_events: bool = False,
         events_per_binding: int = 1,
     ) -> None:
         self._fail_connect = fail_connect
+        self._fail_close = fail_close
         self._fail_events = fail_events
         self._fail_after_events = fail_after_events
         self._events_per_binding = events_per_binding
@@ -1100,6 +1106,7 @@ class FakeRuntimeLiveClient:
             raise SourceUnavailable("source_websocket_connect_error")
         session = FakeRuntimeLiveSession(
             bindings,
+            fail_close=self._fail_close,
             fail_events=self._fail_events,
             fail_after_events=self._fail_after_events,
             events_per_binding=self._events_per_binding,
@@ -1242,6 +1249,7 @@ def runtime_adapter(
     pipelines: FeedPipelineRegistry,
     *,
     failing_connect_market: MarketType | None = None,
+    failing_close_market: MarketType | None = None,
     failing_market: MarketType | None = None,
     failing_market_after_events: MarketType | None = None,
     metadata: FakeRuntimeMetadata | None = None,
@@ -1251,6 +1259,7 @@ def runtime_adapter(
     live_clients = {
         market_type: FakeRuntimeLiveClient(
             fail_connect=market_type is failing_connect_market,
+            fail_close=market_type is failing_close_market,
             fail_events=market_type is failing_market,
             fail_after_events=market_type is failing_market_after_events,
             events_per_binding=events_per_binding,
@@ -1481,6 +1490,40 @@ async def test_live_connect_source_failure_is_normalized_as_retryable() -> None:
     with pytest.raises(ProviderTransientError, match="^provider_unavailable$"):
         async with runtime.live(lambda _key, _state: asyncio.sleep(0)):
             pass
+
+
+@pytest.mark.asyncio
+async def test_live_cleanup_source_failure_is_normalized_as_retryable() -> None:
+    pipelines = FeedPipelineRegistry()
+    pipelines.register(FakeRuntimePipeline(FeedType.AGG_TRADE))
+    pipelines.register(FakeRuntimePipeline(FeedType.CANDLE))
+    adapter, live_clients = runtime_adapter(
+        pipelines,
+        failing_close_market=MarketType.SPOT,
+    )
+    runtime = adapter.build_runtime(runtime_provider_spec(), RedactedCredentials({}))
+
+    with pytest.raises(ProviderTransientError, match="^provider_unavailable$"):
+        async with runtime.live(lambda _key, _state: asyncio.sleep(0)):
+            pass
+
+    assert all(client.sessions[0].closed for client in live_clients.values())
+
+
+@pytest.mark.asyncio
+async def test_live_cleanup_source_failure_does_not_mask_fatal_error() -> None:
+    pipelines = FeedPipelineRegistry()
+    pipelines.register(FakeRuntimePipeline(FeedType.AGG_TRADE))
+    pipelines.register(FakeRuntimePipeline(FeedType.CANDLE))
+    adapter, _ = runtime_adapter(
+        pipelines,
+        failing_close_market=MarketType.SPOT,
+    )
+    runtime = adapter.build_runtime(runtime_provider_spec(), RedactedCredentials({}))
+
+    with pytest.raises(SourceContractError, match="^fatal_test_error$"):
+        async with runtime.live(lambda _key, _state: asyncio.sleep(0)):
+            raise SourceContractError("fatal_test_error")
 
 
 @pytest.mark.asyncio

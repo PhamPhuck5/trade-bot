@@ -243,6 +243,7 @@ class BinanceProviderRuntime:
         bindings_by_market = _group_bindings(bindings)
         stack = AsyncExitStack()
         await stack.__aenter__()
+        primary_error: BaseException | None = None
         try:
             try:
                 rest_clients: dict[MarketType, BinanceRestClient] = {}
@@ -298,9 +299,18 @@ class BinanceProviderRuntime:
                     )
                 )
             yield active
+        except BaseException as error:
+            primary_error = error
+            raise
         finally:
             self._active = None
-            await stack.aclose()
+            try:
+                await stack.aclose()
+            except asyncio.CancelledError:
+                raise
+            except SourceUnavailable as error:
+                if primary_error is None:
+                    raise ProviderTransientError("provider_unavailable") from error
 
     async def catch_up(self, frontiers: Mapping[str, datetime], progress: ProgressSink) -> None:
         del progress  # The active wrapper preserves committed progress across failures.

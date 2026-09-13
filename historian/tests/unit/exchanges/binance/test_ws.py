@@ -117,6 +117,13 @@ class FlakyCloseWebSocket(FakeWebSocket):
         self.closed.set()
 
 
+class FiniteWebSocket(FakeWebSocket):
+    async def recv(self) -> str | bytes:
+        if self.frames:
+            return self.frames.popleft()
+        raise StopAsyncIteration
+
+
 def test_stream_name_is_stable() -> None:
     assert stream_name("BTCUSDT", FeedType.AGG_TRADE) == "btcusdt@aggTrade"
     assert stream_name("BTCUSDT", FeedType.CANDLE) == "btcusdt@kline_1m"
@@ -219,6 +226,27 @@ async def test_receive_loop_remains_owned_and_alive_after_frontier_capture() -> 
 
     assert not socket.frames
     await session.aclose()
+    assert socket.close_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_close_does_not_block_when_ingress_queue_is_full() -> None:
+    socket = FiniteWebSocket([agg_frame()])
+
+    async def connector(_streams: tuple[str, ...]) -> FakeWebSocket:
+        return socket
+
+    client = BinanceLiveClient(
+        MarketType.SPOT,
+        connector,
+        clock=lambda: utc("2026-01-01T00:01:01Z"),
+        event_queue_maxsize=1,
+    )
+    session = await client.connect((binding(FeedType.AGG_TRADE),))
+
+    with pytest.raises(SourceUnavailable, match="^source_websocket_closed$"):
+        await asyncio.wait_for(session.wait_closed(), timeout=0.1)
+
     assert socket.close_calls == 1
 
 

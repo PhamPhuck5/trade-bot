@@ -274,7 +274,18 @@ class BinanceLiveSession:
             self._failure = SourceUnavailable("source_websocket_receive_error")
         finally:
             self._frontier_signal.set()
-            await self._queue.put(_StreamEnd(self._failure))
+            self._publish_end()
+
+    def _publish_end(self) -> None:
+        end = _StreamEnd(self._failure)
+        try:
+            self._queue.put_nowait(end)
+        except asyncio.QueueFull:
+            try:
+                self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+            self._queue.put_nowait(end)
 
     async def _receive_event(self) -> tuple[str, MarketRecord]:
         try:
