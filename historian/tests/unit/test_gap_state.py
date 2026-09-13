@@ -39,10 +39,14 @@ class MemoryGaps:
         result, self.claims = self.claims[:limit], self.claims[limit:]
         return result
 
-    async def mark_resolved(self, gap_id: UUID, resolved_at: datetime) -> None:
+    async def mark_resolved(self, gap_id: UUID, attempt_count: int, resolved_at: datetime) -> None:
+        assert attempt_count > 0
         self.resolved.append((gap_id, resolved_at))
 
-    async def mark_retry(self, gap_id: UUID, next_attempt_at: datetime, error_code: str) -> None:
+    async def mark_retry(
+        self, gap_id: UUID, attempt_count: int, next_attempt_at: datetime, error_code: str
+    ) -> None:
+        assert attempt_count > 0
         self.retries.append((gap_id, next_attempt_at, error_code))
 
 

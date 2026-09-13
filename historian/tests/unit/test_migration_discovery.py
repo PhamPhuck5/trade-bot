@@ -19,6 +19,7 @@ def test_default_migration_directory_contains_complete_packet() -> None:
         "004_time_series.sql",
         "005_hypertables_and_indexes.sql",
         "006_retention_gate.sql",
+        "007_gap_reason_uniqueness.sql",
     ]
 
 

@@ -66,6 +66,10 @@ class IngestionUnitOfWork:
         checkpoint_json = _validate_batch(batch)
         try:
             async with self._pool.acquire() as connection, connection.transaction():
+                await connection.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                    batch.stream_key,
+                )
                 current = await self._load_for_update(connection, batch.stream_key)
                 _ensure_stream_identity(current, batch)
                 ensure_monotonic(current, batch.checkpoint)

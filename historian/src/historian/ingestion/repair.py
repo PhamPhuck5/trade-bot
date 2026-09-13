@@ -16,10 +16,16 @@ RepairHandler = Callable[[GapClaim], Awaitable[bool]]
 class GapStore(Protocol):
     async def claim_due(self, now: datetime, limit: int) -> tuple[GapClaim, ...]: ...
 
-    async def mark_resolved(self, gap_id: UUID, resolved_at: datetime) -> None: ...
+    async def mark_resolved(
+        self, gap_id: UUID, attempt_count: int, resolved_at: datetime
+    ) -> None: ...
 
     async def mark_retry(
-        self, gap_id: UUID, next_attempt_at: datetime, error_code: str
+        self,
+        gap_id: UUID,
+        attempt_count: int,
+        next_attempt_at: datetime,
+        error_code: str,
     ) -> None: ...
 
 
@@ -44,7 +50,7 @@ class RepairScheduler:
                 await self._retry(claim, now, "repair_failed")
             else:
                 if repaired:
-                    await self._gaps.mark_resolved(claim.id, now)
+                    await self._gaps.mark_resolved(claim.id, claim.attempt_count, now)
                 else:
                     await self._retry(claim, now, "repair_incomplete")
         return len(claims)
@@ -52,6 +58,7 @@ class RepairScheduler:
     async def _retry(self, claim: GapClaim, now: datetime, error_code: str) -> None:
         await self._gaps.mark_retry(
             claim.id,
+            claim.attempt_count,
             now + _retry_delay(claim.attempt_count),
             error_code,
         )

@@ -315,6 +315,18 @@ class TradeWriter:
         return len(records)
 
 
+class GateWriter:
+    def __init__(self, *, release: asyncio.Event | None = None) -> None:
+        self.entered = asyncio.Event()
+        self.release = release
+
+    async def write(self, connection: asyncpg.Connection, records: tuple[AggTrade, ...]) -> int:
+        self.entered.set()
+        if self.release is not None:
+            await self.release.wait()
+        return 0
+
+
 @pytest_asyncio.fixture
 async def instrument_id(metadata_repo: MetadataRepository, snapshots: Snapshots) -> int:
     result = await metadata_repo.apply(snapshots.active, utc("2026-01-01T00:00:00Z"))
@@ -383,6 +395,81 @@ async def test_batch_and_checkpoint_roll_back_together(
     async with metadata_database.acquire() as connection:
         assert await connection.fetchval("SELECT count(*) FROM market_trades") == 0
         assert await connection.fetchval("SELECT count(*) FROM collector_checkpoints") == 0
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_checkpoint_write_failure_rolls_back_already_written_rows(
+    metadata_database: Database, trade_batch: CanonicalBatch
+) -> None:
+    async with metadata_database.acquire() as connection:
+        await connection.execute(
+            """
+            CREATE FUNCTION reject_checkpoint_write() RETURNS trigger
+            LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'synthetic checkpoint failure';
+            END
+            $$;
+            CREATE TRIGGER reject_checkpoint_write
+            BEFORE INSERT ON collector_checkpoints
+            FOR EACH ROW EXECUTE FUNCTION reject_checkpoint_write();
+            """
+        )
+
+    with pytest.raises(CheckpointError, match="^checkpoint_persistence_error$"):
+        await IngestionUnitOfWork(metadata_database).commit(trade_batch, TradeWriter())
+
+    async with metadata_database.acquire() as connection:
+        assert await connection.fetchval("SELECT count(*) FROM market_trades") == 0
+        assert await connection.fetchval("SELECT count(*) FROM collector_checkpoints") == 0
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_concurrent_first_checkpoint_cannot_overwrite_newer_position(
+    metadata_database: Database, trade_batch: CanonicalBatch
+) -> None:
+    release_newer = asyncio.Event()
+    newer_writer = GateWriter(release=release_newer)
+    older_writer = GateWriter()
+    newer = replace(
+        trade_batch,
+        records=(),
+        checkpoint=CheckpointToken(
+            trade_batch.checkpoint.last_event_time.replace(second=6),
+            102,
+            {"native_id": 102},
+        ),
+    )
+    older = replace(trade_batch, records=())
+    unit_of_work = IngestionUnitOfWork(metadata_database)
+    newer_task = asyncio.create_task(unit_of_work.commit(newer, newer_writer))
+    await newer_writer.entered.wait()
+    older_task = asyncio.create_task(unit_of_work.commit(older, older_writer))
+
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(older_writer.entered.wait(), timeout=0.1)
+    finally:
+        release_newer.set()
+
+    assert await newer_task == 0
+    with pytest.raises(CheckpointError, match="^checkpoint_regression$"):
+        await older_task
+
+    async with metadata_database.acquire() as connection:
+        position = await connection.fetchrow(
+            """
+            SELECT last_event_time,last_native_sequence
+            FROM collector_checkpoints WHERE stream_key=$1
+            """,
+            trade_batch.stream_key,
+        )
+    assert tuple(position.values()) == (
+        newer.checkpoint.last_event_time,
+        newer.checkpoint.last_native_sequence,
+    )
 
 
 @pytest.mark.database
@@ -506,13 +593,50 @@ async def test_gap_different_reason_does_not_coalesce(
     gap = gap_spec(instrument_id, "2026-01-02T00:00:00Z", "2026-01-02T00:01:00Z")
 
     await repository.record(gap, "native_sequence_gap")
-    await repository.record(
-        gap_spec(instrument_id, "2026-01-02T00:00:30Z", "2026-01-02T00:01:30Z"),
-        "buffer_overflow",
-    )
+    await repository.record(gap, "buffer_overflow")
 
     async with metadata_database.acquire() as connection:
         assert await connection.fetchval("SELECT count(*) FROM ingestion_gaps") == 2
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_concurrent_adjacent_gap_records_coalesce_to_one_range(
+    metadata_database: Database, instrument_id: int
+) -> None:
+    first, second = await asyncio.gather(
+        GapRepository(metadata_database).record(
+            gap_spec(instrument_id, "2026-01-02T00:00:00Z", "2026-01-02T00:01:00Z"),
+            "native_sequence_gap",
+        ),
+        GapRepository(metadata_database).record(
+            gap_spec(
+                instrument_id,
+                "2026-01-02T00:01:00Z",
+                "2026-01-02T00:02:00Z",
+                first_sequence=21,
+                last_sequence=30,
+            ),
+            "native_sequence_gap",
+        ),
+    )
+
+    assert first == second
+    async with metadata_database.acquire() as connection:
+        rows = await connection.fetch(
+            """
+            SELECT gap_start,gap_end,first_sequence,last_sequence
+            FROM ingestion_gaps
+            """
+        )
+    assert [tuple(row.values()) for row in rows] == [
+        (
+            utc("2026-01-02T00:00:00Z"),
+            utc("2026-01-02T00:02:00Z"),
+            10,
+            30,
+        )
+    ]
 
 
 @pytest.mark.database
@@ -549,13 +673,17 @@ async def test_gap_transitions_require_an_active_claim(
     now = utc("2026-01-02T01:00:00Z")
 
     with pytest.raises(GapStateError, match="^gap_state_conflict$"):
-        await repository.mark_resolved(gap_id, now)
+        await repository.mark_resolved(gap_id, 1, now)
     claim = (await repository.claim_due(now, 1))[0]
-    await repository.mark_retry(claim.id, utc("2026-01-02T01:00:05Z"), "source_unavailable")
+    await repository.mark_retry(
+        claim.id, claim.attempt_count, utc("2026-01-02T01:00:05Z"), "source_unavailable"
+    )
     with pytest.raises(GapStateError, match="^gap_state_conflict$"):
-        await repository.mark_resolved(claim.id, now)
+        await repository.mark_resolved(claim.id, claim.attempt_count, now)
     retry_claim = (await repository.claim_due(utc("2026-01-02T01:00:05Z"), 1))[0]
-    await repository.mark_resolved(retry_claim.id, utc("2026-01-02T01:00:06Z"))
+    await repository.mark_resolved(
+        retry_claim.id, retry_claim.attempt_count, utc("2026-01-02T01:00:06Z")
+    )
 
     async with metadata_database.acquire() as connection:
         row = await connection.fetchrow(
@@ -593,6 +721,105 @@ async def test_stale_repair_claim_can_be_recovered(
 
 @pytest.mark.database
 @pytest.mark.asyncio
+async def test_stale_claim_cannot_resolve_or_retry_a_new_claim_generation(
+    metadata_database: Database, instrument_id: int
+) -> None:
+    repository = GapRepository(metadata_database)
+    gap_id = await repository.record(
+        gap_spec(instrument_id, "2026-01-02T00:00:00Z", "2026-01-02T00:01:00Z"),
+        "native_sequence_gap",
+    )
+    stale_claim = (await repository.claim_due(utc("2026-01-02T01:00:00Z"), 1))[0]
+    async with metadata_database.acquire() as connection:
+        await connection.execute(
+            "UPDATE ingestion_gaps SET updated_at=$2 WHERE id=$1",
+            gap_id,
+            utc("2026-01-02T00:55:00Z"),
+        )
+    await repository.recover_stale(utc("2026-01-02T00:56:00Z"))
+    current_claim = (await repository.claim_due(utc("2026-01-02T01:00:01Z"), 1))[0]
+
+    with pytest.raises(GapStateError, match="^gap_state_conflict$"):
+        await repository.mark_resolved(
+            stale_claim.id, stale_claim.attempt_count, utc("2026-01-02T01:00:02Z")
+        )
+    with pytest.raises(GapStateError, match="^gap_state_conflict$"):
+        await repository.mark_retry(
+            stale_claim.id,
+            stale_claim.attempt_count,
+            utc("2026-01-02T01:00:03Z"),
+            "source_unavailable",
+        )
+
+    async with metadata_database.acquire() as connection:
+        state = await connection.fetchrow(
+            "SELECT status,attempt_count FROM ingestion_gaps WHERE id=$1", gap_id
+        )
+    assert tuple(state.values()) == ("repairing", current_claim.attempt_count)
+    await repository.mark_resolved(
+        current_claim.id,
+        current_claim.attempt_count,
+        utc("2026-01-02T01:00:04Z"),
+    )
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_repairing_gap_replay_is_idempotent_without_expanding_active_claim(
+    metadata_database: Database, instrument_id: int
+) -> None:
+    repository = GapRepository(metadata_database)
+    initial = gap_spec(instrument_id, "2026-01-02T00:00:00Z", "2026-01-02T00:01:00Z")
+    gap_id = await repository.record(initial, "native_sequence_gap")
+    claim = (await repository.claim_due(utc("2026-01-02T01:00:00Z"), 1))[0]
+
+    assert await repository.record(initial, "native_sequence_gap") == gap_id
+    extension_id = await repository.record(
+        gap_spec(
+            instrument_id,
+            "2026-01-02T00:00:30Z",
+            "2026-01-02T00:02:00Z",
+            first_sequence=15,
+            last_sequence=30,
+        ),
+        "native_sequence_gap",
+    )
+    assert extension_id != gap_id
+    async with metadata_database.acquire() as connection:
+        active = await connection.fetchrow(
+            "SELECT gap_start,gap_end,status FROM ingestion_gaps WHERE id=$1", gap_id
+        )
+    assert tuple(active.values()) == (initial.gap_start, initial.gap_end, "repairing")
+
+    await repository.mark_retry(
+        claim.id,
+        claim.attempt_count,
+        utc("2026-01-02T01:00:05Z"),
+        "source_unavailable",
+    )
+
+    async with metadata_database.acquire() as connection:
+        rows = await connection.fetch(
+            """
+            SELECT id,gap_start,gap_end,first_sequence,last_sequence,status,next_attempt_at
+            FROM ingestion_gaps WHERE status <> 'resolved'
+            """
+        )
+    assert [tuple(row.values()) for row in rows] == [
+        (
+            gap_id,
+            utc("2026-01-02T00:00:00Z"),
+            utc("2026-01-02T00:02:00Z"),
+            10,
+            30,
+            "failed",
+            utc("2026-01-02T01:00:05Z"),
+        )
+    ]
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
 async def test_gap_error_codes_are_sanitized_before_persistence(
     metadata_database: Database, instrument_id: int
 ) -> None:
@@ -605,6 +832,7 @@ async def test_gap_error_codes_are_sanitized_before_persistence(
 
     await repository.mark_retry(
         claim.id,
+        claim.attempt_count,
         utc("2026-01-02T01:00:01Z"),
         "postgresql://user:secret@db/private sql SELECT *",
     )

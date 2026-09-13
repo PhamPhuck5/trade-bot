@@ -1,0 +1,6 @@
+ALTER TABLE ingestion_gaps
+DROP CONSTRAINT ingestion_gaps_stream_key_gap_start_gap_end_key;
+
+ALTER TABLE ingestion_gaps
+ADD CONSTRAINT ingestion_gaps_stream_range_reason_key
+UNIQUE (stream_key,gap_start,gap_end,reason);
