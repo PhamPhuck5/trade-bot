@@ -79,11 +79,15 @@ class GapRepository:
                     FROM ingestion_gaps
                     WHERE stream_key=$1 AND reason=$2 AND status='repairing'
                       AND gap_start=$3 AND gap_end=$4
+                      AND first_sequence IS NOT DISTINCT FROM $5
+                      AND last_sequence IS NOT DISTINCT FROM $6
                     """,
                     gap.stream_key,
                     reason,
                     gap.gap_start,
                     gap.gap_end,
+                    gap.first_sequence,
+                    gap.last_sequence,
                 )
                 if repairing is not None:
                     active = _merge_row(repairing)

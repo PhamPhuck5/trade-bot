@@ -820,6 +820,64 @@ async def test_repairing_gap_replay_is_idempotent_without_expanding_active_claim
 
 @pytest.mark.database
 @pytest.mark.asyncio
+async def test_repairing_gap_with_equal_time_and_wider_sequence_is_retried(
+    metadata_database: Database, instrument_id: int
+) -> None:
+    repository = GapRepository(metadata_database)
+    initial = gap_spec(instrument_id, "2026-01-02T00:00:00Z", "2026-01-02T00:01:00Z")
+    gap_id = await repository.record(initial, "native_sequence_gap")
+    claim = (await repository.claim_due(utc("2026-01-02T01:00:00Z"), 1))[0]
+    wider = gap_spec(
+        instrument_id,
+        "2026-01-02T00:00:00Z",
+        "2026-01-02T00:01:00Z",
+        first_sequence=5,
+        last_sequence=30,
+    )
+
+    pending_id = await repository.record(wider, "native_sequence_gap")
+
+    assert pending_id != gap_id
+    async with metadata_database.acquire() as connection:
+        before_retry = await connection.fetch(
+            """
+            SELECT id,first_sequence,last_sequence,status
+            FROM ingestion_gaps ORDER BY status DESC,id
+            """
+        )
+    assert {tuple(row.values()) for row in before_retry} == {
+        (gap_id, 10, 20, "repairing"),
+        (pending_id, 5, 30, "detected"),
+    }
+
+    await repository.mark_retry(
+        claim.id,
+        claim.attempt_count,
+        utc("2026-01-02T01:00:05Z"),
+        "source_unavailable",
+    )
+
+    async with metadata_database.acquire() as connection:
+        reconciled = await connection.fetch(
+            """
+            SELECT id,gap_start,gap_end,first_sequence,last_sequence,status
+            FROM ingestion_gaps
+            """
+        )
+    assert [tuple(row.values()) for row in reconciled] == [
+        (
+            gap_id,
+            initial.gap_start,
+            initial.gap_end,
+            5,
+            30,
+            "failed",
+        )
+    ]
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
 async def test_gap_error_codes_are_sanitized_before_persistence(
     metadata_database: Database, instrument_id: int
 ) -> None:

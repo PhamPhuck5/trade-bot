@@ -53,7 +53,7 @@ async def test_migrations_create_exact_schema_and_are_idempotent(
     } <= table_names
     assert not {"instrument_versions", "latest_market_state"} & table_names
     assert not any(name.startswith("trade_rollup_") for name in table_names)
-    assert await clean_database.fetchval("SELECT count(*) FROM schema_migrations") == 7
+    assert await clean_database.fetchval("SELECT count(*) FROM schema_migrations") == 8
     assert (
         await clean_database.fetchval(
             "SELECT count(*) FROM timescaledb_information.hypertables "
