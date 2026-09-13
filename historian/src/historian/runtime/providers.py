@@ -89,6 +89,7 @@ class _RootDocument(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     config_version: int
+    api_only: bool = False
     providers: list[_ProviderDocument] = Field(min_length=1)
 
 
@@ -96,6 +97,7 @@ class _RootDocument(BaseModel):
 class ProviderConfiguration:
     providers: tuple[ProviderSpec, ...]
     credentials: Mapping[str, RedactedCredentials]
+    api_only: bool = False
 
 
 def _fail(code: str) -> None:
@@ -119,8 +121,10 @@ def load_provider_configuration(
     ids = [provider.id for provider in document.providers]
     if len(ids) != len(set(ids)):
         _fail("duplicate_provider_id")
-    if not any(provider.enabled for provider in document.providers):
+    if not document.api_only and not any(provider.enabled for provider in document.providers):
         _fail("no_enabled_provider")
+    if document.api_only and any(provider.enabled for provider in document.providers):
+        _fail("api_only_provider_enabled")
 
     environment = os.environ if environ is None else environ
     specs: list[ProviderSpec] = []
@@ -169,7 +173,7 @@ def load_provider_configuration(
                 credential_env=dict(provider.credential_env),
             )
         )
-    return ProviderConfiguration(tuple(specs), credential_sets)
+    return ProviderConfiguration(tuple(specs), credential_sets, document.api_only)
 
 
 class ProviderRegistry:

@@ -8,7 +8,11 @@ import pytest
 from historian.app import create_app
 from historian.config import Settings
 from historian.db.migrations import MigrationError, MigrationRunner
-from historian.runtime.providers import ProviderConfigError, ProviderRegistry
+from historian.runtime.providers import (
+    ProviderConfigError,
+    ProviderConfiguration,
+    ProviderRegistry,
+)
 
 from ..helpers.runtime import FakeProvider
 
@@ -119,3 +123,68 @@ async def test_unknown_adapter_is_fatal_configuration_error() -> None:
     with pytest.raises(ProviderConfigError, match="unknown_provider_adapter"):
         async with app.router.lifespan_context(app):
             pass
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_enabled_provider_requires_explicit_production_composition() -> None:
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    await reset_database(dsn)
+    app = create_app(settings=settings(dsn))
+
+    with pytest.raises(ProviderConfigError, match="^provider_composition_required$"):
+        async with app.router.lifespan_context(app):
+            pass
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_provider_composition_runs_with_lifespan_owned_database() -> None:
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    await reset_database(dsn)
+    provider = FakeProvider()
+    composed_databases: list[object] = []
+
+    def compose(database: object, configuration: ProviderConfiguration) -> ProviderRegistry:
+        assert configuration.providers[0].adapter == "fake"
+        composed_databases.append(database)
+        registry = ProviderRegistry()
+        registry.register("fake", lambda _spec, _credentials: provider)
+        return registry
+
+    app = create_app(settings=settings(dsn), provider_composition=compose)
+
+    async with app.router.lifespan_context(app):
+        for _ in range(30):
+            if provider.calls:
+                break
+            await asyncio.sleep(0)
+        assert len(composed_databases) == 1
+        assert provider.calls[:2] == ["live_enter", "catch_up"]
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_phase5_api_only_compose_config_starts_without_fake_ingestion() -> None:
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    await reset_database(dsn)
+    phase5_settings = settings(dsn).model_copy(
+        update={"provider_config_path": Path(__file__).parents[2] / "providers.phase5.json"}
+    )
+    app = create_app(settings=phase5_settings)
+
+    async with app.router.lifespan_context(app):
+        for _ in range(30):
+            if app.state.readiness.snapshot().ready:
+                break
+            await asyncio.sleep(0)
+        snapshot = app.state.readiness.snapshot()
+        assert snapshot.ready is True
+        assert snapshot.required_streams_total == 0
+        assert app.state.supervisor.pending_count == 0

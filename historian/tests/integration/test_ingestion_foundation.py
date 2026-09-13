@@ -1004,11 +1004,19 @@ def runtime_record(binding: StreamBinding) -> MarketRecord:
 
 
 class FakeRuntimeLiveSession:
-    def __init__(self, bindings: tuple[StreamBinding, ...], *, fail_events: bool = False) -> None:
+    def __init__(
+        self,
+        bindings: tuple[StreamBinding, ...],
+        *,
+        fail_events: bool = False,
+        events_per_binding: int = 1,
+    ) -> None:
         self._bindings = bindings
         self._fail_events = fail_events
+        self._events_per_binding = events_per_binding
         self._frontiers = {binding.requirement.stream_key: RUNTIME_FRONTIER for binding in bindings}
         self.closed = False
+        self.emitted = asyncio.Event()
 
     @property
     def frontiers(self) -> Mapping[str, datetime]:
@@ -1017,8 +1025,11 @@ class FakeRuntimeLiveSession:
     async def events(self) -> AsyncIterator[tuple[str, MarketRecord]]:
         if self._fail_events:
             raise SourceUnavailable("source_websocket_receive_error")
-        for binding in self._bindings:
-            yield binding.requirement.stream_key, runtime_record(binding)
+        for _ in range(self._events_per_binding):
+            for binding in self._bindings:
+                yield binding.requirement.stream_key, runtime_record(binding)
+                await asyncio.sleep(0)
+        self.emitted.set()
         await asyncio.Event().wait()
 
     async def wait_closed(self) -> None:
@@ -1029,12 +1040,17 @@ class FakeRuntimeLiveSession:
 
 
 class FakeRuntimeLiveClient:
-    def __init__(self, *, fail_events: bool = False) -> None:
+    def __init__(self, *, fail_events: bool = False, events_per_binding: int = 1) -> None:
         self._fail_events = fail_events
+        self._events_per_binding = events_per_binding
         self.sessions: list[FakeRuntimeLiveSession] = []
 
     async def connect(self, bindings: tuple[StreamBinding, ...]) -> FakeRuntimeLiveSession:
-        session = FakeRuntimeLiveSession(bindings, fail_events=self._fail_events)
+        session = FakeRuntimeLiveSession(
+            bindings,
+            fail_events=self._fail_events,
+            events_per_binding=self._events_per_binding,
+        )
         self.sessions.append(session)
         return session
 
@@ -1045,11 +1061,13 @@ class FakeRuntimePipeline:
         feed_type: FeedType,
         *,
         fail_catchup: bool = False,
+        fail_live: bool = False,
         block_catchup: asyncio.Event | None = None,
         catchup_entered: asyncio.Event | None = None,
     ) -> None:
         self._feed_type = feed_type
         self._fail_catchup = fail_catchup
+        self._fail_live = fail_live
         self._block_catchup = block_catchup
         self._catchup_entered = catchup_entered
         self.live_bindings: set[str] = set()
@@ -1069,6 +1087,8 @@ class FakeRuntimePipeline:
     ) -> None:
         self.live_bindings.add(binding.requirement.stream_key)
         self.live_records[binding.requirement.stream_key] = await anext(events)
+        if self._fail_live:
+            raise SourceUnavailable("pipeline_write_error")
         if len(self.live_records) == 2:
             self.live_ready.set()
         await asyncio.Event().wait()
@@ -1107,9 +1127,14 @@ def runtime_adapter(
     *,
     failing_market: MarketType | None = None,
     metadata: FakeRuntimeMetadata | None = None,
+    events_per_binding: int = 1,
+    live_queue_maxsize: int = 1024,
 ) -> tuple[BinanceAdapter, dict[MarketType, FakeRuntimeLiveClient]]:
     live_clients = {
-        market_type: FakeRuntimeLiveClient(fail_events=market_type is failing_market)
+        market_type: FakeRuntimeLiveClient(
+            fail_events=market_type is failing_market,
+            events_per_binding=events_per_binding,
+        )
         for market_type in (MarketType.SPOT, MarketType.USD_M_PERPETUAL)
     }
 
@@ -1134,6 +1159,7 @@ def runtime_adapter(
             rest_factory=rest_factory,
             live_factory=live_factory,
             pipelines=pipelines,
+            live_queue_maxsize=live_queue_maxsize,
         ),
         live_clients,
     )
@@ -1299,6 +1325,47 @@ async def test_optional_pipeline_failure_degrades_only_its_streams() -> None:
         for key in observed
         if key.endswith(":candle")
     )
+
+
+@pytest.mark.asyncio
+async def test_optional_live_failure_stops_routing_and_keeps_queue_bounded() -> None:
+    pipelines = FeedPipelineRegistry()
+    pipelines.register(FakeRuntimePipeline(FeedType.CANDLE, fail_live=True))
+    adapter, live_clients = runtime_adapter(
+        pipelines,
+        events_per_binding=25,
+        live_queue_maxsize=2,
+    )
+    spec = ProviderSpec(
+        id="binance_primary",
+        adapter="binance",
+        enabled=True,
+        required_for_ready=True,
+        environment="test",
+        markets=(
+            MarketSpec(
+                MarketType.SPOT.value,
+                ("BTCUSDT",),
+                {FeedType.CANDLE.value: FeedSpec(True, False, 30, None)},
+            ),
+        ),
+        disconnect_grace_seconds=15,
+        credential_env={},
+    )
+    runtime = adapter.build_runtime(spec, RedactedCredentials({}))
+    observed: dict[str, StreamProgress] = {}
+
+    async def progress(stream_key: str, state: StreamProgress) -> None:
+        observed[stream_key] = state
+
+    async with runtime.live(progress) as session:
+        source_session = live_clients[MarketType.SPOT].sessions[0]
+        await asyncio.wait_for(source_session.emitted.wait(), timeout=1)
+        key = runtime.requirements[0].stream_key
+        assert session.pending_events[key] <= 2
+        assert observed[key].phase is StreamPhase.FAILED
+
+    assert source_session.closed is True
 
 
 @pytest.mark.asyncio

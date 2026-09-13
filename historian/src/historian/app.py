@@ -1,6 +1,6 @@
 """FastAPI application factory; all I/O is deferred to lifespan."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from fastapi import FastAPI
 
@@ -8,18 +8,71 @@ from historian.api.auth import ApiKeyAuthMiddleware
 from historian.api.readiness_gate import ReadinessGateMiddleware
 from historian.api.routes.health import create_health_router
 from historian.config import Settings, get_settings
-from historian.lifespan import RuntimeContextFactory, create_lifespan
+from historian.db.pool import Database
+from historian.exchanges.binance.adapter import (
+    BinanceAdapter,
+    LiveFactory,
+    RestFactory,
+    register_binance,
+)
+from historian.ingestion.base import FeedPipelineRegistry
+from historian.lifespan import ProviderComposition, RuntimeContextFactory, create_lifespan
 from historian.mcp.context import BuildInfo, MCPApplicationContext
 from historian.mcp.server import create_mcp, mount_mcp
-from historian.runtime.providers import ProviderRegistry
+from historian.repositories.instruments import MetadataRepository
+from historian.runtime.providers import ProviderConfiguration, ProviderRegistry
 from historian.runtime.readiness import ReadinessRegistry
+from historian.services.metadata import MetadataService, MetadataSource
+
+PipelineRegistryFactory = Callable[[Database], FeedPipelineRegistry]
+MetadataSourcesFactory = Callable[[ProviderConfiguration], Mapping[str, MetadataSource]]
+
+
+def create_binance_provider_composition(
+    *,
+    rest_factory: RestFactory,
+    live_factory: LiveFactory,
+    pipeline_registry_factory: PipelineRegistryFactory,
+    metadata_sources_factory: MetadataSourcesFactory | None = None,
+) -> ProviderComposition:
+    """Create the explicit phase-05 Binance composition hook.
+
+    Callers must supply real feed pipelines and source factories. The default app
+    deliberately does not install placeholder/no-op ingestion components.
+    """
+
+    def compose(database: Database, configuration: ProviderConfiguration) -> ProviderRegistry:
+        providers = {
+            spec.id: spec for spec in configuration.providers if spec.adapter == BinanceAdapter.name
+        }
+        sources = (
+            {}
+            if metadata_sources_factory is None
+            else dict(metadata_sources_factory(configuration))
+        )
+        metadata = MetadataService(MetadataRepository(database), providers, sources)
+        adapter = BinanceAdapter(
+            metadata=metadata,
+            rest_factory=rest_factory,
+            live_factory=live_factory,
+            pipelines=pipeline_registry_factory(database),
+        )
+        registry = ProviderRegistry()
+        register_binance(registry, adapter)
+        return registry
+
+    return compose
 
 
 def create_app(
     settings: Settings | None = None,
     provider_registry: ProviderRegistry | None = None,
+    provider_composition: ProviderComposition | None = None,
     runtime_contexts: Sequence[RuntimeContextFactory] = (),
 ) -> FastAPI:
+    if provider_registry is not None and provider_composition is not None:
+        raise ValueError("provider_registry_and_composition_are_mutually_exclusive")
+    require_provider_composition = provider_registry is None and provider_composition is None
     resolved_settings = settings or get_settings()
     registry = provider_registry or ProviderRegistry()
     readiness = ReadinessRegistry(
@@ -35,6 +88,8 @@ def create_app(
         lifespan=create_lifespan(
             settings=resolved_settings,
             provider_registry=registry,
+            provider_composition=provider_composition,
+            require_provider_composition=require_provider_composition,
             runtime_contexts=runtime_contexts,
             mounted_mcp=mounted_mcp,
         ),

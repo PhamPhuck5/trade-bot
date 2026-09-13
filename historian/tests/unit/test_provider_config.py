@@ -120,3 +120,37 @@ def test_registry_rejects_unknown_adapter() -> None:
     registry = ProviderRegistry()
     with pytest.raises(ProviderConfigError, match="unknown_provider_adapter"):
         registry.build_all(config.providers, config.credentials)
+
+
+def test_shipped_provider_config_enables_only_phase5_executable_feeds() -> None:
+    configuration = load_provider_configuration(
+        Path(__file__).parents[2] / "providers.example.json"
+    )
+
+    enabled = {
+        feed_name
+        for provider in configuration.providers
+        for market in provider.markets
+        for feed_name, feed in market.feeds.items()
+        if feed.enabled
+    }
+    assert enabled == {"agg_trade", "candle"}
+
+
+def test_api_only_must_be_explicit_when_all_providers_are_disabled(tmp_path: Path) -> None:
+    document = valid_document()
+    document["providers"][0]["enabled"] = False
+    with pytest.raises(ProviderConfigError, match="^no_enabled_provider$"):
+        load_provider_configuration(write_config(tmp_path / "disabled.json", document))
+
+    document["api_only"] = True
+    configuration = load_provider_configuration(write_config(tmp_path / "api-only.json", document))
+    assert configuration.api_only is True
+    assert ProviderRegistry().build_all(configuration.providers, configuration.credentials) == ()
+
+
+def test_phase5_compose_config_is_explicit_api_only() -> None:
+    configuration = load_provider_configuration(Path(__file__).parents[2] / "providers.phase5.json")
+
+    assert configuration.api_only is True
+    assert not any(provider.enabled for provider in configuration.providers)

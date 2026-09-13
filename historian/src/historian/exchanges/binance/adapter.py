@@ -99,12 +99,20 @@ class BinanceAdapter:
         live_factory: LiveFactory | None = None,
         pipelines: FeedPipelineRegistry | None = None,
         clock: Clock | None = None,
+        live_queue_maxsize: int = 1024,
     ) -> None:
+        if (
+            isinstance(live_queue_maxsize, bool)
+            or not isinstance(live_queue_maxsize, int)
+            or live_queue_maxsize <= 0
+        ):
+            raise ProviderConfigError("invalid_live_queue_maxsize")
         self._metadata = metadata
         self._rest_factory = rest_factory
         self._live_factory = live_factory
         self._pipelines = pipelines
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._live_queue_maxsize = live_queue_maxsize
 
     @staticmethod
     def capabilities(market_type: MarketType) -> MarketCapabilities:
@@ -186,6 +194,7 @@ class BinanceAdapter:
             live_factory=self._live_factory,
             pipelines=pipelines,
             clock=self._clock,
+            live_queue_maxsize=self._live_queue_maxsize,
         )
 
 
@@ -204,6 +213,7 @@ class BinanceProviderRuntime:
         live_factory: LiveFactory,
         pipelines: Mapping[FeedType, FeedPipeline],
         clock: Clock,
+        live_queue_maxsize: int,
     ) -> None:
         self.provider_id = provider_id
         self.requirements = requirements
@@ -214,6 +224,7 @@ class BinanceProviderRuntime:
         self._live_factory = live_factory
         self._pipelines = MappingProxyType(dict(pipelines))
         self._clock = clock
+        self._live_queue_maxsize = live_queue_maxsize
         self._active: _ActiveRuntime | None = None
 
     @asynccontextmanager
@@ -260,6 +271,7 @@ class BinanceProviderRuntime:
                 BinanceRecentSource(rest_clients, clock=self._clock),
                 progress,
                 self._clock,
+                self._live_queue_maxsize,
             )
             self._active = active
             for binding in bindings:
@@ -349,6 +361,7 @@ class _ActiveRuntime:
         recent_source: BinanceRecentSource,
         progress: ProgressSink,
         clock: Clock,
+        live_queue_maxsize: int,
     ) -> None:
         self.bindings = bindings
         self.frontiers = MappingProxyType(dict(frontiers))
@@ -357,8 +370,10 @@ class _ActiveRuntime:
         self._clock = clock
         self._latest: dict[str, StreamProgress] = {}
         self._queues: dict[str, asyncio.Queue[MarketRecord | _StreamEnd]] = {
-            binding.requirement.stream_key: asyncio.Queue() for binding in bindings
+            binding.requirement.stream_key: asyncio.Queue(maxsize=live_queue_maxsize)
+            for binding in bindings
         }
+        self._disabled_streams: set[str] = set()
         self._terminal = asyncio.Event()
         self._failure: BaseException | None = None
 
@@ -366,6 +381,10 @@ class _ActiveRuntime:
         await self._terminal.wait()
         if self._failure is not None:
             raise self._failure
+
+    @property
+    def pending_events(self) -> Mapping[str, int]:
+        return MappingProxyType({key: queue.qsize() for key, queue in self._queues.items()})
 
     async def report(self, stream_key: str, state: StreamProgress) -> None:
         self._latest[stream_key] = state
@@ -411,9 +430,18 @@ class _ActiveRuntime:
             async for stream_key, record in session.events():
                 try:
                     queue = self._queues[stream_key]
+                    binding = by_key[stream_key]
                 except KeyError:
                     raise SourceContractError("source_contract_error") from None
-                await queue.put(record)
+                if stream_key in self._disabled_streams:
+                    continue
+                try:
+                    queue.put_nowait(record)
+                except asyncio.QueueFull:
+                    self._disabled_streams.add(stream_key)
+                    await self.report_failure(binding, "live_buffer_overflow")
+                    if binding.requirement.required_for_ready:
+                        self._set_failure(ProviderTransientError("live_buffer_overflow"))
             await self._source_failed(
                 tuple(by_key.values()), "provider_unavailable", retryable=True
             )
@@ -427,7 +455,8 @@ class _ActiveRuntime:
             await self._source_failed(tuple(by_key.values()), "source_contract_error", error=error)
         finally:
             for stream_key in by_key:
-                await self._queues[stream_key].put(_STREAM_END)
+                if stream_key not in self._disabled_streams:
+                    await self._queues[stream_key].put(_STREAM_END)
 
     async def consume_pipeline(self, binding: StreamBinding, pipeline: FeedPipeline) -> None:
         try:
@@ -435,10 +464,12 @@ class _ActiveRuntime:
         except asyncio.CancelledError:
             raise
         except (ProviderTransientError, SourceUnavailable, OSError, TimeoutError):
+            self._disabled_streams.add(binding.requirement.stream_key)
             await self.report_failure(binding, "provider_unavailable")
             if binding.requirement.required_for_ready:
                 self._set_failure(ProviderTransientError("provider_unavailable"))
         except Exception as error:
+            self._disabled_streams.add(binding.requirement.stream_key)
             await self.report_failure(binding, "pipeline_error")
             if binding.requirement.required_for_ready:
                 self._set_failure(error)

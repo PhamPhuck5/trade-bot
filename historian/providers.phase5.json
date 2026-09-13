@@ -1,0 +1,25 @@
+{
+  "config_version": 1,
+  "api_only": true,
+  "providers": [
+    {
+      "id": "binance_primary",
+      "adapter": "binance",
+      "enabled": false,
+      "required_for_ready": false,
+      "environment": "production",
+      "disconnect_grace_seconds": 30,
+      "credential_env": {},
+      "markets": [
+        {
+          "type": "spot",
+          "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
+          "feeds": {
+            "agg_trade": {"enabled": true, "required_for_ready": false, "max_lag_seconds": 30, "poll_seconds": null},
+            "candle": {"enabled": true, "required_for_ready": false, "max_lag_seconds": 150, "poll_seconds": null}
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -12,14 +12,20 @@ from historian.config import Settings
 from historian.db.migrations import MigrationRunner, default_migration_directory
 from historian.db.pool import Database
 from historian.db.schema import verify_schema
+from historian.exchanges.errors import ProviderConfigError
 from historian.logging import configure_logging
 from historian.mcp.server import MountedMCP
 from historian.runtime.models import StartupPhase
-from historian.runtime.providers import ProviderRegistry, load_provider_configuration
+from historian.runtime.providers import (
+    ProviderConfiguration,
+    ProviderRegistry,
+    load_provider_configuration,
+)
 from historian.runtime.startup import StartupCoordinator
 from historian.runtime.supervisor import Supervisor
 
 RuntimeContextFactory = Callable[[], AbstractAsyncContextManager[object]]
+ProviderComposition = Callable[[Database, ProviderConfiguration], ProviderRegistry]
 logger = logging.getLogger(__name__)
 
 
@@ -27,6 +33,8 @@ def create_lifespan(
     *,
     settings: Settings,
     provider_registry: ProviderRegistry,
+    provider_composition: ProviderComposition | None,
+    require_provider_composition: bool,
     runtime_contexts: Sequence[RuntimeContextFactory],
     mounted_mcp: MountedMCP,
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
@@ -34,7 +42,6 @@ def create_lifespan(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         configure_logging(settings.log_level)
         configuration = load_provider_configuration(settings.provider_config_path)
-        providers = provider_registry.build_all(configuration.providers, configuration.credentials)
         readiness = app.state.readiness
         database = Database(
             settings.database_url.get_secret_value(),
@@ -74,6 +81,16 @@ def create_lifespan(
             )
             await readiness.set_component("schema", healthy=True)
             await readiness.set_startup_phase(StartupPhase.INITIALIZING)
+            if require_provider_composition and any(
+                spec.enabled for spec in configuration.providers
+            ):
+                raise ProviderConfigError("provider_composition_required")
+            registry = (
+                provider_registry
+                if provider_composition is None
+                else provider_composition(database, configuration)
+            )
+            providers = registry.build_all(configuration.providers, configuration.credentials)
 
             async with AsyncExitStack() as stack:
                 await stack.enter_async_context(mounted_mcp.server.session_manager.run())
