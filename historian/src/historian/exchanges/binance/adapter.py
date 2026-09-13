@@ -387,6 +387,11 @@ class _ActiveRuntime:
         return MappingProxyType({key: queue.qsize() for key, queue in self._queues.items()})
 
     async def report(self, stream_key: str, state: StreamProgress) -> None:
+        if stream_key in self._disabled_streams and state.phase not in {
+            StreamPhase.FAILED,
+            StreamPhase.STOPPED,
+        }:
+            return
         self._latest[stream_key] = state
         await self._progress(stream_key, state)
 

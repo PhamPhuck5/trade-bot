@@ -1122,6 +1122,38 @@ class FakeRuntimePipeline:
             await self._block_catchup.wait()
 
 
+class SlowLiveRuntimePipeline(FakeRuntimePipeline):
+    def __init__(self, feed_type: FeedType) -> None:
+        super().__init__(feed_type)
+        self.release = asyncio.Event()
+        self.reported_current = asyncio.Event()
+
+    async def consume_live(
+        self,
+        binding: StreamBinding,
+        events: AsyncIterator[MarketRecord],
+        progress: ProgressSink,
+    ) -> None:
+        await anext(events)
+        await self.release.wait()
+        await anext(events)
+        await progress(
+            binding.requirement.stream_key,
+            StreamProgress(
+                StreamPhase.CURRENT,
+                True,
+                True,
+                True,
+                RUNTIME_FRONTIER,
+                RUNTIME_FRONTIER,
+                RUNTIME_FRONTIER,
+                None,
+            ),
+        )
+        self.reported_current.set()
+        await asyncio.Event().wait()
+
+
 def runtime_adapter(
     pipelines: FeedPipelineRegistry,
     *,
@@ -1366,6 +1398,96 @@ async def test_optional_live_failure_stops_routing_and_keeps_queue_bounded() -> 
         assert observed[key].phase is StreamPhase.FAILED
 
     assert source_session.closed is True
+
+
+@pytest.mark.asyncio
+async def test_optional_live_overflow_remains_failed_after_buffer_drains() -> None:
+    pipelines = FeedPipelineRegistry()
+    pipeline = SlowLiveRuntimePipeline(FeedType.CANDLE)
+    pipelines.register(pipeline)
+    adapter, live_clients = runtime_adapter(
+        pipelines,
+        events_per_binding=25,
+        live_queue_maxsize=1,
+    )
+    spec = ProviderSpec(
+        id="binance_primary",
+        adapter="binance",
+        enabled=True,
+        required_for_ready=True,
+        environment="test",
+        markets=(
+            MarketSpec(
+                MarketType.SPOT.value,
+                ("BTCUSDT",),
+                {FeedType.CANDLE.value: FeedSpec(True, False, 30, None)},
+            ),
+        ),
+        disconnect_grace_seconds=15,
+        credential_env={},
+    )
+    runtime = adapter.build_runtime(spec, RedactedCredentials({}))
+    observed: dict[str, StreamProgress] = {}
+
+    async def progress(stream_key: str, state: StreamProgress) -> None:
+        observed[stream_key] = state
+
+    async with runtime.live(progress) as session:
+        source_session = live_clients[MarketType.SPOT].sessions[0]
+        await asyncio.wait_for(source_session.emitted.wait(), timeout=1)
+        key = runtime.requirements[0].stream_key
+        assert session.pending_events[key] == 1
+        assert observed[key].reason_code == "live_buffer_overflow"
+
+        pipeline.release.set()
+        await asyncio.wait_for(pipeline.reported_current.wait(), timeout=1)
+
+        assert session.pending_events[key] == 0
+        assert observed[key].phase is StreamPhase.FAILED
+        assert observed[key].reason_code == "live_buffer_overflow"
+
+    assert source_session.closed is True
+
+
+@pytest.mark.asyncio
+async def test_required_live_overflow_terminates_with_retryable_error() -> None:
+    pipelines = FeedPipelineRegistry()
+    pipelines.register(SlowLiveRuntimePipeline(FeedType.CANDLE))
+    adapter, live_clients = runtime_adapter(
+        pipelines,
+        events_per_binding=25,
+        live_queue_maxsize=1,
+    )
+    spec = ProviderSpec(
+        id="binance_primary",
+        adapter="binance",
+        enabled=True,
+        required_for_ready=True,
+        environment="test",
+        markets=(
+            MarketSpec(
+                MarketType.SPOT.value,
+                ("BTCUSDT",),
+                {FeedType.CANDLE.value: FeedSpec(True, True, 30, None)},
+            ),
+        ),
+        disconnect_grace_seconds=15,
+        credential_env={},
+    )
+    runtime = adapter.build_runtime(spec, RedactedCredentials({}))
+    observed: dict[str, StreamProgress] = {}
+
+    async def progress(stream_key: str, state: StreamProgress) -> None:
+        observed[stream_key] = state
+
+    with pytest.raises(ProviderTransientError, match="^live_buffer_overflow$"):
+        async with runtime.live(progress) as session:
+            await asyncio.wait_for(session.wait_closed(), timeout=1)
+
+    key = runtime.requirements[0].stream_key
+    assert observed[key].phase is StreamPhase.FAILED
+    assert observed[key].reason_code == "live_buffer_overflow"
+    assert live_clients[MarketType.SPOT].sessions[0].closed is True
 
 
 @pytest.mark.asyncio
