@@ -223,6 +223,49 @@ async def test_receive_loop_remains_owned_and_alive_after_frontier_capture() -> 
 
 
 @pytest.mark.asyncio
+async def test_hot_stream_before_all_frontiers_fails_bounded_intake() -> None:
+    socket = FakeWebSocket([agg_frame()] * 5_000)
+
+    async def connector(_streams: tuple[str, ...]) -> FakeWebSocket:
+        return socket
+
+    client = BinanceLiveClient(
+        MarketType.SPOT,
+        connector,
+        clock=lambda: utc("2026-01-01T00:01:01Z"),
+    )
+
+    with pytest.raises(SourceUnavailable, match="^source_live_buffer_overflow$"):
+        await asyncio.wait_for(
+            client.connect((binding(FeedType.AGG_TRADE), binding(FeedType.CANDLE))),
+            timeout=1,
+        )
+
+    assert socket.frames
+    assert socket.close_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_silent_stream_frontier_capture_times_out_and_closes() -> None:
+    socket = FakeWebSocket([agg_frame()])
+
+    async def connector(_streams: tuple[str, ...]) -> FakeWebSocket:
+        return socket
+
+    client = BinanceLiveClient(
+        MarketType.SPOT,
+        connector,
+        clock=lambda: utc("2026-01-01T00:01:01Z"),
+        frontier_timeout_seconds=0.01,
+    )
+
+    with pytest.raises(SourceUnavailable, match="^source_frontier_timeout$"):
+        await client.connect((binding(FeedType.AGG_TRADE), binding(FeedType.CANDLE)))
+
+    assert socket.close_calls == 1
+
+
+@pytest.mark.asyncio
 async def test_receive_failure_after_frontier_reaches_events_consumer() -> None:
     socket = FakeWebSocket([agg_frame(), "malformed-secret-frame"])
 

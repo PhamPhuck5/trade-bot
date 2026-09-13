@@ -608,6 +608,43 @@ async def test_gap_replay_is_idempotent_and_adjacent_ranges_coalesce(
 
 @pytest.mark.database
 @pytest.mark.asyncio
+async def test_resolved_gap_exact_replay_returns_existing_identity(
+    metadata_database: Database, instrument_id: int
+) -> None:
+    repository = GapRepository(metadata_database)
+    gap = replace(
+        gap_spec(instrument_id, "2026-01-02T00:00:00Z", "2026-01-02T00:01:00Z"),
+        first_sequence=None,
+        last_sequence=None,
+    )
+    gap_id = await repository.record(gap, "buffer_overflow")
+    claim = (await repository.claim_due(utc("2026-01-02T01:00:00Z"), 1))[0]
+    resolved_at = utc("2026-01-02T01:00:01Z")
+    await repository.mark_resolved(claim.id, claim.attempt_count, resolved_at)
+
+    assert await repository.record(gap, "buffer_overflow") == gap_id
+    changed_sequence_id = await repository.record(replace(gap, last_sequence=21), "buffer_overflow")
+    changed_time_id = await repository.record(
+        replace(gap, gap_end=utc("2026-01-02T00:02:00Z")), "buffer_overflow"
+    )
+    assert changed_sequence_id != gap_id
+    assert changed_time_id != gap_id
+
+    async with metadata_database.acquire() as connection:
+        resolved = await connection.fetchrow(
+            """
+            SELECT id,status,resolved_at,attempt_count,first_sequence,last_sequence
+            FROM ingestion_gaps WHERE id=$1
+            """,
+            gap_id,
+        )
+        row_count = await connection.fetchval("SELECT count(*) FROM ingestion_gaps")
+    assert tuple(resolved.values()) == (gap_id, "resolved", resolved_at, 1, None, None)
+    assert row_count == 2
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
 async def test_gap_different_reason_does_not_coalesce(
     metadata_database: Database, instrument_id: int
 ) -> None:
@@ -1009,10 +1046,12 @@ class FakeRuntimeLiveSession:
         bindings: tuple[StreamBinding, ...],
         *,
         fail_events: bool = False,
+        fail_after_events: bool = False,
         events_per_binding: int = 1,
     ) -> None:
         self._bindings = bindings
         self._fail_events = fail_events
+        self._fail_after_events = fail_after_events
         self._events_per_binding = events_per_binding
         self._frontiers = {binding.requirement.stream_key: RUNTIME_FRONTIER for binding in bindings}
         self.closed = False
@@ -1029,6 +1068,8 @@ class FakeRuntimeLiveSession:
             for binding in self._bindings:
                 yield binding.requirement.stream_key, runtime_record(binding)
                 await asyncio.sleep(0)
+        if self._fail_after_events:
+            raise SourceUnavailable("source_websocket_receive_error")
         self.emitted.set()
         await asyncio.Event().wait()
 
@@ -1040,15 +1081,27 @@ class FakeRuntimeLiveSession:
 
 
 class FakeRuntimeLiveClient:
-    def __init__(self, *, fail_events: bool = False, events_per_binding: int = 1) -> None:
+    def __init__(
+        self,
+        *,
+        fail_connect: bool = False,
+        fail_events: bool = False,
+        fail_after_events: bool = False,
+        events_per_binding: int = 1,
+    ) -> None:
+        self._fail_connect = fail_connect
         self._fail_events = fail_events
+        self._fail_after_events = fail_after_events
         self._events_per_binding = events_per_binding
         self.sessions: list[FakeRuntimeLiveSession] = []
 
     async def connect(self, bindings: tuple[StreamBinding, ...]) -> FakeRuntimeLiveSession:
+        if self._fail_connect:
+            raise SourceUnavailable("source_websocket_connect_error")
         session = FakeRuntimeLiveSession(
             bindings,
             fail_events=self._fail_events,
+            fail_after_events=self._fail_after_events,
             events_per_binding=self._events_per_binding,
         )
         self.sessions.append(session)
@@ -1154,17 +1207,52 @@ class SlowLiveRuntimePipeline(FakeRuntimePipeline):
         await asyncio.Event().wait()
 
 
+class DelayedLiveProgressPipeline(FakeRuntimePipeline):
+    def __init__(self, feed_type: FeedType) -> None:
+        super().__init__(feed_type)
+        self.release = asyncio.Event()
+        self.reported_current = asyncio.Event()
+
+    async def consume_live(
+        self,
+        binding: StreamBinding,
+        events: AsyncIterator[MarketRecord],
+        progress: ProgressSink,
+    ) -> None:
+        await anext(events)
+        await self.release.wait()
+        await progress(
+            binding.requirement.stream_key,
+            StreamProgress(
+                StreamPhase.CURRENT,
+                True,
+                True,
+                True,
+                RUNTIME_FRONTIER,
+                RUNTIME_FRONTIER,
+                RUNTIME_FRONTIER,
+                None,
+            ),
+        )
+        self.reported_current.set()
+        await asyncio.Event().wait()
+
+
 def runtime_adapter(
     pipelines: FeedPipelineRegistry,
     *,
+    failing_connect_market: MarketType | None = None,
     failing_market: MarketType | None = None,
+    failing_market_after_events: MarketType | None = None,
     metadata: FakeRuntimeMetadata | None = None,
     events_per_binding: int = 1,
     live_queue_maxsize: int = 1024,
 ) -> tuple[BinanceAdapter, dict[MarketType, FakeRuntimeLiveClient]]:
     live_clients = {
         market_type: FakeRuntimeLiveClient(
+            fail_connect=market_type is failing_connect_market,
             fail_events=market_type is failing_market,
+            fail_after_events=market_type is failing_market_after_events,
             events_per_binding=events_per_binding,
         )
         for market_type in (MarketType.SPOT, MarketType.USD_M_PERPETUAL)
@@ -1329,6 +1417,70 @@ async def test_required_source_failure_is_retryable_and_closes_both_markets() ->
     failed = {key: state for key, state in observed.items() if ":usd_m_perpetual:" in key}
     assert len(failed) == 2
     assert all(state.phase is StreamPhase.FAILED for state in failed.values())
+
+
+@pytest.mark.asyncio
+async def test_optional_source_failure_remains_failed_after_consumer_progress() -> None:
+    pipelines = FeedPipelineRegistry()
+    pipeline = DelayedLiveProgressPipeline(FeedType.CANDLE)
+    pipelines.register(pipeline)
+    adapter, live_clients = runtime_adapter(
+        pipelines,
+        failing_market_after_events=MarketType.SPOT,
+    )
+    spec = ProviderSpec(
+        id="binance_primary",
+        adapter="binance",
+        enabled=True,
+        required_for_ready=True,
+        environment="test",
+        markets=(
+            MarketSpec(
+                MarketType.SPOT.value,
+                ("BTCUSDT",),
+                {FeedType.CANDLE.value: FeedSpec(True, False, 30, None)},
+            ),
+        ),
+        disconnect_grace_seconds=15,
+        credential_env={},
+    )
+    runtime = adapter.build_runtime(spec, RedactedCredentials({}))
+    observed: dict[str, StreamProgress] = {}
+    source_failed = asyncio.Event()
+
+    async def progress(stream_key: str, state: StreamProgress) -> None:
+        observed[stream_key] = state
+        if state.phase is StreamPhase.FAILED:
+            source_failed.set()
+
+    async with runtime.live(progress):
+        await asyncio.wait_for(source_failed.wait(), timeout=1)
+        key = runtime.requirements[0].stream_key
+        assert observed[key].reason_code == "provider_unavailable"
+
+        pipeline.release.set()
+        await asyncio.wait_for(pipeline.reported_current.wait(), timeout=1)
+
+        assert observed[key].phase is StreamPhase.FAILED
+        assert observed[key].reason_code == "provider_unavailable"
+
+    assert live_clients[MarketType.SPOT].sessions[0].closed is True
+
+
+@pytest.mark.asyncio
+async def test_live_connect_source_failure_is_normalized_as_retryable() -> None:
+    pipelines = FeedPipelineRegistry()
+    pipelines.register(FakeRuntimePipeline(FeedType.AGG_TRADE))
+    pipelines.register(FakeRuntimePipeline(FeedType.CANDLE))
+    adapter, _ = runtime_adapter(
+        pipelines,
+        failing_connect_market=MarketType.SPOT,
+    )
+    runtime = adapter.build_runtime(runtime_provider_spec(), RedactedCredentials({}))
+
+    with pytest.raises(ProviderTransientError, match="^provider_unavailable$"):
+        async with runtime.live(lambda _key, _state: asyncio.sleep(0)):
+            pass
 
 
 @pytest.mark.asyncio

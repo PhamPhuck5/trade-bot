@@ -40,6 +40,7 @@ MAX_RETRY_AFTER_SECONDS: Final = 60.0
 DEFAULT_MAX_ATTEMPTS: Final = 3
 REQUEST_TIMEOUT: Final = httpx.Timeout(10.0, connect=5.0)
 AGG_TRADE_PAGE_SIZE: Final = 1_000
+AGG_TRADE_INITIAL_WINDOW_MS: Final = 3_600_000
 KLINE_PAGE_SIZE: Final = 1_000
 FUNDING_PAGE_SIZE: Final = 1_000
 OPEN_INTEREST_PAGE_SIZE: Final = 500
@@ -135,6 +136,7 @@ class BinanceRestClient:
         source_symbol = _source_symbol(symbol)
         start_utc, end_utc = _half_open_range(start, end)
         start_ms, end_inclusive_ms = _request_bounds(start_utc, end_utc)
+        window_start_ms = start_ms
         next_id: int | None = None
         last_page_id: int | None = None
         last_emitted_id: int | None = None
@@ -145,13 +147,22 @@ class BinanceRestClient:
                 "limit": AGG_TRADE_PAGE_SIZE,
             }
             if next_id is None:
-                params.update({"startTime": start_ms, "endTime": end_inclusive_ms})
+                window_end_ms = min(
+                    window_start_ms + AGG_TRADE_INITIAL_WINDOW_MS - 1,
+                    end_inclusive_ms,
+                )
+                params.update({"startTime": window_start_ms, "endTime": window_end_ms})
             else:
                 params["fromId"] = next_id
             raw_page = await self._request_json(self._path("agg_trade"), params)
             page = _source_rows(raw_page)
             if not page:
-                return
+                if next_id is not None:
+                    return
+                window_start_ms = window_end_ms + 1
+                if window_start_ms > end_inclusive_ms:
+                    return
+                continue
 
             page_max: int | None = None
             previous_page_id: int | None = None

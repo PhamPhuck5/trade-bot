@@ -94,6 +94,46 @@ async def test_agg_trade_pages_are_half_open_deduplicated_and_cursor_driven() ->
 
 
 @pytest.mark.asyncio
+async def test_agg_trade_initial_search_advances_through_bounded_empty_windows() -> None:
+    requests: list[httpx.Request] = []
+    start_ms = 1_767_225_600_000
+    one_hour_ms = 3_600_000
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        start_time = request.url.params.get("startTime")
+        if start_time is None:
+            return httpx.Response(200, json=[])
+        if int(start_time) == start_ms + 2 * one_hour_ms:
+            return httpx.Response(200, json=[agg(100, start_ms + 2 * one_hour_ms + 30_000)])
+        return httpx.Response(200, json=[])
+
+    client, http_client = rest_client(handler, market_type=MarketType.USD_M_PERPETUAL)
+    async with http_client:
+        rows = [
+            row
+            async for row in client.iter_agg_trade_payloads(
+                symbol="BTCUSDT",
+                start=utc("2026-01-01T00:00:00Z"),
+                end=utc("2026-01-01T03:00:00Z"),
+            )
+        ]
+
+    time_requests = [request for request in requests if "startTime" in request.url.params]
+    assert [int(request.url.params["startTime"]) for request in time_requests] == [
+        start_ms,
+        start_ms + one_hour_ms,
+        start_ms + 2 * one_hour_ms,
+    ]
+    assert all(
+        int(request.url.params["endTime"]) - int(request.url.params["startTime"]) < one_hour_ms
+        for request in time_requests
+    )
+    assert [row.aggregate_id for row in rows] == [100]
+    assert requests[-1].url.params["fromId"] == "101"
+
+
+@pytest.mark.asyncio
 async def test_agg_trade_pagination_rejects_a_page_that_cannot_advance() -> None:
     calls = 0
 

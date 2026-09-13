@@ -244,24 +244,27 @@ class BinanceProviderRuntime:
         stack = AsyncExitStack()
         await stack.__aenter__()
         try:
-            rest_clients: dict[MarketType, BinanceRestClient] = {}
-            source_sessions: dict[MarketType, BinanceLiveSession] = {}
-            for market_type in sorted(bindings_by_market, key=lambda item: item.value):
-                rest_clients[market_type] = await stack.enter_async_context(
-                    self._rest_factory(market_type, self._credentials)
-                )
-                live_client = await stack.enter_async_context(
-                    self._live_factory(market_type, self._credentials)
-                )
-                source_sessions[market_type] = await stack.enter_async_context(
-                    live_session(live_client, bindings_by_market[market_type])
-                )
+            try:
+                rest_clients: dict[MarketType, BinanceRestClient] = {}
+                source_sessions: dict[MarketType, BinanceLiveSession] = {}
+                for market_type in sorted(bindings_by_market, key=lambda item: item.value):
+                    rest_clients[market_type] = await stack.enter_async_context(
+                        self._rest_factory(market_type, self._credentials)
+                    )
+                    live_client = await stack.enter_async_context(
+                        self._live_factory(market_type, self._credentials)
+                    )
+                    source_sessions[market_type] = await stack.enter_async_context(
+                        live_session(live_client, bindings_by_market[market_type])
+                    )
 
-            frontiers = {
-                stream_key: frontier
-                for session in source_sessions.values()
-                for stream_key, frontier in session.frontiers.items()
-            }
+                frontiers = {
+                    stream_key: frontier
+                    for session in source_sessions.values()
+                    for stream_key, frontier in session.frontiers.items()
+                }
+            except SourceUnavailable as error:
+                raise ProviderTransientError("provider_unavailable") from error
             expected = {binding.requirement.stream_key for binding in bindings}
             if set(frontiers) != expected:
                 raise SourceContractError("live_frontier_incomplete")
@@ -496,6 +499,7 @@ class _ActiveRuntime:
         error: BaseException | None = None,
     ) -> None:
         for binding in bindings:
+            self._disabled_streams.add(binding.requirement.stream_key)
             await self.report_failure(binding, reason_code)
         if any(binding.requirement.required_for_ready for binding in bindings):
             self._set_failure(

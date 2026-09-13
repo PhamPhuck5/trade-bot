@@ -74,7 +74,7 @@ async def test_official_client_lists_and_calls_only_system_tools() -> None:
                     }
                     result = await session.call_tool("server_info", {})
                     assert result.is_error is False
-                    assert result.structured_content["schema_version"] == 6
+                    assert result.structured_content["schema_version"] == 8
                     status = await session.call_tool("server_status", {})
                     assert status.structured_content["status"] == "ready"
                     unknown = await session.call_tool("compare_assets", {})
@@ -87,7 +87,7 @@ async def test_official_client_lists_and_calls_only_system_tools() -> None:
                     initialized = await compatibility_session.initialize()
                     assert initialized.protocol_version
                     repeated = await compatibility_session.call_tool("server_info", {})
-                    assert repeated.structured_content["schema_version"] == 6
+                    assert repeated.structured_content["schema_version"] == 8
 
 
 @pytest.mark.asyncio

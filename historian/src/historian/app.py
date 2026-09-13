@@ -8,6 +8,7 @@ from historian.api.auth import ApiKeyAuthMiddleware
 from historian.api.readiness_gate import ReadinessGateMiddleware
 from historian.api.routes.health import create_health_router
 from historian.config import Settings, get_settings
+from historian.db.migrations import LATEST_SCHEMA_VERSION
 from historian.db.pool import Database
 from historian.exchanges.binance.adapter import (
     BinanceAdapter,
@@ -79,7 +80,7 @@ def create_app(
         recovery_stable_seconds=resolved_settings.readiness_recovery_stable_seconds
     )
     mounted_mcp = create_mcp(
-        MCPApplicationContext(BuildInfo("historian", "0.1.0", 6), readiness),
+        MCPApplicationContext(BuildInfo("historian", "0.1.0", LATEST_SCHEMA_VERSION), readiness),
         resolved_settings,
     )
     app = FastAPI(

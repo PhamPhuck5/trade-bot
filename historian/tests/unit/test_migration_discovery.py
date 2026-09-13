@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from historian.db.migrations import (
+    LATEST_SCHEMA_VERSION,
     MigrationError,
     default_migration_directory,
     discover_migrations,
@@ -11,7 +12,8 @@ from historian.db.migrations import (
 
 
 def test_default_migration_directory_contains_complete_packet() -> None:
-    names = [item.path.name for item in discover_migrations(default_migration_directory())]
+    migrations = discover_migrations(default_migration_directory())
+    names = [item.path.name for item in migrations]
     assert names == [
         "001_extensions_and_history.sql",
         "002_core_tables.sql",
@@ -22,6 +24,7 @@ def test_default_migration_directory_contains_complete_packet() -> None:
         "007_gap_reason_uniqueness.sql",
         "008_gap_sequence_uniqueness.sql",
     ]
+    assert migrations[-1].version == LATEST_SCHEMA_VERSION
 
 
 def write_migration(directory: Path, name: str, content: bytes = b"SELECT 1;\n") -> None:

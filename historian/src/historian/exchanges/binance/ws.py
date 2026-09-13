@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -40,6 +41,7 @@ _KLINE_INTERVALS: Final = MappingProxyType(
     }
 )
 DEFAULT_CANDLE_INTERVAL_SECONDS: Final = 60
+DEFAULT_EVENT_QUEUE_MAXSIZE: Final = 1_024
 
 
 class WebSocketConnection(Protocol):
@@ -85,14 +87,31 @@ class BinanceLiveClient:
         *,
         clock: Clock,
         candle_interval_seconds: int = DEFAULT_CANDLE_INTERVAL_SECONDS,
+        event_queue_maxsize: int = DEFAULT_EVENT_QUEUE_MAXSIZE,
+        frontier_timeout_seconds: float | None = None,
     ) -> None:
         if market_type not in (MarketType.SPOT, MarketType.USD_M_PERPETUAL):
             raise SourceContractError("unsupported_market")
         _kline_interval(candle_interval_seconds)
+        if (
+            isinstance(event_queue_maxsize, bool)
+            or not isinstance(event_queue_maxsize, int)
+            or event_queue_maxsize <= 0
+        ):
+            raise SourceContractError("invalid_live_queue_maxsize")
+        if frontier_timeout_seconds is not None and (
+            isinstance(frontier_timeout_seconds, bool)
+            or not isinstance(frontier_timeout_seconds, (int, float))
+            or not math.isfinite(frontier_timeout_seconds)
+            or frontier_timeout_seconds <= 0
+        ):
+            raise SourceContractError("invalid_frontier_timeout")
         self._market_type = market_type
         self._connector = connector
         self._clock = clock
         self._candle_interval_seconds = candle_interval_seconds
+        self._event_queue_maxsize = event_queue_maxsize
+        self._frontier_timeout_seconds = frontier_timeout_seconds
 
     async def connect(self, bindings: tuple[StreamBinding, ...]) -> BinanceLiveSession:
         if not bindings:
@@ -125,9 +144,15 @@ class BinanceLiveClient:
             bindings_by_stream,
             clock=self._clock,
             candle_interval_seconds=self._candle_interval_seconds,
+            event_queue_maxsize=self._event_queue_maxsize,
         )
         try:
-            await session.capture_frontiers()
+            timeout_seconds = self._frontier_timeout_seconds
+            if timeout_seconds is None:
+                timeout_seconds = max(
+                    binding.requirement.disconnect_grace_seconds for binding in bindings
+                )
+            await session.capture_frontiers(timeout_seconds)
         except BaseException:
             with suppress(Exception):
                 await session.aclose()
@@ -145,13 +170,16 @@ class BinanceLiveSession:
         *,
         clock: Clock,
         candle_interval_seconds: int,
+        event_queue_maxsize: int,
     ) -> None:
         self._connection = connection
         self._bindings = MappingProxyType(dict(bindings_by_stream))
         self._clock = clock
         self._candle_interval_seconds = candle_interval_seconds
         self._frontiers: dict[str, datetime] = {}
-        self._queue: asyncio.Queue[tuple[str, MarketRecord] | _StreamEnd] = asyncio.Queue()
+        self._queue: asyncio.Queue[tuple[str, MarketRecord] | _StreamEnd] = asyncio.Queue(
+            maxsize=event_queue_maxsize
+        )
         self._frontier_signal = asyncio.Event()
         self._failure: SourceContractError | SourceUnavailable | None = None
         self._closed = False
@@ -163,10 +191,14 @@ class BinanceLiveSession:
     def frontiers(self) -> Mapping[str, datetime]:
         return MappingProxyType(dict(self._frontiers))
 
-    async def capture_frontiers(self) -> None:
+    async def capture_frontiers(self, timeout_seconds: float) -> None:
         required = {binding.requirement.stream_key for binding in self._bindings.values()}
         if set(self._frontiers) != required:
-            await self._frontier_signal.wait()
+            try:
+                async with asyncio.timeout(timeout_seconds):
+                    await self._frontier_signal.wait()
+            except TimeoutError:
+                raise SourceUnavailable("source_frontier_timeout") from None
         if set(self._frontiers) != required:
             if self._failure is not None:
                 raise self._failure
@@ -229,11 +261,13 @@ class BinanceLiveSession:
                 self._frontiers.setdefault(stream_key, _record_time(record))
                 if set(self._frontiers) == required:
                     self._frontier_signal.set()
-                await self._queue.put(routed)
+                self._queue.put_nowait(routed)
         except asyncio.CancelledError:
             raise
         except StopAsyncIteration:
             self._failure = SourceUnavailable("source_websocket_closed")
+        except asyncio.QueueFull:
+            self._failure = SourceUnavailable("source_live_buffer_overflow")
         except (SourceContractError, SourceUnavailable) as exc:
             self._failure = exc
         except Exception:

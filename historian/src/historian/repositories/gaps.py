@@ -72,12 +72,12 @@ class GapRepository:
         try:
             async with self._pool.acquire() as connection, connection.transaction():
                 await _lock_stream_reason(connection, gap.stream_key, reason)
-                repairing = await connection.fetchrow(
+                exact = await connection.fetchrow(
                     """
                     SELECT id,instrument_id,feed_type,gap_start,gap_end,
                            first_sequence,last_sequence
                     FROM ingestion_gaps
-                    WHERE stream_key=$1 AND reason=$2 AND status='repairing'
+                    WHERE stream_key=$1 AND reason=$2
                       AND gap_start=$3 AND gap_end=$4
                       AND first_sequence IS NOT DISTINCT FROM $5
                       AND last_sequence IS NOT DISTINCT FROM $6
@@ -89,10 +89,10 @@ class GapRepository:
                     gap.first_sequence,
                     gap.last_sequence,
                 )
-                if repairing is not None:
-                    active = _merge_row(repairing)
-                    _ensure_compatible((active,), gap)
-                    return active.id
+                if exact is not None:
+                    existing = _merge_row(exact)
+                    _ensure_compatible((existing,), gap)
+                    return existing.id
                 return await _record_available(connection, gap, reason)
         except GapRepositoryError:
             raise

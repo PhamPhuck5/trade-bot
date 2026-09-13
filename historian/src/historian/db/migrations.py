@@ -7,12 +7,14 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 import asyncpg
 
 _MIGRATION_NAME = re.compile(r"^(?P<version>\d{3})_(?P<name>[a-z0-9_]+)\.sql$")
 _LOCK_SQL = "SELECT pg_advisory_lock(hashtextextended('historian:migrations',0))"
 _UNLOCK_SQL = "SELECT pg_advisory_unlock(hashtextextended('historian:migrations',0))"
+LATEST_SCHEMA_VERSION: Final = 8
 
 
 class MigrationError(RuntimeError):
