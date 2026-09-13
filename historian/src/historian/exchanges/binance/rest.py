@@ -265,8 +265,7 @@ class BinanceRestClient:
                 if event_time >= end_utc:
                     return
                 if event_time >= start_utc and (
-                    last_emitted_time_ms is None
-                    or payload.funding_time > last_emitted_time_ms
+                    last_emitted_time_ms is None or payload.funding_time > last_emitted_time_ms
                 ):
                     yield payload
                     last_emitted_time_ms = payload.funding_time
@@ -322,8 +321,7 @@ class BinanceRestClient:
                 if sample_time >= end_utc:
                     return
                 if sample_time >= start_utc and (
-                    last_emitted_time_ms is None
-                    or payload.sample_time > last_emitted_time_ms
+                    last_emitted_time_ms is None or payload.sample_time > last_emitted_time_ms
                 ):
                     yield payload
                     last_emitted_time_ms = payload.sample_time

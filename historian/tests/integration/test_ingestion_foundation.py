@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -14,7 +16,17 @@ import pytest_asyncio
 
 from historian.db.migrations import MigrationRunner
 from historian.db.pool import Database
-from historian.domain.market import AggTrade, FeedType, InstrumentSnapshot, MarketType
+from historian.domain.market import (
+    AggTrade,
+    Candle,
+    FeedType,
+    InstrumentSnapshot,
+    MarketRecord,
+    MarketType,
+)
+from historian.exchanges.binance.adapter import BinanceAdapter
+from historian.exchanges.errors import ProviderConfigError, SourceUnavailable
+from historian.ingestion.base import FeedPipelineRegistry, StreamBinding
 from historian.repositories.checkpoints import (
     CanonicalBatch,
     CheckpointError,
@@ -23,6 +35,16 @@ from historian.repositories.checkpoints import (
 )
 from historian.repositories.gaps import GapRepository, GapSpec, GapStateError
 from historian.repositories.instruments import MetadataConflictError, MetadataRepository
+from historian.runtime.models import (
+    FeedSpec,
+    MarketSpec,
+    ProviderSpec,
+    RedactedCredentials,
+    StreamPhase,
+    StreamProgress,
+)
+from historian.runtime.providers import ProgressSink, ProviderTransientError
+from historian.services.metadata import MetadataService, MetadataServiceError
 
 
 def utc(value: str) -> datetime:
@@ -900,3 +922,450 @@ async def test_gap_error_codes_are_sanitized_before_persistence(
             "SELECT last_error FROM ingestion_gaps WHERE id=$1", gap_id
         )
     assert error_code == "repair_failed"
+
+
+RUNTIME_FRONTIER = utc("2026-01-03T00:00:00Z")
+
+
+def runtime_provider_spec(*, candle_required: bool = True) -> ProviderSpec:
+    feeds = {
+        FeedType.AGG_TRADE.value: FeedSpec(True, True, 30, None),
+        FeedType.CANDLE.value: FeedSpec(True, candle_required, 30, None),
+    }
+    return ProviderSpec(
+        id="binance_primary",
+        adapter="binance",
+        enabled=True,
+        required_for_ready=True,
+        environment="test",
+        markets=(
+            MarketSpec(MarketType.SPOT.value, ("BTCUSDT",), feeds),
+            MarketSpec(MarketType.USD_M_PERPETUAL.value, ("BTCUSDT",), feeds),
+        ),
+        disconnect_grace_seconds=15,
+        credential_env={},
+    )
+
+
+class FakeRuntimeMetadata:
+    async def load_cached(self, provider_id: str) -> tuple[InstrumentSnapshot, ...]:
+        assert provider_id == "binance_primary"
+        return ()
+
+    async def resolve_instrument_id(
+        self, provider_id: str, market_type: MarketType, symbol: str
+    ) -> int:
+        assert provider_id == "binance_primary"
+        assert symbol == "BTCUSDT"
+        return 1 if market_type is MarketType.SPOT else 2
+
+
+class MissingRuntimeMetadata(FakeRuntimeMetadata):
+    async def resolve_instrument_id(
+        self, provider_id: str, market_type: MarketType, symbol: str
+    ) -> int:
+        raise MetadataServiceError("metadata_instrument_not_cached")
+
+
+def runtime_record(binding: StreamBinding) -> MarketRecord:
+    if binding.feed_type is FeedType.AGG_TRADE:
+        return AggTrade(
+            binding.instrument_id,
+            RUNTIME_FRONTIER,
+            10,
+            20,
+            21,
+            Decimal("42000"),
+            Decimal("0.1"),
+            Decimal("4200"),
+            False,
+            "websocket",
+            RUNTIME_FRONTIER,
+        )
+    return Candle(
+        binding.instrument_id,
+        60,
+        RUNTIME_FRONTIER,
+        RUNTIME_FRONTIER + timedelta(seconds=60),
+        Decimal("42000"),
+        Decimal("42100"),
+        Decimal("41900"),
+        Decimal("42050"),
+        Decimal("1"),
+        Decimal("42050"),
+        10,
+        Decimal("0.4"),
+        Decimal("16820"),
+        True,
+        "exchange_ws",
+        10,
+        RUNTIME_FRONTIER,
+    )
+
+
+class FakeRuntimeLiveSession:
+    def __init__(self, bindings: tuple[StreamBinding, ...], *, fail_events: bool = False) -> None:
+        self._bindings = bindings
+        self._fail_events = fail_events
+        self._frontiers = {binding.requirement.stream_key: RUNTIME_FRONTIER for binding in bindings}
+        self.closed = False
+
+    @property
+    def frontiers(self) -> Mapping[str, datetime]:
+        return self._frontiers
+
+    async def events(self) -> AsyncIterator[tuple[str, MarketRecord]]:
+        if self._fail_events:
+            raise SourceUnavailable("source_websocket_receive_error")
+        for binding in self._bindings:
+            yield binding.requirement.stream_key, runtime_record(binding)
+        await asyncio.Event().wait()
+
+    async def wait_closed(self) -> None:
+        await asyncio.Event().wait()
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class FakeRuntimeLiveClient:
+    def __init__(self, *, fail_events: bool = False) -> None:
+        self._fail_events = fail_events
+        self.sessions: list[FakeRuntimeLiveSession] = []
+
+    async def connect(self, bindings: tuple[StreamBinding, ...]) -> FakeRuntimeLiveSession:
+        session = FakeRuntimeLiveSession(bindings, fail_events=self._fail_events)
+        self.sessions.append(session)
+        return session
+
+
+class FakeRuntimePipeline:
+    def __init__(
+        self,
+        feed_type: FeedType,
+        *,
+        fail_catchup: bool = False,
+        block_catchup: asyncio.Event | None = None,
+        catchup_entered: asyncio.Event | None = None,
+    ) -> None:
+        self._feed_type = feed_type
+        self._fail_catchup = fail_catchup
+        self._block_catchup = block_catchup
+        self._catchup_entered = catchup_entered
+        self.live_bindings: set[str] = set()
+        self.live_records: dict[str, MarketRecord] = {}
+        self.live_ready = asyncio.Event()
+        self.catchup_bindings: set[str] = set()
+
+    @property
+    def feed_type(self) -> FeedType:
+        return self._feed_type
+
+    async def consume_live(
+        self,
+        binding: StreamBinding,
+        events: AsyncIterator[MarketRecord],
+        progress: ProgressSink,
+    ) -> None:
+        self.live_bindings.add(binding.requirement.stream_key)
+        self.live_records[binding.requirement.stream_key] = await anext(events)
+        if len(self.live_records) == 2:
+            self.live_ready.set()
+        await asyncio.Event().wait()
+
+    async def catch_up(
+        self,
+        binding: StreamBinding,
+        frontier: datetime,
+        source: object,
+        progress: ProgressSink,
+    ) -> None:
+        self.catchup_bindings.add(binding.requirement.stream_key)
+        await progress(
+            binding.requirement.stream_key,
+            StreamProgress(
+                StreamPhase.CURRENT,
+                True,
+                True,
+                True,
+                frontier,
+                frontier,
+                frontier,
+                None,
+            ),
+        )
+        if self._catchup_entered is not None:
+            self._catchup_entered.set()
+        if self._fail_catchup:
+            raise SourceUnavailable("source_transport_error")
+        if self._block_catchup is not None:
+            await self._block_catchup.wait()
+
+
+def runtime_adapter(
+    pipelines: FeedPipelineRegistry,
+    *,
+    failing_market: MarketType | None = None,
+    metadata: FakeRuntimeMetadata | None = None,
+) -> tuple[BinanceAdapter, dict[MarketType, FakeRuntimeLiveClient]]:
+    live_clients = {
+        market_type: FakeRuntimeLiveClient(fail_events=market_type is failing_market)
+        for market_type in (MarketType.SPOT, MarketType.USD_M_PERPETUAL)
+    }
+
+    @asynccontextmanager
+    async def live_factory(
+        market_type: MarketType, credentials: RedactedCredentials
+    ) -> AsyncIterator[FakeRuntimeLiveClient]:
+        assert credentials.values == {}
+        yield live_clients[market_type]
+
+    @asynccontextmanager
+    async def rest_factory(
+        market_type: MarketType, credentials: RedactedCredentials
+    ) -> AsyncIterator[object]:
+        assert market_type in live_clients
+        assert credentials.values == {}
+        yield object()
+
+    return (
+        BinanceAdapter(
+            metadata=metadata or FakeRuntimeMetadata(),
+            rest_factory=rest_factory,
+            live_factory=live_factory,
+            pipelines=pipelines,
+        ),
+        live_clients,
+    )
+
+
+@pytest.mark.asyncio
+async def test_binance_runtime_is_live_during_committed_catchup() -> None:
+    pipelines = FeedPipelineRegistry()
+    trade_pipeline = FakeRuntimePipeline(FeedType.AGG_TRADE)
+    candle_pipeline = FakeRuntimePipeline(FeedType.CANDLE)
+    pipelines.register(trade_pipeline)
+    pipelines.register(candle_pipeline)
+    adapter, live_clients = runtime_adapter(pipelines)
+    runtime = adapter.build_runtime(runtime_provider_spec(), RedactedCredentials({}))
+    observed: dict[str, StreamProgress] = {}
+
+    async def progress(stream_key: str, state: StreamProgress) -> None:
+        observed[stream_key] = state
+
+    required_stream_keys = {item.stream_key for item in runtime.requirements}
+    async with runtime.live(progress) as session:
+        assert set(session.frontiers) == required_stream_keys
+        await runtime.catch_up(session.frontiers, progress)
+        await asyncio.wait_for(trade_pipeline.live_ready.wait(), timeout=1)
+        await asyncio.wait_for(candle_pipeline.live_ready.wait(), timeout=1)
+        assert not any(live.sessions[0].closed for live in live_clients.values())
+
+    assert set(observed) == required_stream_keys
+    assert all(
+        state.phase is StreamPhase.CURRENT and state.committed_watermark == RUNTIME_FRONTIER
+        for state in observed.values()
+    )
+    assert trade_pipeline.live_bindings == {
+        key for key in required_stream_keys if key.endswith(":agg_trade")
+    }
+    assert trade_pipeline.catchup_bindings == trade_pipeline.live_bindings
+    assert set(trade_pipeline.live_records) == trade_pipeline.live_bindings
+    assert candle_pipeline.live_bindings == {
+        key for key in required_stream_keys if key.endswith(":candle")
+    }
+    assert candle_pipeline.catchup_bindings == candle_pipeline.live_bindings
+    assert set(candle_pipeline.live_records) == candle_pipeline.live_bindings
+
+
+def test_binance_runtime_rejects_polling_feed_before_opening_resources() -> None:
+    pipelines = FeedPipelineRegistry()
+    pipelines.register(FakeRuntimePipeline(FeedType.FUNDING))
+    adapter, live_clients = runtime_adapter(pipelines)
+    spec = replace(
+        runtime_provider_spec(),
+        markets=(
+            MarketSpec(
+                MarketType.USD_M_PERPETUAL.value,
+                ("BTCUSDT",),
+                {FeedType.FUNDING.value: FeedSpec(True, False, 30, 60)},
+            ),
+        ),
+    )
+
+    with pytest.raises(ProviderConfigError, match="^binance_live_feed_not_implemented$"):
+        adapter.build_runtime(spec, RedactedCredentials({}))
+
+    assert all(not client.sessions for client in live_clients.values())
+
+
+def test_binance_runtime_rejects_missing_pipeline_before_opening_resources() -> None:
+    pipelines = FeedPipelineRegistry()
+    pipelines.register(FakeRuntimePipeline(FeedType.AGG_TRADE))
+    adapter, live_clients = runtime_adapter(pipelines)
+
+    with pytest.raises(ProviderConfigError, match="^feed_pipeline_not_registered$"):
+        adapter.build_runtime(runtime_provider_spec(), RedactedCredentials({}))
+
+    assert all(not client.sessions for client in live_clients.values())
+
+
+@pytest.mark.asyncio
+async def test_missing_cached_instrument_is_retryable_before_resources_open() -> None:
+    pipelines = FeedPipelineRegistry()
+    pipelines.register(FakeRuntimePipeline(FeedType.AGG_TRADE))
+    pipelines.register(FakeRuntimePipeline(FeedType.CANDLE))
+    adapter, live_clients = runtime_adapter(pipelines, metadata=MissingRuntimeMetadata())
+    runtime = adapter.build_runtime(runtime_provider_spec(), RedactedCredentials({}))
+
+    with pytest.raises(ProviderTransientError, match="^metadata_not_ready$"):
+        async with runtime.live(lambda _key, _state: asyncio.sleep(0)):
+            pass
+
+    assert all(not client.sessions for client in live_clients.values())
+
+
+@pytest.mark.asyncio
+async def test_required_pipeline_failure_is_retryable_and_reports_failed_progress() -> None:
+    pipelines = FeedPipelineRegistry()
+    pipelines.register(FakeRuntimePipeline(FeedType.AGG_TRADE, fail_catchup=True))
+    pipelines.register(FakeRuntimePipeline(FeedType.CANDLE))
+    adapter, _ = runtime_adapter(pipelines)
+    runtime = adapter.build_runtime(runtime_provider_spec(), RedactedCredentials({}))
+    observed: dict[str, StreamProgress] = {}
+
+    async def progress(stream_key: str, state: StreamProgress) -> None:
+        observed[stream_key] = state
+
+    async with runtime.live(progress) as session:
+        with pytest.raises(ProviderTransientError, match="^provider_unavailable$"):
+            await runtime.catch_up(session.frontiers, progress)
+
+    failed = {key: state for key, state in observed.items() if key.endswith(":agg_trade")}
+    assert len(failed) == 2
+    assert all(
+        state.phase is StreamPhase.FAILED
+        and state.reason_code == "provider_unavailable"
+        and state.committed_watermark == RUNTIME_FRONTIER
+        for state in failed.values()
+    )
+
+
+@pytest.mark.asyncio
+async def test_required_source_failure_is_retryable_and_closes_both_markets() -> None:
+    pipelines = FeedPipelineRegistry()
+    pipelines.register(FakeRuntimePipeline(FeedType.AGG_TRADE))
+    pipelines.register(FakeRuntimePipeline(FeedType.CANDLE))
+    adapter, live_clients = runtime_adapter(pipelines, failing_market=MarketType.USD_M_PERPETUAL)
+    runtime = adapter.build_runtime(runtime_provider_spec(), RedactedCredentials({}))
+    observed: dict[str, StreamProgress] = {}
+
+    async def progress(stream_key: str, state: StreamProgress) -> None:
+        observed[stream_key] = state
+
+    with pytest.raises(ProviderTransientError, match="^provider_unavailable$"):
+        async with runtime.live(progress) as session:
+            await session.wait_closed()
+
+    assert all(client.sessions[0].closed for client in live_clients.values())
+    failed = {key: state for key, state in observed.items() if ":usd_m_perpetual:" in key}
+    assert len(failed) == 2
+    assert all(state.phase is StreamPhase.FAILED for state in failed.values())
+
+
+@pytest.mark.asyncio
+async def test_optional_pipeline_failure_degrades_only_its_streams() -> None:
+    pipelines = FeedPipelineRegistry()
+    pipelines.register(FakeRuntimePipeline(FeedType.AGG_TRADE))
+    pipelines.register(FakeRuntimePipeline(FeedType.CANDLE, fail_catchup=True))
+    adapter, _ = runtime_adapter(pipelines)
+    runtime = adapter.build_runtime(
+        runtime_provider_spec(candle_required=False), RedactedCredentials({})
+    )
+    observed: dict[str, StreamProgress] = {}
+
+    async def progress(stream_key: str, state: StreamProgress) -> None:
+        observed[stream_key] = state
+
+    async with runtime.live(progress) as session:
+        await runtime.catch_up(session.frontiers, progress)
+
+    assert all(
+        observed[key].phase is StreamPhase.CURRENT for key in observed if key.endswith(":agg_trade")
+    )
+    assert all(
+        observed[key].phase is StreamPhase.FAILED
+        and observed[key].reason_code == "provider_unavailable"
+        for key in observed
+        if key.endswith(":candle")
+    )
+
+
+@pytest.mark.asyncio
+async def test_catchup_cancellation_closes_sources_and_keeps_committed_progress() -> None:
+    release = asyncio.Event()
+    entered = asyncio.Event()
+    pipelines = FeedPipelineRegistry()
+    pipelines.register(
+        FakeRuntimePipeline(
+            FeedType.AGG_TRADE,
+            block_catchup=release,
+            catchup_entered=entered,
+        )
+    )
+    pipelines.register(FakeRuntimePipeline(FeedType.CANDLE))
+    adapter, live_clients = runtime_adapter(pipelines)
+    runtime = adapter.build_runtime(runtime_provider_spec(), RedactedCredentials({}))
+    observed: dict[str, StreamProgress] = {}
+
+    async def progress(stream_key: str, state: StreamProgress) -> None:
+        observed[stream_key] = state
+
+    async with runtime.live(progress) as session:
+        catchup = asyncio.create_task(runtime.catch_up(session.frontiers, progress))
+        await entered.wait()
+        catchup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await catchup
+
+    assert all(client.sessions[0].closed for client in live_clients.values())
+    assert all(
+        state.committed_watermark == RUNTIME_FRONTIER
+        for key, state in observed.items()
+        if key.endswith(":agg_trade")
+    )
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_metadata_cache_reload_preserves_instrument_ids_for_runtime_resolution(
+    metadata_repo: MetadataRepository,
+    snapshots: Snapshots,
+) -> None:
+    spot = await metadata_repo.apply(snapshots.active, utc("2026-01-01T00:00:00Z"))
+    perpetual_snapshot = replace(
+        snapshots.active,
+        market_type=MarketType.USD_M_PERPETUAL,
+        margin_asset="USDT",
+        contract_type="PERPETUAL",
+    )
+    perpetual = await metadata_repo.apply(perpetual_snapshot, utc("2026-01-01T00:00:00Z"))
+    service = MetadataService(
+        metadata_repo,
+        {"binance_primary": runtime_provider_spec()},
+        {},
+    )
+
+    cached = await service.load_cached("binance_primary")
+
+    assert len(cached) == 2
+    assert (
+        await service.resolve_instrument_id("binance_primary", MarketType.SPOT, "btcusdt")
+        == spot.instrument_id
+    )
+    assert (
+        await service.resolve_instrument_id(
+            "binance_primary", MarketType.USD_M_PERPETUAL, "BTCUSDT"
+        )
+        == perpetual.instrument_id
+    )

@@ -1,12 +1,41 @@
-"""Binance adapter capabilities and provider expansion."""
+"""Binance capabilities plus the owned provider runtime composition."""
 
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from types import MappingProxyType
+from typing import Protocol
 
-from historian.domain.market import FeedType, MarketType
+from historian.domain.market import FeedType, MarketRecord, MarketType
 from historian.exchanges.base import MarketCapabilities, build_stream_key
-from historian.exchanges.errors import ProviderConfigError
-from historian.runtime.models import ProviderSpec, RedactedCredentials, StreamRequirement
-from historian.runtime.providers import ProviderRegistry, ProviderRuntime
+from historian.exchanges.binance.rest import BinanceRecentSource, BinanceRestClient
+from historian.exchanges.binance.ws import BinanceLiveClient, BinanceLiveSession, live_session
+from historian.exchanges.errors import (
+    ProviderConfigError,
+    SourceContractError,
+    SourceUnavailable,
+)
+from historian.ingestion.base import FeedPipeline, FeedPipelineRegistry, StreamBinding
+from historian.repositories.instruments import MetadataRepositoryError
+from historian.runtime.models import (
+    ProviderSpec,
+    RedactedCredentials,
+    StreamPhase,
+    StreamProgress,
+    StreamRequirement,
+)
+from historian.runtime.providers import (
+    LiveSession,
+    ProgressSink,
+    ProviderRegistry,
+    ProviderRuntime,
+    ProviderTransientError,
+)
+from historian.services.metadata import MetadataServiceError
 
 BINANCE_CAPABILITIES = MappingProxyType(
     {
@@ -25,9 +54,57 @@ BINANCE_CAPABILITIES = MappingProxyType(
     }
 )
 
+_EXECUTABLE_LIVE_FEEDS = frozenset({FeedType.AGG_TRADE, FeedType.CANDLE})
+RestFactory = Callable[
+    [MarketType, RedactedCredentials], AbstractAsyncContextManager[BinanceRestClient]
+]
+LiveFactory = Callable[
+    [MarketType, RedactedCredentials], AbstractAsyncContextManager[BinanceLiveClient]
+]
+Clock = Callable[[], datetime]
+
+
+class RuntimeMetadata(Protocol):
+    async def load_cached(self, provider_id: str) -> tuple[object, ...]: ...
+
+    async def resolve_instrument_id(
+        self, provider_id: str, market_type: MarketType, symbol: str
+    ) -> int: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _BindingDefinition:
+    requirement: StreamRequirement
+    market_type: MarketType
+    symbol: str
+    feed_type: FeedType
+
+
+@dataclass(frozen=True, slots=True)
+class _StreamEnd:
+    pass
+
+
+_STREAM_END = _StreamEnd()
+
 
 class BinanceAdapter:
     name = "binance"
+
+    def __init__(
+        self,
+        *,
+        metadata: RuntimeMetadata | None = None,
+        rest_factory: RestFactory | None = None,
+        live_factory: LiveFactory | None = None,
+        pipelines: FeedPipelineRegistry | None = None,
+        clock: Clock | None = None,
+    ) -> None:
+        self._metadata = metadata
+        self._rest_factory = rest_factory
+        self._live_factory = live_factory
+        self._pipelines = pipelines
+        self._clock = clock or (lambda: datetime.now(UTC))
 
     @staticmethod
     def capabilities(market_type: MarketType) -> MarketCapabilities:
@@ -82,7 +159,352 @@ class BinanceAdapter:
     def build_runtime(
         self, spec: ProviderSpec, credentials: RedactedCredentials
     ) -> ProviderRuntime:
-        raise ProviderConfigError("binance_runtime_not_implemented")
+        requirements = self.expand_requirements(spec)
+        definitions = _binding_definitions(spec, requirements)
+        for definition in definitions:
+            if definition.feed_type not in _EXECUTABLE_LIVE_FEEDS:
+                raise ProviderConfigError("binance_live_feed_not_implemented")
+        if self._metadata is None:
+            raise ProviderConfigError("metadata_service_not_configured")
+        if self._rest_factory is None:
+            raise ProviderConfigError("binance_rest_factory_not_configured")
+        if self._live_factory is None:
+            raise ProviderConfigError("binance_live_factory_not_configured")
+        if self._pipelines is None:
+            raise ProviderConfigError("feed_pipeline_registry_not_configured")
+        pipelines = {
+            definition.feed_type: self._pipelines.require(definition.feed_type)
+            for definition in definitions
+        }
+        return BinanceProviderRuntime(
+            provider_id=spec.id,
+            requirements=requirements,
+            definitions=definitions,
+            credentials=credentials,
+            metadata=self._metadata,
+            rest_factory=self._rest_factory,
+            live_factory=self._live_factory,
+            pipelines=pipelines,
+            clock=self._clock,
+        )
+
+
+class BinanceProviderRuntime:
+    """Own source lifetimes and dispatch canonical streams to registered pipelines."""
+
+    def __init__(
+        self,
+        *,
+        provider_id: str,
+        requirements: tuple[StreamRequirement, ...],
+        definitions: tuple[_BindingDefinition, ...],
+        credentials: RedactedCredentials,
+        metadata: RuntimeMetadata,
+        rest_factory: RestFactory,
+        live_factory: LiveFactory,
+        pipelines: Mapping[FeedType, FeedPipeline],
+        clock: Clock,
+    ) -> None:
+        self.provider_id = provider_id
+        self.requirements = requirements
+        self._definitions = definitions
+        self._credentials = credentials
+        self._metadata = metadata
+        self._rest_factory = rest_factory
+        self._live_factory = live_factory
+        self._pipelines = MappingProxyType(dict(pipelines))
+        self._clock = clock
+        self._active: _ActiveRuntime | None = None
+
+    @asynccontextmanager
+    async def live(self, progress: ProgressSink) -> AsyncIterator[LiveSession]:
+        if self._active is not None:
+            raise SourceContractError("provider_live_session_already_active")
+        try:
+            await self._metadata.load_cached(self.provider_id)
+            bindings = await self._resolve_bindings()
+        except MetadataRepositoryError as error:
+            raise ProviderTransientError("metadata_unavailable") from error
+        except MetadataServiceError as error:
+            if str(error) == "metadata_instrument_not_cached":
+                raise ProviderTransientError("metadata_not_ready") from error
+            raise
+        bindings_by_market = _group_bindings(bindings)
+        stack = AsyncExitStack()
+        await stack.__aenter__()
+        try:
+            rest_clients: dict[MarketType, BinanceRestClient] = {}
+            source_sessions: dict[MarketType, BinanceLiveSession] = {}
+            for market_type in sorted(bindings_by_market, key=lambda item: item.value):
+                rest_clients[market_type] = await stack.enter_async_context(
+                    self._rest_factory(market_type, self._credentials)
+                )
+                live_client = await stack.enter_async_context(
+                    self._live_factory(market_type, self._credentials)
+                )
+                source_sessions[market_type] = await stack.enter_async_context(
+                    live_session(live_client, bindings_by_market[market_type])
+                )
+
+            frontiers = {
+                stream_key: frontier
+                for session in source_sessions.values()
+                for stream_key, frontier in session.frontiers.items()
+            }
+            expected = {binding.requirement.stream_key for binding in bindings}
+            if set(frontiers) != expected:
+                raise SourceContractError("live_frontier_incomplete")
+            active = _ActiveRuntime(
+                bindings,
+                frontiers,
+                BinanceRecentSource(rest_clients, clock=self._clock),
+                progress,
+                self._clock,
+            )
+            self._active = active
+            for binding in bindings:
+                await active.report_subscribed(binding)
+
+            task_group = await stack.enter_async_context(asyncio.TaskGroup())
+            tasks: list[asyncio.Task[None]] = []
+            stack.callback(_cancel_tasks, tasks)
+            for market_type, session in source_sessions.items():
+                tasks.append(
+                    task_group.create_task(
+                        active.route_source(session, bindings_by_market[market_type]),
+                        name=f"binance-router:{self.provider_id}:{market_type.value}",
+                    )
+                )
+            for binding in bindings:
+                tasks.append(
+                    task_group.create_task(
+                        active.consume_pipeline(binding, self._pipelines[binding.feed_type]),
+                        name=f"binance-pipeline:{binding.requirement.stream_key}",
+                    )
+                )
+            yield active
+        finally:
+            self._active = None
+            await stack.aclose()
+
+    async def catch_up(self, frontiers: Mapping[str, datetime], progress: ProgressSink) -> None:
+        del progress  # The active wrapper preserves committed progress across failures.
+        active = self._active
+        if active is None:
+            raise SourceContractError("provider_live_session_not_active")
+        if dict(frontiers) != dict(active.frontiers):
+            raise SourceContractError("catchup_frontier_mismatch")
+        failures: list[BaseException] = []
+
+        async def run(binding: StreamBinding) -> None:
+            try:
+                await self._pipelines[binding.feed_type].catch_up(
+                    binding,
+                    frontiers[binding.requirement.stream_key],
+                    active.recent_source,
+                    active.report,
+                )
+            except asyncio.CancelledError:
+                raise
+            except (ProviderTransientError, SourceUnavailable, OSError, TimeoutError):
+                await active.report_failure(binding, "provider_unavailable")
+                if binding.requirement.required_for_ready:
+                    failures.append(ProviderTransientError("provider_unavailable"))
+            except Exception as error:
+                await active.report_failure(binding, "pipeline_error")
+                if binding.requirement.required_for_ready:
+                    failures.append(error)
+
+        async with asyncio.TaskGroup() as group:
+            for binding in active.bindings:
+                group.create_task(
+                    run(binding), name=f"binance-catchup:{binding.requirement.stream_key}"
+                )
+        if failures:
+            raise failures[0]
+
+    async def _resolve_bindings(self) -> tuple[StreamBinding, ...]:
+        bindings: list[StreamBinding] = []
+        for definition in self._definitions:
+            instrument_id = await self._metadata.resolve_instrument_id(
+                self.provider_id, definition.market_type, definition.symbol
+            )
+            bindings.append(
+                StreamBinding(
+                    definition.requirement,
+                    instrument_id,
+                    definition.market_type,
+                    definition.symbol,
+                    definition.feed_type,
+                )
+            )
+        return tuple(bindings)
+
+
+class _ActiveRuntime:
+    def __init__(
+        self,
+        bindings: tuple[StreamBinding, ...],
+        frontiers: Mapping[str, datetime],
+        recent_source: BinanceRecentSource,
+        progress: ProgressSink,
+        clock: Clock,
+    ) -> None:
+        self.bindings = bindings
+        self.frontiers = MappingProxyType(dict(frontiers))
+        self.recent_source = recent_source
+        self._progress = progress
+        self._clock = clock
+        self._latest: dict[str, StreamProgress] = {}
+        self._queues: dict[str, asyncio.Queue[MarketRecord | _StreamEnd]] = {
+            binding.requirement.stream_key: asyncio.Queue() for binding in bindings
+        }
+        self._terminal = asyncio.Event()
+        self._failure: BaseException | None = None
+
+    async def wait_closed(self) -> None:
+        await self._terminal.wait()
+        if self._failure is not None:
+            raise self._failure
+
+    async def report(self, stream_key: str, state: StreamProgress) -> None:
+        self._latest[stream_key] = state
+        await self._progress(stream_key, state)
+
+    async def report_subscribed(self, binding: StreamBinding) -> None:
+        frontier = self.frontiers[binding.requirement.stream_key]
+        await self.report(
+            binding.requirement.stream_key,
+            StreamProgress(
+                StreamPhase.SUBSCRIBED,
+                True,
+                False,
+                False,
+                frontier,
+                None,
+                None,
+                None,
+            ),
+        )
+
+    async def report_failure(self, binding: StreamBinding, reason_code: str) -> None:
+        key = binding.requirement.stream_key
+        previous = self._latest.get(key)
+        if previous is None:
+            previous = StreamProgress(
+                StreamPhase.DECLARED, False, False, False, None, None, None, None
+            )
+        await self.report(
+            key,
+            replace(
+                previous, phase=StreamPhase.FAILED, catchup_complete=False, reason_code=reason_code
+            ),
+        )
+
+    async def route_source(
+        self,
+        session: BinanceLiveSession,
+        bindings: tuple[StreamBinding, ...],
+    ) -> None:
+        by_key = {binding.requirement.stream_key: binding for binding in bindings}
+        try:
+            async for stream_key, record in session.events():
+                try:
+                    queue = self._queues[stream_key]
+                except KeyError:
+                    raise SourceContractError("source_contract_error") from None
+                await queue.put(record)
+            await self._source_failed(
+                tuple(by_key.values()), "provider_unavailable", retryable=True
+            )
+        except asyncio.CancelledError:
+            raise
+        except (ProviderTransientError, SourceUnavailable, OSError, TimeoutError):
+            await self._source_failed(
+                tuple(by_key.values()), "provider_unavailable", retryable=True
+            )
+        except Exception as error:
+            await self._source_failed(tuple(by_key.values()), "source_contract_error", error=error)
+        finally:
+            for stream_key in by_key:
+                await self._queues[stream_key].put(_STREAM_END)
+
+    async def consume_pipeline(self, binding: StreamBinding, pipeline: FeedPipeline) -> None:
+        try:
+            await pipeline.consume_live(binding, self._events(binding), self.report)
+        except asyncio.CancelledError:
+            raise
+        except (ProviderTransientError, SourceUnavailable, OSError, TimeoutError):
+            await self.report_failure(binding, "provider_unavailable")
+            if binding.requirement.required_for_ready:
+                self._set_failure(ProviderTransientError("provider_unavailable"))
+        except Exception as error:
+            await self.report_failure(binding, "pipeline_error")
+            if binding.requirement.required_for_ready:
+                self._set_failure(error)
+
+    async def _events(self, binding: StreamBinding) -> AsyncIterator[MarketRecord]:
+        queue = self._queues[binding.requirement.stream_key]
+        while True:
+            item = await queue.get()
+            if isinstance(item, _StreamEnd):
+                return
+            yield item
+
+    async def _source_failed(
+        self,
+        bindings: tuple[StreamBinding, ...],
+        reason_code: str,
+        *,
+        retryable: bool = False,
+        error: BaseException | None = None,
+    ) -> None:
+        for binding in bindings:
+            await self.report_failure(binding, reason_code)
+        if any(binding.requirement.required_for_ready for binding in bindings):
+            self._set_failure(
+                ProviderTransientError(reason_code)
+                if retryable
+                else error or RuntimeError(reason_code)
+            )
+
+    def _set_failure(self, error: BaseException) -> None:
+        if self._failure is None:
+            self._failure = error
+        self._terminal.set()
+
+
+def _binding_definitions(
+    spec: ProviderSpec, requirements: tuple[StreamRequirement, ...]
+) -> tuple[_BindingDefinition, ...]:
+    by_key = {item.stream_key: item for item in requirements}
+    definitions: list[_BindingDefinition] = []
+    for market in spec.markets:
+        market_type = MarketType(market.type)
+        for symbol in market.symbols:
+            for feed_name, feed in market.feeds.items():
+                if not feed.enabled:
+                    continue
+                feed_type = FeedType(feed_name)
+                key = build_stream_key(spec.id, market_type, symbol, feed_type)
+                definitions.append(
+                    _BindingDefinition(by_key[key], market_type, symbol.upper(), feed_type)
+                )
+    return tuple(sorted(definitions, key=lambda item: item.requirement.stream_key))
+
+
+def _group_bindings(
+    bindings: tuple[StreamBinding, ...],
+) -> dict[MarketType, tuple[StreamBinding, ...]]:
+    grouped: dict[MarketType, list[StreamBinding]] = {}
+    for binding in bindings:
+        grouped.setdefault(binding.market_type, []).append(binding)
+    return {market: tuple(items) for market, items in grouped.items()}
+
+
+def _cancel_tasks(tasks: list[asyncio.Task[None]]) -> None:
+    for task in tasks:
+        task.cancel()
 
 
 def register_binance(registry: ProviderRegistry, adapter: BinanceAdapter) -> None:

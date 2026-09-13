@@ -105,9 +105,7 @@ class BinanceLiveClient:
                 binding.symbol,
                 binding.feed_type,
                 interval_seconds=(
-                    self._candle_interval_seconds
-                    if binding.feed_type is FeedType.CANDLE
-                    else None
+                    self._candle_interval_seconds if binding.feed_type is FeedType.CANDLE else None
                 ),
             )
             if native_name in bindings_by_stream:

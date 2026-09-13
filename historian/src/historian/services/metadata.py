@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Protocol
 
 from historian.domain.market import InstrumentSnapshot, MarketType
-from historian.repositories.instruments import MetadataApplyResult
+from historian.repositories.instruments import CurrentInstrument, MetadataApplyResult
 from historian.runtime.models import ProviderSpec
 
 logger = logging.getLogger(__name__)
@@ -20,6 +20,8 @@ class MetadataRepositoryPort(Protocol):
     ) -> MetadataApplyResult: ...
 
     async def load_current(self, exchange: str) -> tuple[InstrumentSnapshot, ...]: ...
+
+    async def load_current_with_ids(self, exchange: str) -> tuple[CurrentInstrument, ...]: ...
 
 
 class MetadataSource(Protocol):
@@ -46,10 +48,26 @@ class MetadataService:
         self._providers = dict(providers)
         self._sources = dict(sources)
         self._degraded = degraded
+        self._instrument_ids: dict[tuple[str, MarketType, str], int] = {}
 
     async def load_cached(self, provider_id: str) -> tuple[InstrumentSnapshot, ...]:
         spec = self._provider(provider_id)
-        return await self._repository.load_current(spec.adapter)
+        load_with_ids = getattr(self._repository, "load_current_with_ids", None)
+        if load_with_ids is None:
+            return await self._repository.load_current(spec.adapter)
+        records = await load_with_ids(spec.adapter)
+        self._cache_records(spec.id, records)
+        return tuple(record.snapshot for record in records)
+
+    async def resolve_instrument_id(
+        self, provider_id: str, market_type: MarketType, symbol: str
+    ) -> int:
+        self._provider(provider_id)
+        key = (provider_id, market_type, symbol.upper())
+        try:
+            return self._instrument_ids[key]
+        except KeyError:
+            raise MetadataServiceError("metadata_instrument_not_cached") from None
 
     async def refresh_provider(
         self, provider_id: str, observed_at: datetime
@@ -61,7 +79,14 @@ class MetadataService:
             raise MetadataServiceError("metadata_source_not_configured") from None
         snapshots = await source.fetch_instruments()
         selected, missing = enforce_allowlist(spec, snapshots)
-        results = tuple([await self._repository.apply(item, observed_at) for item in selected])
+        results_list: list[MetadataApplyResult] = []
+        for item in selected:
+            result = await self._repository.apply(item, observed_at)
+            results_list.append(result)
+            self._instrument_ids[(provider_id, item.market_type, item.exchange_symbol.upper())] = (
+                result.instrument_id
+            )
+        results = tuple(results_list)
         if missing:
             logger.warning(
                 "configured instrument metadata is missing",
@@ -75,6 +100,13 @@ class MetadataService:
             if self._degraded is not None:
                 await self._degraded(provider_id, "metadata_allowlist_missing")
         return results
+
+    def _cache_records(self, provider_id: str, records: tuple[CurrentInstrument, ...]) -> None:
+        for record in records:
+            snapshot = record.snapshot
+            self._instrument_ids[
+                (provider_id, snapshot.market_type, snapshot.exchange_symbol.upper())
+            ] = record.instrument_id
 
     def _provider(self, provider_id: str) -> ProviderSpec:
         try:

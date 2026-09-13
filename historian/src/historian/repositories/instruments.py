@@ -37,6 +37,12 @@ class MetadataApplyResult:
 
 
 @dataclass(frozen=True, slots=True)
+class CurrentInstrument:
+    instrument_id: int
+    snapshot: InstrumentSnapshot
+
+
+@dataclass(frozen=True, slots=True)
 class _NewestObservation:
     observed_at: datetime
     metadata_hash: str
@@ -134,6 +140,9 @@ class MetadataRepository:
         return None if row is None else _snapshot_from_row(row)
 
     async def load_current(self, exchange: str) -> tuple[InstrumentSnapshot, ...]:
+        return tuple(item.snapshot for item in await self.load_current_with_ids(exchange))
+
+    async def load_current_with_ids(self, exchange: str) -> tuple[CurrentInstrument, ...]:
         normalized_exchange = exchange.strip().lower() if isinstance(exchange, str) else ""
         if not normalized_exchange:
             raise MetadataRepositoryError("invalid_exchange")
@@ -141,7 +150,7 @@ class MetadataRepository:
             async with self._pool.acquire() as connection:
                 rows = await connection.fetch(
                     """
-                    SELECT exchange, market_type, symbol, exchange_symbol, base_asset,
+                    SELECT id, exchange, market_type, symbol, exchange_symbol, base_asset,
                            quote_asset, margin_asset, contract_type, contract_size,
                            status, price_precision, quantity_precision, tick_size,
                            step_size, min_qty, max_qty, min_notional,
@@ -160,7 +169,7 @@ class MetadataRepository:
             OSError,
         ) as error:
             raise MetadataRepositoryError("metadata_persistence_error") from error
-        return tuple(_snapshot_from_row(row) for row in rows)
+        return tuple(CurrentInstrument(row["id"], _snapshot_from_row(row)) for row in rows)
 
     @staticmethod
     async def _find_instrument_id(

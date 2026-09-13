@@ -9,13 +9,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from historian.runtime.models import StartupPhase, StreamPhase, StreamProgress
-from historian.runtime.providers import ProviderRuntime
+from historian.runtime.providers import ProviderRuntime, ProviderTransientError
 from historian.runtime.readiness import ReadinessRegistry
-
-
-class ProviderTransientError(RuntimeError):
-    """A provider condition which should retry without terminating the process."""
-
 
 logger = logging.getLogger(__name__)
 

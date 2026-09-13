@@ -29,6 +29,10 @@ _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _POLLING_FEEDS = frozenset({"funding", "open_interest"})
 
 
+class ProviderTransientError(RuntimeError):
+    """A provider condition which should retry without terminating the process."""
+
+
 class LiveSession(Protocol):
     @property
     def frontiers(self) -> Mapping[str, datetime]: ...
