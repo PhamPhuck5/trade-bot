@@ -130,7 +130,7 @@ async def test_raw_trade_retention_state_has_exact_key_and_reference_contract(
     constraints = {
         row["contype"]: row["definition"]
         for row in await schema_db.fetch(
-            "SELECT constraint_type.contype,"
+            "SELECT constraint_type.contype::text AS contype,"
             "pg_get_constraintdef(constraint_type.oid) AS definition "
             "FROM pg_constraint AS constraint_type "
             "WHERE constraint_type.conrelid='raw_trade_retention_state'::regclass"

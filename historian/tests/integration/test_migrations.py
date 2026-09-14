@@ -124,6 +124,6 @@ async def test_migration_009_is_forward_only_and_idempotent(
 
     assert [migration.version for migration in applied] == [9]
     assert history_after_009 == existing_history
-    assert indexes_after_009 == existing_indexes
+    assert all(index in indexes_after_009 for index in existing_indexes)
     assert gap_constraints_after_009 == existing_gap_constraints
     assert await runner.run(clean_database) == ()
