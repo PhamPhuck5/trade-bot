@@ -11,12 +11,14 @@ Implemented the Binance public aggregate-trade archive catalog and adaptive arch
 - Catalog missing-state RED: the focused suite failed because a terminal daily 404 returned
   `None`; the catalog now raises stable `archive_missing` while terminal monthly absence returns
   `None` for daily fallback.
-- GREEN: `uv run pytest tests/unit/test_archive_planner.py -q` passed 18 tests.
+- Ledger-state RED: focused collection failed because `ArchivePlanningSnapshot` did not exist.
+- GREEN after the review fix: `uv run pytest tests/unit/test_archive_planner.py -q` passed 22
+  tests.
 
 ## Verification
 
-- `uv run pytest tests/unit/test_archive_planner.py -q` — 18 passed.
-- `uv run pytest -q` — 240 passed, 44 skipped.
+- `uv run pytest tests/unit/test_archive_planner.py -q` — 22 passed.
+- `uv run pytest -q` — 244 passed, 44 skipped.
 - `uv run ruff format --check src tests` — reports four pre-existing Task 1 integration test
   files that Ruff would reformat; all Task 2 files pass the focused format check.
 - `uv run ruff format --check src/historian/exchanges/binance/archive tests/unit/test_archive_planner.py`
@@ -45,12 +47,16 @@ Implemented the Binance public aggregate-trade archive catalog and adaptive arch
 - Retention desirability is based on whether the last intersecting aligned bucket remains inside
   the duration's retention horizon. `P1D` is absent when expired and is not added as a merge-only
   duration.
+- `ArchivePlanningState` is an optional adapter seam. Its snapshot combines the current checksum,
+  the completed ledger checksum, completed trade namespace durations, and coverage supplied by
+  completed daily archives. The planner passes `feature_schema_version` into this lookup.
+- With a state adapter, matching checksums skip only when every desired namespace exists; retention
+  expansion emits only missing durations; checksum changes relabel the full desired work item as
+  `CHECKSUM_REPAIR`; and complete daily coverage prevents a later monthly archive from replacing it.
+- Omitting the adapter preserves the original catalog-only behavior and constructor compatibility.
 
-## Remaining Concern
+## Fix Round
 
-The locked `ArchivePlanRequest`, `ArchiveObject`, and `ArchivePlanner(catalog)` interfaces expose
-neither fetched checksum values nor archive-ledger/output state. Therefore checksum equality,
-retention-expansion rebuilds, and completed-daily-versus-later-monthly decisions cannot be made by
-this planner without inventing an incompatible state interface or moving checksum retrieval out of
-the later downloader/worker task. Those decisions remain for the Task 4 worker/repository seam,
-where both the verified checksum and persisted namespace state are available.
+The locked request and archive dataclasses remain unchanged. A minimal optional protocol makes the
+checksum/ledger dependency explicit while leaving retrieval and persistence in the later
+worker/repository seam, where those facts are available.

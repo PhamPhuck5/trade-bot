@@ -40,6 +40,16 @@ class ArchivePlanRequest:
     retention: StatisticsRetentionPolicy
 
 
+@dataclass(frozen=True, slots=True)
+class ArchivePlanningSnapshot:
+    """Ledger and checksum facts needed to decide whether an archive needs work."""
+
+    current_checksum: str
+    completed_checksum: str | None
+    completed_durations: frozenset[DurationCode] = frozenset()
+    daily_coverage_durations: frozenset[DurationCode] = frozenset()
+
+
 class ArchiveCatalog(Protocol):
     async def daily(
         self,
@@ -60,15 +70,28 @@ class ArchiveCatalog(Protocol):
     ) -> ArchiveObject | None: ...
 
 
+class ArchivePlanningState(Protocol):
+    """Adapter implemented where checksum retrieval and persisted outputs are available."""
+
+    async def inspect(
+        self,
+        archive: ArchiveObject,
+        *,
+        feature_schema_version: int,
+    ) -> ArchivePlanningSnapshot: ...
+
+
 class ArchivePlanner:
     def __init__(
         self,
         catalog: ArchiveCatalog,
         *,
         monthly_archive_max_bytes: int = 536_870_912,
+        planning_state: ArchivePlanningState | None = None,
     ) -> None:
         self._catalog = catalog
         self._monthly_archive_max_bytes = monthly_archive_max_bytes
+        self._planning_state = planning_state
 
     async def plan(self, request: ArchivePlanRequest) -> tuple[ArchivePlanItem, ...]:
         start = _aligned_day(request.start)
@@ -100,7 +123,9 @@ class ArchivePlanner:
                     and monthly.content_length is not None
                     and monthly.content_length <= self._monthly_archive_max_bytes
                 ):
-                    items.append(_item(monthly, request))
+                    item = await self._item(monthly, request)
+                    if item is not None:
+                        items.append(item)
                     cursor = month_end
                     continue
                 daily_end = month_end
@@ -115,24 +140,42 @@ class ArchivePlanner:
                     day=cursor,
                 )
                 if daily is not None:
-                    items.append(_item(daily, request))
+                    item = await self._item(daily, request)
+                    if item is not None:
+                        items.append(item)
                 cursor += timedelta(days=1)
 
         items.sort(key=lambda item: (item.archive.period_start, item.archive.period_kind))
         return tuple(items)
 
-
-def _item(archive: ArchiveObject, request: ArchivePlanRequest) -> ArchivePlanItem:
-    return ArchivePlanItem(
-        archive=archive,
-        purpose=request.purpose,
-        desired_durations=_desired_durations(
+    async def _item(
+        self,
+        archive: ArchiveObject,
+        request: ArchivePlanRequest,
+    ) -> ArchivePlanItem | None:
+        desired = _desired_durations(
             archive.period_start,
             archive.period_end,
             request.now,
             request.retention,
-        ),
-    )
+        )
+        purpose = request.purpose
+        if self._planning_state is not None:
+            snapshot = await self._planning_state.inspect(
+                archive,
+                feature_schema_version=request.feature_schema_version,
+            )
+            completed = snapshot.completed_durations | snapshot.daily_coverage_durations
+            if (
+                snapshot.completed_checksum is not None
+                and snapshot.completed_checksum != snapshot.current_checksum
+            ):
+                purpose = ArchivePurpose.CHECKSUM_REPAIR
+            else:
+                desired = tuple(duration for duration in desired if duration not in completed)
+                if not desired:
+                    return None
+        return ArchivePlanItem(archive=archive, purpose=purpose, desired_durations=desired)
 
 
 def _desired_durations(

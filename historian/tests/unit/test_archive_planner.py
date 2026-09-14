@@ -15,6 +15,7 @@ from historian.exchanges.binance.archive.catalog import (
 )
 from historian.exchanges.binance.archive.planner import (
     ArchivePlanner,
+    ArchivePlanningSnapshot,
     ArchivePlanRequest,
     ArchivePurpose,
 )
@@ -96,6 +97,21 @@ class FakeCatalog:
             f"https://unit.test/{month:%Y-%m}.zip.CHECKSUM",
             self.monthly_size,
         )
+
+
+class FakePlanningState:
+    def __init__(self, snapshot: ArchivePlanningSnapshot) -> None:
+        self.snapshot = snapshot
+        self.calls: list[tuple[ArchiveObject, int]] = []
+
+    async def inspect(
+        self,
+        archive: ArchiveObject,
+        *,
+        feature_schema_version: int,
+    ) -> ArchivePlanningSnapshot:
+        self.calls.append((archive, feature_schema_version))
+        return self.snapshot
 
 
 def request(
@@ -409,3 +425,95 @@ def test_archive_object_is_immutable() -> None:
     )
 
     assert replace(archive, content_length=None).content_length is None
+
+
+@pytest.mark.asyncio
+async def test_same_checksum_skips_only_when_all_desired_namespaces_exist() -> None:
+    state = FakePlanningState(
+        ArchivePlanningSnapshot(
+            current_checksum="sha-a",
+            completed_checksum="sha-a",
+            completed_durations=frozenset(DurationCode),
+        )
+    )
+    plan_request = request(
+        start="2026-01-01T00:00:00Z",
+        end="2026-01-02T00:00:00Z",
+        now="2026-02-01T00:00:00Z",
+        purpose=ArchivePurpose.ROLLING_FINALIZATION,
+    )
+
+    plan = await ArchivePlanner(FakeCatalog(), planning_state=state).plan(plan_request)
+
+    assert plan == ()
+    assert state.calls[0][1] == plan_request.feature_schema_version
+
+
+@pytest.mark.asyncio
+async def test_same_checksum_emits_only_outputs_missing_after_retention_expansion() -> None:
+    state = FakePlanningState(
+        ArchivePlanningSnapshot(
+            current_checksum="sha-a",
+            completed_checksum="sha-a",
+            completed_durations=frozenset(
+                duration for duration in DurationCode if duration is not DurationCode.PT1H
+            ),
+        )
+    )
+    plan = await ArchivePlanner(FakeCatalog(), planning_state=state).plan(
+        request(
+            start="2026-01-01T00:00:00Z",
+            end="2026-01-02T00:00:00Z",
+            now="2026-02-01T00:00:00Z",
+            purpose=ArchivePurpose.ROLLING_FINALIZATION,
+        )
+    )
+
+    assert len(plan) == 1
+    assert plan[0].desired_durations == (DurationCode.PT1H,)
+    assert plan[0].purpose is ArchivePurpose.ROLLING_FINALIZATION
+
+
+@pytest.mark.asyncio
+async def test_changed_checksum_schedules_checksum_repair_for_all_desired_outputs() -> None:
+    state = FakePlanningState(
+        ArchivePlanningSnapshot(
+            current_checksum="sha-b",
+            completed_checksum="sha-a",
+            completed_durations=frozenset(DurationCode),
+        )
+    )
+    plan = await ArchivePlanner(FakeCatalog(), planning_state=state).plan(
+        request(
+            start="2026-01-01T00:00:00Z",
+            end="2026-01-02T00:00:00Z",
+            now="2026-02-01T00:00:00Z",
+            purpose=ArchivePurpose.ROLLING_FINALIZATION,
+        )
+    )
+
+    assert len(plan) == 1
+    assert plan[0].desired_durations == tuple(DurationCode)
+    assert plan[0].purpose is ArchivePurpose.CHECKSUM_REPAIR
+
+
+@pytest.mark.asyncio
+async def test_completed_daily_coverage_is_not_replaced_when_monthly_appears() -> None:
+    state = FakePlanningState(
+        ArchivePlanningSnapshot(
+            current_checksum="monthly-sha",
+            completed_checksum=None,
+            daily_coverage_durations=frozenset(DurationCode),
+        )
+    )
+    plan = await ArchivePlanner(FakeCatalog(), planning_state=state).plan(
+        request(
+            start="2025-01-01T00:00:00Z",
+            end="2025-02-01T00:00:00Z",
+            now="2026-01-01T00:00:00Z",
+            purpose=ArchivePurpose.COLD_BOOTSTRAP,
+        )
+    )
+
+    assert plan == ()
+    assert state.calls[0][0].period_kind is ArchivePeriodKind.MONTHLY
