@@ -1,0 +1,49 @@
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import pytest
+
+from historian.domain.market import MarketType
+from historian.exchanges.binance.archive.catalog import ArchiveObject, ArchivePeriodKind
+from historian.exchanges.binance.archive.parser import iter_archive_agg_trades
+from historian.exchanges.errors import SourceContractError
+
+
+def _archive(path: Path) -> ArchiveObject:
+    start = datetime(2025, 1, 2, tzinfo=UTC)
+    return ArchiveObject(
+        1,
+        MarketType.SPOT,
+        "BTCUSDT",
+        ArchivePeriodKind.DAILY,
+        start,
+        start + timedelta(days=1),
+        "https://x/BTCUSDT-aggTrades-2025-01-02.zip",
+        "",
+        None,
+    )
+
+
+def test_parser_uses_microseconds_for_new_spot_archives(tmp_path: Path) -> None:
+    zip_path = tmp_path / "BTCUSDT-aggTrades-2025-01-02.zip"
+    with ZipFile(zip_path, "w", ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "BTCUSDT-aggTrades-2025-01-02.csv", "1,100,2,1,2,1735776000000000,True,True\n"
+        )
+    rows = list(
+        iter_archive_agg_trades(zip_path, _archive(path=zip_path), received_time=datetime.now(UTC))
+    )
+    assert rows[0].event_time == datetime(2025, 1, 2, tzinfo=UTC)
+
+
+def test_parser_rejects_unsafe_members(tmp_path: Path) -> None:
+    zip_path = tmp_path / "BTCUSDT-aggTrades-2025-01-02.zip"
+    with ZipFile(zip_path, "w") as archive:
+        archive.writestr("../bad.csv", "")
+    with pytest.raises(SourceContractError):
+        list(
+            iter_archive_agg_trades(
+                zip_path, _archive(path=zip_path), received_time=datetime.now(UTC)
+            )
+        )
