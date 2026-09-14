@@ -54,3 +54,29 @@ def test_parser_rejects_unsafe_members(tmp_path: Path) -> None:
                 received_time=datetime.now(UTC),
             )
         )
+
+
+@pytest.mark.parametrize(
+    ("row", "expected_code"),
+    [
+        ("1,not-a-price,2,1,2,1735776000000000,True\n", "source_contract_error"),
+        ("1,100,2,1,2,1735862400000000,True\n", "archive_row_out_of_period"),
+    ],
+)
+def test_parser_preserves_stable_source_contract_error_codes(
+    tmp_path: Path, row: str, expected_code: str
+) -> None:
+    zip_path = tmp_path / "BTCUSDT-aggTrades-2025-01-02.zip"
+    with ZipFile(zip_path, "w") as container:
+        container.writestr("BTCUSDT-aggTrades-2025-01-02.csv", row)
+
+    with pytest.raises(SourceContractError) as caught:
+        list(
+            iter_archive_agg_trades(
+                VerifiedArchive(zip_path, "0" * 64, zip_path.stat().st_size),
+                _archive(path=zip_path),
+                received_time=datetime.now(UTC),
+            )
+        )
+
+    assert caught.value.code == expected_code

@@ -97,6 +97,8 @@ def _row(row: list[str], archive: ArchiveObject, received_time: datetime) -> Agg
         trade = normalize_agg_trade(
             payload, archive.instrument_id, "rest_repair", received_time, timestamp_unit=unit
         )
+    except SourceContractError:
+        raise
     except Exception:
         raise SourceContractError("archive_row_invalid") from None
     if not archive.period_start <= trade.event_time < archive.period_end:
