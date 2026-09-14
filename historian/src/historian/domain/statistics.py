@@ -3,7 +3,9 @@
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from enum import StrEnum
+from typing import Literal
 
 
 class DurationCode(StrEnum):
@@ -27,6 +29,52 @@ class Bucket:
     duration: DurationCode
     start: datetime
     end: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class TradeFeatures:
+    open: Decimal | None
+    high: Decimal | None
+    low: Decimal | None
+    close: Decimal | None
+    vwap: Decimal | None
+    base_volume: Decimal
+    quote_volume: Decimal
+    taker_buy_base_volume: Decimal
+    taker_sell_base_volume: Decimal
+    aggregate_event_count: int
+    underlying_trade_count: int | None
+    first_sequence: int | None
+    last_sequence: int | None
+    min_quantity: Decimal | None
+    max_quantity: Decimal | None
+    mean_quantity: Decimal | None
+    min_notional: Decimal | None
+    max_notional: Decimal | None
+    mean_notional: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
+class TradeCoverage:
+    state: Literal["provisional", "verified"]
+    terminal: bool
+    complete: bool
+    source: Literal["live_recent", "binance_archive"]
+    source_checksum: str | None
+    archive_import_ids: tuple[str, ...]
+    first_event_time: datetime | None
+    last_event_time: datetime | None
+    known_gap_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class TradeNamespaceWrite:
+    instrument_id: int
+    bucket: Bucket
+    feature_schema_version: int
+    source_cutoff: datetime
+    features: TradeFeatures
+    coverage: TradeCoverage
 
 
 def bucket_for(duration: DurationCode, instant: datetime) -> Bucket:
