@@ -475,6 +475,29 @@ async def test_same_checksum_emits_only_outputs_missing_after_retention_expansio
 
 
 @pytest.mark.asyncio
+async def test_unknown_completed_checksum_does_not_reuse_completed_namespaces() -> None:
+    state = FakePlanningState(
+        ArchivePlanningSnapshot(
+            current_checksum="sha-a",
+            completed_checksum=None,
+            completed_durations=frozenset(DurationCode),
+        )
+    )
+    plan = await ArchivePlanner(FakeCatalog(), planning_state=state).plan(
+        request(
+            start="2026-01-01T00:00:00Z",
+            end="2026-01-02T00:00:00Z",
+            now="2026-02-01T00:00:00Z",
+            purpose=ArchivePurpose.ROLLING_FINALIZATION,
+        )
+    )
+
+    assert len(plan) == 1
+    assert plan[0].desired_durations == tuple(DurationCode)
+    assert plan[0].purpose is ArchivePurpose.ROLLING_FINALIZATION
+
+
+@pytest.mark.asyncio
 async def test_changed_checksum_schedules_checksum_repair_for_all_desired_outputs() -> None:
     state = FakePlanningState(
         ArchivePlanningSnapshot(

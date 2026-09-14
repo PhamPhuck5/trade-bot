@@ -12,13 +12,15 @@ Implemented the Binance public aggregate-trade archive catalog and adaptive arch
   `None`; the catalog now raises stable `archive_missing` while terminal monthly absence returns
   `None` for daily fallback.
 - Ledger-state RED: focused collection failed because `ArchivePlanningSnapshot` did not exist.
-- GREEN after the review fix: `uv run pytest tests/unit/test_archive_planner.py -q` passed 22
+- Checksum-gating RED: an unknown completed checksum incorrectly reused completed namespaces and
+  returned an empty plan.
+- GREEN after review fixes: `uv run pytest tests/unit/test_archive_planner.py -q` passed 23
   tests.
 
 ## Verification
 
-- `uv run pytest tests/unit/test_archive_planner.py -q` — 22 passed.
-- `uv run pytest -q` — 244 passed, 44 skipped.
+- `uv run pytest tests/unit/test_archive_planner.py -q` — 23 passed.
+- `uv run pytest -q` — 245 passed, 44 skipped.
 - `uv run ruff format --check src tests` — reports four pre-existing Task 1 integration test
   files that Ruff would reformat; all Task 2 files pass the focused format check.
 - `uv run ruff format --check src/historian/exchanges/binance/archive tests/unit/test_archive_planner.py`
@@ -53,6 +55,9 @@ Implemented the Binance public aggregate-trade archive catalog and adaptive arch
 - With a state adapter, matching checksums skip only when every desired namespace exists; retention
   expansion emits only missing durations; checksum changes relabel the full desired work item as
   `CHECKSUM_REPAIR`; and complete daily coverage prevents a later monthly archive from replacing it.
+- Ordinary completed durations are reusable only when the completed checksum exactly matches the
+  current checksum. Daily coverage is an explicit monthly-candidate exception, and is never used to
+  suppress a daily candidate with unknown checksum provenance.
 - Omitting the adapter preserves the original catalog-only behavior and constructor compatibility.
 
 ## Fix Round

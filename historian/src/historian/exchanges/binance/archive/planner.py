@@ -9,7 +9,7 @@ from typing import Protocol
 
 from historian.domain.market import MarketType
 from historian.domain.statistics import DurationCode, bucket_for
-from historian.exchanges.binance.archive.catalog import ArchiveObject
+from historian.exchanges.binance.archive.catalog import ArchiveObject, ArchivePeriodKind
 from historian.exchanges.errors import SourceContractError
 from historian.statistics.retention import StatisticsRetentionPolicy
 
@@ -165,13 +165,17 @@ class ArchivePlanner:
                 archive,
                 feature_schema_version=request.feature_schema_version,
             )
-            completed = snapshot.completed_durations | snapshot.daily_coverage_durations
             if (
                 snapshot.completed_checksum is not None
                 and snapshot.completed_checksum != snapshot.current_checksum
             ):
                 purpose = ArchivePurpose.CHECKSUM_REPAIR
             else:
+                completed: frozenset[DurationCode] = frozenset()
+                if snapshot.completed_checksum == snapshot.current_checksum:
+                    completed = snapshot.completed_durations
+                if archive.period_kind is ArchivePeriodKind.MONTHLY:
+                    completed |= snapshot.daily_coverage_durations
                 desired = tuple(duration for duration in desired if duration not in completed)
                 if not desired:
                     return None
