@@ -120,6 +120,7 @@ _REQUIRED_COLUMNS: dict[str, frozenset[str]] = {
     "statistics_retention_state": frozenset(
         {"instrument_id", "duration_code", "feature_schema_version", "eol_through", "updated_at"}
     ),
+    "raw_trade_retention_state": frozenset({"instrument_id", "retained_from", "updated_at"}),
     "dataset_exports": frozenset(
         {
             "id",

@@ -23,6 +23,7 @@ def test_default_migration_directory_contains_complete_packet() -> None:
         "006_retention_gate.sql",
         "007_gap_reason_uniqueness.sql",
         "008_gap_sequence_uniqueness.sql",
+        "009_raw_trade_retention_state.sql",
     ]
     assert migrations[-1].version == LATEST_SCHEMA_VERSION
 

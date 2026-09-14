@@ -92,11 +92,28 @@ async def test_retention_requires_archive_final_minutes_and_resolved_gaps(
     )
     assert await blocker_codes(connection, start, end) == set()
 
+    unrelated_instrument_id = await connection.fetchval(
+        "INSERT INTO instruments(exchange,market_type,symbol,exchange_symbol,base_asset,"
+        "quote_asset,status) VALUES('binance','spot','ETH/USDT','ETHUSDT','ETH','USDT',"
+        "'TRADING') RETURNING id"
+    )
+    await connection.executemany(
+        "INSERT INTO raw_trade_retention_state(instrument_id,retained_from) VALUES($1,$2)",
+        [(instrument_id, start), (unrelated_instrument_id, start)],
+    )
+
     await connection.execute(
         "CALL historian_drop_trade_range($1::timestamptz,$2::timestamptz)", start, end
     )
     assert await connection.fetchval("SELECT count(*) FROM market_trades") == 0
     assert await connection.fetchval("SELECT count(*) FROM market_statistics") == 1440
+    retention_state = {
+        row["instrument_id"]: row["retained_from"]
+        for row in await connection.fetch(
+            "SELECT instrument_id,retained_from FROM raw_trade_retention_state"
+        )
+    }
+    assert retention_state == {instrument_id: end, unrelated_instrument_id: start}
 
 
 @pytest.mark.database

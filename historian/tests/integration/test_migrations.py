@@ -50,10 +50,11 @@ async def test_migrations_create_exact_schema_and_are_idempotent(
         "funding_rates",
         "open_interest",
         "market_statistics",
+        "raw_trade_retention_state",
     } <= table_names
     assert not {"instrument_versions", "latest_market_state"} & table_names
     assert not any(name.startswith("trade_rollup_") for name in table_names)
-    assert await clean_database.fetchval("SELECT count(*) FROM schema_migrations") == 8
+    assert await clean_database.fetchval("SELECT count(*) FROM schema_migrations") == 9
     assert (
         await clean_database.fetchval(
             "SELECT count(*) FROM timescaledb_information.hypertables "
@@ -84,3 +85,45 @@ async def test_failed_migration_transaction_does_not_record_history(
         await MigrationRunner(tmp_path).run(clean_database)
 
     assert await clean_database.fetchval("SELECT to_regclass('public.transient_table')") is None
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_migration_009_is_forward_only_and_idempotent(
+    clean_database: asyncpg.Connection, tmp_path: Path
+) -> None:
+    migrations_dir = Path(__file__).parents[2] / "migrations"
+    for path in sorted(migrations_dir.glob("00[1-8]_*.sql")):
+        (tmp_path / path.name).write_bytes(path.read_bytes())
+
+    await MigrationRunner(tmp_path).run(clean_database)
+    existing_history = await clean_database.fetch(
+        "SELECT version,name,sha256,applied_at FROM schema_migrations ORDER BY version"
+    )
+    existing_indexes = await clean_database.fetch(
+        "SELECT indexname,indexdef FROM pg_indexes WHERE schemaname='public' ORDER BY indexname"
+    )
+    existing_gap_constraints = await clean_database.fetch(
+        "SELECT conname,pg_get_constraintdef(oid) AS definition FROM pg_constraint "
+        "WHERE conrelid='ingestion_gaps'::regclass ORDER BY conname"
+    )
+
+    runner = MigrationRunner(migrations_dir)
+    applied = await runner.run(clean_database)
+    history_after_009 = await clean_database.fetch(
+        "SELECT version,name,sha256,applied_at FROM schema_migrations "
+        "WHERE version <= 8 ORDER BY version"
+    )
+    indexes_after_009 = await clean_database.fetch(
+        "SELECT indexname,indexdef FROM pg_indexes WHERE schemaname='public' ORDER BY indexname"
+    )
+    gap_constraints_after_009 = await clean_database.fetch(
+        "SELECT conname,pg_get_constraintdef(oid) AS definition FROM pg_constraint "
+        "WHERE conrelid='ingestion_gaps'::regclass ORDER BY conname"
+    )
+
+    assert [migration.version for migration in applied] == [9]
+    assert history_after_009 == existing_history
+    assert indexes_after_009 == existing_indexes
+    assert gap_constraints_after_009 == existing_gap_constraints
+    assert await runner.run(clean_database) == ()

@@ -10,21 +10,13 @@ from typing import Annotated, Literal
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-Duration = Literal["PT1M", "PT1H", "P1D", "P1W", "P1M", "P1Y"]
-PositiveInt = Annotated[int, Field(gt=0)]
-
-_DURATIONS: tuple[Duration, ...] = ("PT1M", "PT1H", "P1D", "P1W", "P1M", "P1Y")
-_RETENTION_EDGES: tuple[tuple[Duration, Duration], ...] = (
-    ("PT1M", "PT1H"),
-    ("PT1H", "P1D"),
-    ("P1D", "P1W"),
-    ("P1D", "P1M"),
-    ("P1D", "P1Y"),
+from historian.domain.statistics import DurationCode
+from historian.statistics.retention import (
+    DEFAULT_STATISTICS_RETENTION,
+    StatisticsRetentionPolicy,
 )
 
-
-def _default_statistics_retention() -> dict[Duration, int | None]:
-    return {duration: None for duration in _DURATIONS}
+PositiveInt = Annotated[int, Field(gt=0)]
 
 
 class Settings(BaseSettings):
@@ -59,17 +51,29 @@ class Settings(BaseSettings):
     readiness_recovery_stable_seconds: Annotated[int, Field(ge=0)] = 10
     bootstrap_start: datetime = datetime(2020, 1, 1, tzinfo=UTC)
     raw_trade_retention_days: Annotated[int, Field(ge=1, le=7)] = 3
-    archive_monthly_max_bytes: PositiveInt = 536_870_912
+    monthly_archive_max_bytes: PositiveInt = Field(
+        default=536_870_912,
+        validation_alias=AliasChoices(
+            "monthly_archive_max_bytes",
+            "archive_monthly_max_bytes",
+            "HISTORIAN_MONTHLY_ARCHIVE_MAX_BYTES",
+            "HISTORIAN_ARCHIVE_MONTHLY_MAX_BYTES",
+        ),
+    )
     archive_hard_max_bytes: PositiveInt = 2_147_483_648
-    archive_min_free_bytes: PositiveInt = 536_870_912
-    archive_min_free_ratio: Annotated[float, Field(gt=0, lt=1)] = 0.05
+    archive_min_free_bytes: Annotated[int, Field(ge=0)] = 536_870_912
+    archive_min_free_ratio: Annotated[float, Field(ge=0.0, le=0.5)] = 0.05
     archive_max_parallel_downloads: Literal[1] = 1
+    archive_daily_publication_grace_hours: PositiveInt = 72
+    archive_monthly_publication_grace_days: PositiveInt = 10
+    archive_verified_retry_ttl_hours: Annotated[int, Field(ge=0, le=168)] = 24
+    archive_statistics_batch_rows: Annotated[int, Field(ge=1, le=5_000)] = 500
     statistics_pt1m_recompute_days: PositiveInt = 1
     statistics_pt1h_recompute_days: PositiveInt = 7
-    statistics_retention_days: dict[Duration, int | None] = Field(
-        default_factory=_default_statistics_retention
+    statistics_retention_days: dict[DurationCode, int | None] = Field(
+        default_factory=lambda: dict(DEFAULT_STATISTICS_RETENTION)
     )
-    statistics_retention_batch_rows: PositiveInt = 5000
+    statistics_retention_batch_rows: Annotated[int, Field(ge=1, le=5_000)] = 5000
     statistics_retention_interval_seconds: PositiveInt = 3600
     open_interest_poll_seconds: PositiveInt = 60
     archive_temp_dir: Path = Path("/data/archive-tmp")
@@ -78,6 +82,12 @@ class Settings(BaseSettings):
     mcp_allowed_hosts: Annotated[tuple[str, ...], Field(min_length=1)]
     mcp_allowed_origins: tuple[str, ...] = ()
     mcp_max_request_bytes: PositiveInt = 1_048_576
+
+    @property
+    def archive_monthly_max_bytes(self) -> int:
+        """Return the monthly archive cap under its legacy Phase 5 name."""
+
+        return self.monthly_archive_max_bytes
 
     @field_validator("api_key")
     @classmethod
@@ -110,27 +120,17 @@ class Settings(BaseSettings):
     @field_validator("statistics_retention_days")
     @classmethod
     def validate_statistics_retention(
-        cls, value: dict[Duration, int | None]
-    ) -> dict[Duration, int | None]:
-        if set(value) != set(_DURATIONS):
-            raise ValueError(
-                "statistics_retention_days must contain exactly the supported durations"
-            )
-        if any(days is not None and days <= 0 for days in value.values()):
-            raise ValueError("statistics retention values must be positive days or null")
-        for child, parent in _RETENTION_EDGES:
-            child_days = value[child]
-            parent_days = value[parent]
-            if parent_days is not None and (child_days is None or parent_days < child_days):
-                raise ValueError(f"{parent} retention cannot be shorter than {child}")
+        cls, value: dict[DurationCode, int | None]
+    ) -> dict[DurationCode, int | None]:
+        StatisticsRetentionPolicy(days=value).validate()
         return value
 
     @model_validator(mode="after")
     def validate_related_limits(self) -> Settings:
         if self.db_pool_min_size > self.db_pool_max_size:
             raise ValueError("db_pool_min_size cannot exceed db_pool_max_size")
-        if self.archive_monthly_max_bytes > self.archive_hard_max_bytes:
-            raise ValueError("archive_monthly_max_bytes cannot exceed archive_hard_max_bytes")
+        if self.monthly_archive_max_bytes > self.archive_hard_max_bytes:
+            raise ValueError("monthly_archive_max_bytes cannot exceed archive_hard_max_bytes")
         if self.provider_retry_initial_seconds > self.provider_retry_max_seconds:
             raise ValueError("provider retry initial delay cannot exceed maximum delay")
         return self

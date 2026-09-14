@@ -23,7 +23,7 @@ def test_settings_defaults_are_locked() -> None:
 
     assert settings.bootstrap_start == datetime(2020, 1, 1, tzinfo=UTC)
     assert settings.raw_trade_retention_days == 3
-    assert settings.archive_monthly_max_bytes == 536_870_912
+    assert settings.monthly_archive_max_bytes == 536_870_912
     assert settings.archive_hard_max_bytes == 2_147_483_648
     assert settings.archive_min_free_bytes == 536_870_912
     assert settings.archive_min_free_ratio == 0.05
@@ -38,6 +38,10 @@ def test_settings_defaults_are_locked() -> None:
     }
     assert settings.statistics_retention_batch_rows == 5000
     assert settings.statistics_retention_interval_seconds == 3600
+    assert settings.archive_daily_publication_grace_hours == 72
+    assert settings.archive_monthly_publication_grace_days == 10
+    assert settings.archive_verified_retry_ttl_hours == 24
+    assert settings.archive_statistics_batch_rows == 500
 
 
 @pytest.mark.parametrize("days", [0, 8])
@@ -46,10 +50,19 @@ def test_raw_trade_retention_must_be_between_one_and_seven(days: int) -> None:
         valid_settings(raw_trade_retention_days=days)
 
 
-@pytest.mark.parametrize("ratio", [0, 1, -0.1, 1.1])
-def test_archive_free_ratio_is_strictly_between_zero_and_one(ratio: float) -> None:
+@pytest.mark.parametrize("ratio", [-0.1, 0.51, 1.1])
+def test_archive_free_ratio_must_be_between_zero_and_half(ratio: float) -> None:
     with pytest.raises(ValidationError):
         valid_settings(archive_min_free_ratio=ratio)
+
+
+@pytest.mark.parametrize("ratio", [0, 0.5])
+def test_archive_free_ratio_accepts_boundaries(ratio: float) -> None:
+    assert valid_settings(archive_min_free_ratio=ratio).archive_min_free_ratio == ratio
+
+
+def test_archive_min_free_bytes_accepts_zero() -> None:
+    assert valid_settings(archive_min_free_bytes=0).archive_min_free_bytes == 0
 
 
 def test_statistics_retention_requires_exact_duration_keys() -> None:
@@ -94,9 +107,16 @@ def test_pool_bounds_and_archive_caps_are_validated() -> None:
     with pytest.raises(ValidationError):
         valid_settings(db_pool_min_size=11, db_pool_max_size=10)
     with pytest.raises(ValidationError):
-        valid_settings(archive_monthly_max_bytes=3_000_000_000)
+        valid_settings(monthly_archive_max_bytes=3_000_000_000)
     with pytest.raises(ValidationError):
         valid_settings(archive_max_parallel_downloads=2)
+
+
+def test_legacy_monthly_archive_cap_name_remains_compatible() -> None:
+    settings = valid_settings(archive_monthly_max_bytes=123_456)
+
+    assert settings.monthly_archive_max_bytes == 123_456
+    assert settings.archive_monthly_max_bytes == 123_456
 
 
 def test_required_strings_cannot_be_empty() -> None:
@@ -126,13 +146,15 @@ def test_database_url_accepts_unprefixed_environment_alias(
         ("db_pool_min_size", 0),
         ("db_command_timeout_seconds", 0),
         ("shutdown_timeout_seconds", 0),
-        ("archive_monthly_max_bytes", 0),
+        ("monthly_archive_max_bytes", 0),
         ("archive_hard_max_bytes", 0),
-        ("archive_min_free_bytes", 0),
         ("statistics_pt1m_recompute_days", 0),
         ("statistics_pt1h_recompute_days", 0),
         ("statistics_retention_batch_rows", 0),
         ("statistics_retention_interval_seconds", 0),
+        ("archive_daily_publication_grace_hours", 0),
+        ("archive_monthly_publication_grace_days", 0),
+        ("archive_statistics_batch_rows", 0),
         ("open_interest_poll_seconds", 0),
     ],
 )
@@ -144,6 +166,24 @@ def test_positive_settings_reject_zero(field: str, value: int) -> None:
 def test_bootstrap_start_must_be_timezone_aware() -> None:
     with pytest.raises(ValidationError):
         valid_settings(bootstrap_start=datetime(2020, 1, 1))
+
+
+@pytest.mark.parametrize("hours", [-1, 169])
+def test_archive_verified_retry_ttl_is_bounded(hours: int) -> None:
+    with pytest.raises(ValidationError):
+        valid_settings(archive_verified_retry_ttl_hours=hours)
+
+
+def test_archive_verified_retry_ttl_accepts_zero() -> None:
+    assert valid_settings(archive_verified_retry_ttl_hours=0).archive_verified_retry_ttl_hours == 0
+
+
+@pytest.mark.parametrize("rows", [0, 5001])
+def test_statistics_batch_limits_are_bounded(rows: int) -> None:
+    with pytest.raises(ValidationError):
+        valid_settings(statistics_retention_batch_rows=rows)
+    with pytest.raises(ValidationError):
+        valid_settings(archive_statistics_batch_rows=rows)
 
 
 def test_settings_repr_hides_secrets() -> None:

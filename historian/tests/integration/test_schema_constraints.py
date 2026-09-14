@@ -110,3 +110,33 @@ async def test_max_supported_numeric_precision_round_trips(schema_db: asyncpg.Co
         price,
     )
     assert str(await schema_db.fetchval("SELECT price FROM market_trades")) == price
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_raw_trade_retention_state_has_exact_key_and_reference_contract(
+    schema_db: asyncpg.Connection,
+) -> None:
+    columns = await schema_db.fetch(
+        "SELECT column_name,is_nullable FROM information_schema.columns "
+        "WHERE table_schema='public' AND table_name='raw_trade_retention_state' "
+        "ORDER BY ordinal_position"
+    )
+    assert [(row["column_name"], row["is_nullable"]) for row in columns] == [
+        ("instrument_id", "NO"),
+        ("retained_from", "NO"),
+        ("updated_at", "NO"),
+    ]
+    constraints = {
+        row["contype"]: row["definition"]
+        for row in await schema_db.fetch(
+            "SELECT constraint_type.contype,"
+            "pg_get_constraintdef(constraint_type.oid) AS definition "
+            "FROM pg_constraint AS constraint_type "
+            "WHERE constraint_type.conrelid='raw_trade_retention_state'::regclass"
+        )
+    }
+    assert constraints["p"] == "PRIMARY KEY (instrument_id)"
+    assert constraints["f"] == (
+        "FOREIGN KEY (instrument_id) REFERENCES instruments(id) ON DELETE RESTRICT"
+    )
