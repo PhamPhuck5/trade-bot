@@ -6,6 +6,7 @@ import pytest
 
 from historian.domain.market import MarketType
 from historian.exchanges.binance.archive.catalog import ArchiveObject, ArchivePeriodKind
+from historian.exchanges.binance.archive.download import VerifiedArchive
 from historian.exchanges.binance.archive.parser import iter_archive_agg_trades
 from historian.exchanges.errors import SourceContractError
 
@@ -32,7 +33,11 @@ def test_parser_uses_microseconds_for_new_spot_archives(tmp_path: Path) -> None:
             "BTCUSDT-aggTrades-2025-01-02.csv", "1,100,2,1,2,1735776000000000,True,True\n"
         )
     rows = list(
-        iter_archive_agg_trades(zip_path, _archive(path=zip_path), received_time=datetime.now(UTC))
+        iter_archive_agg_trades(
+            VerifiedArchive(zip_path, "0" * 64, zip_path.stat().st_size),
+            _archive(path=zip_path),
+            received_time=datetime.now(UTC),
+        )
     )
     assert rows[0].event_time == datetime(2025, 1, 2, tzinfo=UTC)
 
@@ -44,6 +49,8 @@ def test_parser_rejects_unsafe_members(tmp_path: Path) -> None:
     with pytest.raises(SourceContractError):
         list(
             iter_archive_agg_trades(
-                zip_path, _archive(path=zip_path), received_time=datetime.now(UTC)
+                VerifiedArchive(zip_path, "0" * 64, zip_path.stat().st_size),
+                _archive(path=zip_path),
+                received_time=datetime.now(UTC),
             )
         )

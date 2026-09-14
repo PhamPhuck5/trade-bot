@@ -7,30 +7,34 @@ import io
 import posixpath
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from itertools import chain
 from pathlib import Path
 from typing import Literal
 from zipfile import ZipFile
 
 from historian.domain.market import AggTrade, MarketType
 from historian.exchanges.binance.archive.catalog import ArchiveObject
+from historian.exchanges.binance.archive.download import VerifiedArchive
 from historian.exchanges.binance.models import BinanceAggTradePayload
 from historian.exchanges.binance.normalize import normalize_agg_trade
 from historian.exchanges.errors import SourceContractError
 
 
 def iter_archive_agg_trades(
-    archive_path: str | Path,
+    verified: VerifiedArchive,
     archive: ArchiveObject,
     *,
     received_time: datetime,
 ) -> Iterator[AggTrade]:
     expected_zip = Path(archive.source_url).name
     expected_csv = expected_zip[:-4] + ".csv" if expected_zip.lower().endswith(".zip") else ""
-    with ZipFile(archive_path) as container:
+    with ZipFile(verified.path) as container:
         members = [item for item in container.infolist() if not item.is_dir()]
         if any(item.external_attr & 0xF000 == 0xA000 for item in members):
             raise SourceContractError("archive_members_invalid")
-        safe = [item for item in members if _safe_csv(item.filename)]
+        if any(not _safe_path(item.filename) for item in members):
+            raise SourceContractError("archive_members_invalid")
+        safe = [item for item in members if item.filename.lower().endswith(".csv")]
         if len(safe) != 1 or safe[0].filename != expected_csv:
             raise SourceContractError("archive_members_invalid")
         item = safe[0]
@@ -45,10 +49,15 @@ def iter_archive_agg_trades(
                 return
             header = {value.strip().lower() for value in first}
             has_header = "price" in header and ("quantity" in header or "qty" in header)
-            if not has_header:
-                yield _row(first, archive, received_time)
-            for row in reader:
-                yield _row(row, archive, received_time)
+            rows = reader if has_header else chain((first,), reader)
+            previous: tuple[datetime, int] | None = None
+            for row in rows:
+                trade = _row(row, archive, received_time)
+                key = (trade.event_time, trade.native_aggregate_id)
+                if previous is not None and key <= previous:
+                    raise SourceContractError("archive_rows_not_strictly_ordered")
+                previous = key
+                yield trade
         except (csv.Error, UnicodeError, ValueError, IndexError, KeyError):
             raise SourceContractError("archive_row_invalid") from None
         finally:
@@ -56,12 +65,11 @@ def iter_archive_agg_trades(
                 text.close()
 
 
-def _safe_csv(name: str) -> bool:
+def _safe_path(name: str) -> bool:
     return (
         bool(name)
         and not name.startswith("/")
         and posixpath.normpath(name) == name
-        and name.lower().endswith(".csv")
         and "\\" not in name
     )
 
@@ -89,9 +97,7 @@ def _row(row: list[str], archive: ArchiveObject, received_time: datetime) -> Agg
         trade = normalize_agg_trade(
             payload, archive.instrument_id, "rest_repair", received_time, timestamp_unit=unit
         )
-    except Exception as exc:
-        if isinstance(exc, SourceContractError):
-            raise
+    except Exception:
         raise SourceContractError("archive_row_invalid") from None
     if not archive.period_start <= trade.event_time < archive.period_end:
         raise SourceContractError("archive_row_out_of_period")

@@ -5,6 +5,13 @@ from historian.exchanges.binance.archive.catalog import (
     ArchivePeriodKind,
     BinanceArchiveCatalog,
 )
+from historian.exchanges.binance.archive.download import (
+    ArchiveDeferred,
+    ArchiveDownloader,
+    ScratchBudget,
+    VerifiedArchive,
+)
+from historian.exchanges.binance.archive.parser import iter_archive_agg_trades
 from historian.exchanges.binance.archive.planner import (
     ArchivePlanItem,
     ArchivePlanner,
@@ -16,6 +23,8 @@ from historian.exchanges.binance.archive.planner import (
 
 __all__ = [
     "ArchiveObject",
+    "ArchiveDeferred",
+    "ArchiveDownloader",
     "ArchivePeriodKind",
     "ArchivePlanItem",
     "ArchivePlanningSnapshot",
@@ -24,4 +33,7 @@ __all__ = [
     "ArchivePlanner",
     "ArchivePurpose",
     "BinanceArchiveCatalog",
+    "ScratchBudget",
+    "VerifiedArchive",
+    "iter_archive_agg_trades",
 ]
