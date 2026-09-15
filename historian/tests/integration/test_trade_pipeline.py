@@ -36,6 +36,429 @@ from historian.statistics.retention import StatisticsRetentionPolicy
 from historian.statistics.trades import _StreamingBucketReducer
 
 
+def _hot_trade(instrument_id: int, sequence: int = 10) -> AggTrade:
+    instant = datetime(2026, 9, 10, 12, 0, sequence, tzinfo=UTC)
+    return AggTrade(
+        instrument_id,
+        instant,
+        sequence,
+        sequence,
+        sequence,
+        Decimal("10"),
+        Decimal("2"),
+        Decimal("20"),
+        False,
+        "websocket",
+        instant,
+    )
+
+
+def _hot_collector(pool, instrument_id):
+    from historian.domain.market import FeedType
+    from historian.ingestion.base import StreamBinding
+    from historian.ingestion.tasks.trades import TradeCollector
+    from historian.repositories.checkpoints import IngestionUnitOfWork
+    from historian.repositories.gaps import GapRepository
+    from historian.repositories.trades import TradeBatchWriter, TradeRepository
+    from historian.runtime.models import StreamRequirement
+
+    repository = TradeRepository(pool)
+    binding = StreamBinding(
+        StreamRequirement("hot", "binance", True, 60, 10),
+        instrument_id,
+        MarketType.SPOT,
+        "BTCUSDT",
+        FeedType.AGG_TRADE,
+    )
+    collector = TradeCollector(
+        ingestion_uow=IngestionUnitOfWork(pool),
+        trade_writer=TradeBatchWriter(),
+        trade_repository=repository,
+        statistics_repository=StatisticsRepository(pool),
+        gaps=GapRepository(pool),
+    )
+    return collector, repository, binding
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_live_is_buffered_until_recent_and_cancel_closes_input(archive_db):
+    pool, instrument_id = archive_db
+    collector, repository, binding = _hot_collector(pool, instrument_id)
+    first, second = _hot_trade(instrument_id), _hot_trade(instrument_id, 11)
+    requested, release, live_closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    states = []
+
+    async def progress(key, state):
+        states.append(state)
+
+    class Recent:
+        async def fetch(self, **kwargs):
+            requested.set()
+            await release.wait()
+            yield first
+
+    async def live():
+        try:
+            yield second
+            await asyncio.Event().wait()
+        finally:
+            live_closed.set()
+
+    live_task = asyncio.create_task(collector.consume_live(binding, live(), progress))
+    recent_task = asyncio.create_task(
+        collector.catch_up(binding, first.event_time, Recent(), progress)
+    )
+    await requested.wait()
+    assert not live_closed.is_set()
+    assert await repository.get_checkpoint("hot") is None
+    release.set()
+    await recent_task
+    for _ in range(100):
+        checkpoint = await repository.get_checkpoint("hot")
+        if checkpoint is not None and checkpoint.last_native_sequence == 11:
+            break
+        await asyncio.sleep(0)
+    assert checkpoint.last_native_sequence == 11
+    live_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await live_task
+    assert live_closed.is_set()
+    assert (await repository.get_checkpoint("hot")).last_native_sequence == 11
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_code", ["provider_unavailable", "source_pagination_stalled"])
+async def test_recent_exhaustion_is_gapped_unready_and_failure_has_no_floor(archive_db, error_code):
+    from historian.exchanges.errors import SourceContractError, SourceUnavailable
+
+    pool, instrument_id = archive_db
+    collector, repository, binding = _hot_collector(pool, instrument_id)
+    frontier = _hot_trade(instrument_id).event_time
+    states = []
+
+    async def progress(key, state):
+        states.append(state)
+
+    class Failed:
+        async def fetch(self, **kwargs):
+            error_type = (
+                SourceUnavailable if error_code == "provider_unavailable" else SourceContractError
+            )
+            raise error_type(error_code)
+            yield
+
+    with pytest.raises((SourceUnavailable, SourceContractError)):
+        await collector.catch_up(binding, frontier, Failed(), progress)
+    assert await repository.get_retained_from(instrument_id) is None
+    assert states[-1].reason_code == error_code
+
+    class Empty:
+        async def fetch(self, **kwargs):
+            return
+            yield
+
+    await collector.catch_up(binding, frontier, Empty(), progress)
+    assert not states[-1].catchup_complete
+    assert states[-1].reason_code == "recent_source_exhausted"
+    assert await repository.get_retained_from(instrument_id) == frontier - timedelta(days=1)
+    async with pool.acquire() as connection:
+        assert (
+            await connection.fetchval(
+                "SELECT count(*) FROM ingestion_gaps WHERE status <> 'resolved'"
+            )
+            == 2
+        )
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_live_discontinuity_is_durable_before_degraded_progress(archive_db):
+    pool, instrument_id = archive_db
+    collector, repository, binding = _hot_collector(pool, instrument_id)
+    first, skipped = _hot_trade(instrument_id), _hot_trade(instrument_id, 12)
+    states = []
+
+    async def progress(key, state):
+        states.append(state)
+        if state.reason_code == "agg_trade_discontinuity":
+            async with pool.acquire() as connection:
+                assert (
+                    await connection.fetchval(
+                        "SELECT count(*) FROM ingestion_gaps WHERE reason='agg_trade_discontinuity'"
+                    )
+                    == 1
+                )
+
+    class Recent:
+        async def fetch(self, **kwargs):
+            yield first
+
+    await collector.catch_up(binding, first.event_time, Recent(), progress)
+
+    async def live():
+        yield skipped
+
+    await collector.consume_live(binding, live(), progress)
+    assert not states[-1].catchup_complete
+    assert states[-1].reason_code == "agg_trade_discontinuity"
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_live_overflow_records_gap_before_runtime_failure(archive_db):
+    from historian.exchanges.binance.adapter import _ActiveRuntime
+
+    pool, instrument_id = archive_db
+    collector, repository, binding = _hot_collector(pool, instrument_id)
+    frontier = _hot_trade(instrument_id).event_time
+
+    async def progress(key, state):
+        if state.reason_code == "live_buffer_overflow":
+            async with pool.acquire() as connection:
+                assert (
+                    await connection.fetchval(
+                        "SELECT count(*) FROM ingestion_gaps WHERE reason='live_buffer_overflow'"
+                    )
+                    == 1
+                )
+
+    active = _ActiveRuntime(
+        (binding,),
+        {"hot": frontier},
+        None,
+        progress,
+        lambda: frontier,
+        1,
+        pipelines={binding.feed_type: collector},
+    )
+
+    class Session:
+        async def events(self):
+            yield "hot", _hot_trade(instrument_id)
+            yield "hot", _hot_trade(instrument_id, 11)
+
+    await active.route_source(Session(), (binding,))
+    assert await repository.get_checkpoint("hot") is None
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_live_recent_identity_conflict_is_atomic(
+    archive_db: tuple[asyncpg.Pool, int],
+) -> None:
+    from historian.domain.market import FeedType
+    from historian.exchanges.errors import SourceContractError
+    from historian.repositories.checkpoints import (
+        CanonicalBatch,
+        CheckpointToken,
+        IngestionUnitOfWork,
+    )
+    from historian.repositories.trades import TradeBatchWriter
+
+    pool, instrument_id = archive_db
+    trade = _hot_trade(instrument_id)
+    uow = IngestionUnitOfWork(pool)
+    batch = CanonicalBatch(
+        "hot",
+        instrument_id,
+        FeedType.AGG_TRADE,
+        (trade,),
+        CheckpointToken(trade.event_time, 10, {}),
+    )
+    assert await uow.commit(batch, TradeBatchWriter()) == 1
+    assert (
+        await uow.commit(
+            replace(batch, records=(replace(trade, source="rest_repair"),)), TradeBatchWriter()
+        )
+        == 0
+    )
+    with pytest.raises(SourceContractError, match="agg_trade_identity_conflict"):
+        await uow.commit(
+            replace(batch, records=(replace(trade, price=Decimal("11")),)), TradeBatchWriter()
+        )
+    async with pool.acquire() as connection:
+        assert await connection.fetchval("SELECT price FROM market_trades") == Decimal("10")
+        assert (
+            await connection.fetchval("SELECT last_native_sequence FROM collector_checkpoints")
+            == 10
+        )
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_recent_conflict_records_gap_and_rollback_keeps_raw_checkpoint(archive_db):
+    from historian.exchanges.errors import SourceContractError
+    from historian.repositories.checkpoints import CanonicalBatch, CheckpointToken
+    from historian.repositories.trades import TradeBatchWriter
+
+    pool, instrument_id = archive_db
+    collector, repository, binding = _hot_collector(pool, instrument_id)
+    first = _hot_trade(instrument_id)
+    await collector._persist(binding, (first,))
+    with pytest.raises(SourceContractError, match="agg_trade_identity_conflict"):
+        await collector._persist(binding, (replace(first, quantity=Decimal("3")),))
+
+    class FailedWriter(TradeBatchWriter):
+        async def write(self, connection, records):
+            await super().write(connection, records)
+            raise RuntimeError("injected_checkpoint_failure")
+
+    second = _hot_trade(instrument_id, 11)
+    with pytest.raises(RuntimeError, match="injected_checkpoint_failure"):
+        await collector._uow.commit(
+            CanonicalBatch(
+                "hot",
+                instrument_id,
+                binding.feed_type,
+                (second,),
+                CheckpointToken(second.event_time, 11, {}),
+            ),
+            FailedWriter(),
+        )
+    async with pool.acquire() as connection:
+        assert await connection.fetchval("SELECT count(*) FROM market_trades") == 1
+        assert (
+            await connection.fetchval(
+                "SELECT count(*) FROM ingestion_gaps WHERE reason='agg_trade_identity_conflict'"
+            )
+            == 1
+        )
+    assert (await repository.get_checkpoint("hot")).last_native_sequence == 10
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_recent_contiguous_batch_does_not_invent_gap(archive_db):
+    pool, instrument_id = archive_db
+    collector, repository, binding = _hot_collector(pool, instrument_id)
+    await collector._persist(binding, (_hot_trade(instrument_id),))
+    assert await collector._persist(
+        binding, (_hot_trade(instrument_id, 11), _hot_trade(instrument_id, 12))
+    )
+    async with pool.acquire() as connection:
+        assert await connection.fetchval("SELECT count(*) FROM ingestion_gaps") == 0
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_provisional_never_replaces_verified_archive_or_old_minutes(archive_db):
+    from historian.domain.statistics import bucket_for
+    from historian.ingestion.tasks.trades import TradeMinuteFinalizer
+    from historian.repositories.trades import TradeRepository
+    from historian.statistics.trades import reduce_trades
+
+    pool, instrument_id = archive_db
+    collector, repository, binding = _hot_collector(pool, instrument_id)
+    first = _hot_trade(instrument_id)
+    await collector._persist(binding, (first,))
+    bucket = bucket_for(DurationCode.PT1M, first.event_time)
+    verified = TradeNamespaceWrite(
+        instrument_id,
+        bucket,
+        1,
+        bucket.end,
+        reduce_trades((first,)),
+        TradeCoverage(
+            "verified",
+            True,
+            True,
+            "binance_archive",
+            "a" * 64,
+            (),
+            first.event_time,
+            first.event_time,
+            (),
+        ),
+    )
+    async with pool.acquire() as connection, connection.transaction():
+        await StatisticsRepository().replace_trades_namespace(
+            connection, verified, required_namespaces=frozenset({"trades"})
+        )
+    finalizer = TradeMinuteFinalizer(
+        trade_repository=TradeRepository(pool), statistics_repository=StatisticsRepository(pool)
+    )
+    assert await finalizer.run_once(first.event_time + timedelta(minutes=1)) == 0
+    assert await finalizer.run_once(first.event_time + timedelta(days=2)) == 0
+    async with pool.acquire() as connection:
+        assert (
+            await connection.fetchval("SELECT coverage->'trades'->>'state' FROM market_statistics")
+            == "verified"
+        )
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_recent_retention_floor_and_provisional_recompute(
+    archive_db: tuple[asyncpg.Pool, int],
+) -> None:
+    from historian.domain.market import FeedType
+    from historian.ingestion.base import StreamBinding
+    from historian.ingestion.tasks.trades import TradeCollector, TradeMinuteFinalizer
+    from historian.repositories.checkpoints import IngestionUnitOfWork
+    from historian.repositories.gaps import GapRepository
+    from historian.repositories.trades import TradeBatchWriter, TradeRepository
+    from historian.runtime.models import StreamRequirement
+
+    pool, instrument_id = archive_db
+    trade = _hot_trade(instrument_id)
+    binding = StreamBinding(
+        StreamRequirement("hot", "binance", True, 60, 10),
+        instrument_id,
+        MarketType.SPOT,
+        "BTCUSDT",
+        FeedType.AGG_TRADE,
+    )
+    repository = TradeRepository(pool)
+    collector = TradeCollector(
+        ingestion_uow=IngestionUnitOfWork(pool),
+        trade_writer=TradeBatchWriter(),
+        trade_repository=repository,
+        statistics_repository=StatisticsRepository(pool),
+        gaps=GapRepository(pool),
+    )
+    states = []
+
+    async def progress(key, state):
+        states.append(state)
+
+    class Recent:
+        async def fetch(self, **kwargs):
+            assert kwargs["end"] == trade.event_time + timedelta(microseconds=1)
+            yield trade
+
+    await collector.catch_up(binding, trade.event_time, Recent(), progress)
+    assert states[-1].catchup_complete
+    floor = await repository.get_retained_from(instrument_id)
+    assert floor is not None
+    async with pool.acquire() as connection, connection.transaction():
+        assert not await repository.initialize_retained_from(
+            connection, instrument_id, floor - timedelta(days=1)
+        )
+    state = await repository.get_retention_state(instrument_id)
+    assert state.updated_at is not None
+    assert await repository.oldest_complete_day_before(trade.event_time + timedelta(days=2)) == (
+        trade.event_time.replace(hour=0, minute=0, second=0),
+        trade.event_time.replace(hour=0, minute=0, second=0) + timedelta(days=1),
+    )
+    assert await repository.get_retained_from(instrument_id) == floor
+    finalizer = TradeMinuteFinalizer(
+        trade_repository=repository, statistics_repository=StatisticsRepository(pool)
+    )
+    now = trade.event_time + timedelta(minutes=1)
+    await finalizer.run_once(now)
+    await finalizer.run_once(now)
+    async with pool.acquire() as connection:
+        assert (
+            await connection.fetchval(
+                "SELECT features->'trades'->>'base_volume' FROM market_statistics"
+            )
+            == "2"
+        )
+        assert await connection.fetchval("SELECT is_final FROM market_statistics") is False
+
+
 @pytest.fixture
 async def statistics_db() -> AsyncIterator[tuple[str, asyncpg.Connection, int]]:
     dsn = os.getenv("TEST_DATABASE_URL")

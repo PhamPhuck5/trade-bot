@@ -276,6 +276,7 @@ class BinanceProviderRuntime:
                 progress,
                 self._clock,
                 self._live_queue_maxsize,
+                pipelines=self._pipelines,
             )
             self._active = active
             for binding in bindings:
@@ -375,8 +376,11 @@ class _ActiveRuntime:
         progress: ProgressSink,
         clock: Clock,
         live_queue_maxsize: int,
+        *,
+        pipelines: Mapping[FeedType, FeedPipeline] | None = None,
     ) -> None:
         self.bindings = bindings
+        self._pipelines = pipelines or {}
         self.frontiers = MappingProxyType(dict(frontiers))
         self.recent_source = recent_source
         self._progress = progress
@@ -457,6 +461,12 @@ class _ActiveRuntime:
                     queue.put_nowait(record)
                 except asyncio.QueueFull:
                     self._disabled_streams.add(stream_key)
+                    pipeline = self._pipelines.get(binding.feed_type)
+                    record_gap = getattr(pipeline, "record_live_gap", None)
+                    if record_gap is not None:
+                        await record_gap(
+                            binding, self.frontiers[stream_key], "live_buffer_overflow"
+                        )
                     await self.report_failure(binding, "live_buffer_overflow")
                     if binding.requirement.required_for_ready:
                         self._set_failure(ProviderTransientError("live_buffer_overflow"))

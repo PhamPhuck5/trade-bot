@@ -14,6 +14,23 @@ class StubPipeline:
         self.feed_type = feed_type
 
 
+def test_hot_trade_composition_registers_exactly_one_pipeline_without_io() -> None:
+    import pytest
+
+    from historian.app import create_trade_pipeline_registry
+    from historian.exchanges.errors import ProviderConfigError
+    from historian.ingestion.tasks.trades import TradeCollector
+
+    database = Database("postgresql://unused", min_size=1, max_size=1, command_timeout=1)
+    registry = create_trade_pipeline_registry(database)
+    pipeline = registry.require(FeedType.AGG_TRADE)
+    assert isinstance(pipeline, TradeCollector)
+    with pytest.raises(ProviderConfigError, match="duplicate_feed_pipeline"):
+        registry.register(pipeline)
+    with pytest.raises(ProviderConfigError, match="feed_pipeline_not_registered"):
+        registry.require(FeedType.CANDLE)
+
+
 def test_binance_composition_registers_runtime_with_database_owned_dependencies() -> None:
     database = Database(
         "postgresql://unused",

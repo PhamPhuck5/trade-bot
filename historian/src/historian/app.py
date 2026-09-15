@@ -17,16 +17,35 @@ from historian.exchanges.binance.adapter import (
     register_binance,
 )
 from historian.ingestion.base import FeedPipelineRegistry
+from historian.ingestion.tasks.trades import register_trade_pipeline
 from historian.lifespan import ProviderComposition, RuntimeContextFactory, create_lifespan
 from historian.mcp.context import BuildInfo, MCPApplicationContext
 from historian.mcp.server import create_mcp, mount_mcp
+from historian.repositories.checkpoints import IngestionUnitOfWork
+from historian.repositories.gaps import GapRepository
 from historian.repositories.instruments import MetadataRepository
+from historian.repositories.statistics import StatisticsRepository
+from historian.repositories.trades import TradeBatchWriter, TradeRepository
 from historian.runtime.providers import ProviderConfiguration, ProviderRegistry
 from historian.runtime.readiness import ReadinessRegistry
 from historian.services.metadata import MetadataService, MetadataSource
 
 PipelineRegistryFactory = Callable[[Database], FeedPipelineRegistry]
 MetadataSourcesFactory = Callable[[ProviderConfiguration], Mapping[str, MetadataSource]]
+
+
+def create_trade_pipeline_registry(database: Database) -> FeedPipelineRegistry:
+    """Construct the real hot pipeline explicitly, without opening any resources."""
+    pipelines = FeedPipelineRegistry()
+    register_trade_pipeline(
+        pipelines,
+        ingestion_uow=IngestionUnitOfWork(database),
+        trade_writer=TradeBatchWriter(),
+        trade_repository=TradeRepository(database),
+        statistics_repository=StatisticsRepository(database),
+        gaps=GapRepository(database),
+    )
+    return pipelines
 
 
 def create_binance_provider_composition(
