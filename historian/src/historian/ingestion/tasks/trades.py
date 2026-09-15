@@ -43,6 +43,7 @@ class TradeCollector:
         self._recent_window = recent_window
         self._ready: dict[str, asyncio.Event] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._source_watermarks: dict[str, datetime] = {}
 
     def _gate(self, key: str) -> asyncio.Event:
         return self._ready.setdefault(key, asyncio.Event())
@@ -56,13 +57,17 @@ class TradeCollector:
             await gate.wait()
             async for record in events:
                 trade = _require_trade(record, binding)
+                source_watermark = max(
+                    self._source_watermarks.get(key, trade.event_time), trade.event_time
+                )
+                self._source_watermarks[key] = source_watermark
                 contiguous = await self._persist(binding, (trade,))
                 checkpoint = await self._trades.get_checkpoint(key)
                 await progress(
                     key,
                     _progress(
                         checkpoint,
-                        None,
+                        source_watermark,
                         contiguous,
                         None if contiguous else "agg_trade_discontinuity",
                     ),
@@ -91,6 +96,9 @@ class TradeCollector:
     ) -> None:
         key = binding.requirement.stream_key
         self._gate(key).clear()
+        # This frontier belongs to the newly captured live session; old/replayed
+        # events within that session must never erase or lower it.
+        self._source_watermarks[key] = frontier
         checkpoint = await self._trades.get_checkpoint(key)
         start = frontier - self._recent_window if checkpoint is None else checkpoint.last_event_time
         last_time = start

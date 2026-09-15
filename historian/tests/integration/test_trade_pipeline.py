@@ -82,6 +82,40 @@ def _hot_collector(pool, instrument_id):
 
 @pytest.mark.database
 @pytest.mark.asyncio
+async def test_live_progress_keeps_readiness_and_replay_cannot_lower_source_watermark(archive_db):
+    from historian.runtime.readiness import ReadinessRegistry
+
+    pool, instrument_id = archive_db
+    collector, repository, binding = _hot_collector(pool, instrument_id)
+    first, second = _hot_trade(instrument_id), _hot_trade(instrument_id, 11)
+    registry = ReadinessRegistry(recovery_stable_seconds=0)
+    await registry.register_stream(binding.requirement)
+    states = []
+
+    async def progress(key, state):
+        states.append(state)
+        await registry.update_stream(key, state)
+
+    class Recent:
+        async def fetch(self, **kwargs):
+            yield first
+
+    await collector.catch_up(binding, first.event_time, Recent(), progress)
+    assert (await registry.evaluate(first.event_time)).ready
+
+    async def live():
+        yield second
+        yield first
+
+    await collector.consume_live(binding, live(), progress)
+    assert (await registry.evaluate(second.event_time)).ready
+    assert states[-2].source_watermark == second.event_time
+    assert states[-1].source_watermark == second.event_time
+    assert (await repository.get_checkpoint("hot")).last_native_sequence == 11
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
 async def test_live_is_buffered_until_recent_and_cancel_closes_input(archive_db):
     pool, instrument_id = archive_db
     collector, repository, binding = _hot_collector(pool, instrument_id)
