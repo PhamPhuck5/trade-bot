@@ -23,6 +23,9 @@ class ReadinessRegistry:
         self._progress: dict[str, StreamProgress] = {}
         self._stable_seconds = recovery_stable_seconds
         self._clear_since: datetime | None = None
+        self._data_issues: dict[str, tuple[str, ...]] = {}
+        self._hot_gaps: frozenset[str] = frozenset()
+        self._storage_details: dict[str, object] = {}
         self._snapshot = ReadinessSnapshot(
             ready=False,
             startup_phase=StartupPhase.INITIALIZING,
@@ -100,12 +103,17 @@ class ReadinessRegistry:
                         optional_failed += 1
                     continue
                 required_total += 1
+                if key in self._hot_gaps:
+                    blockers.append(f"stream_hot_gap:{key}")
+                    continue
                 if state is None or not (
                     state.phase is StreamPhase.CURRENT
                     and state.subscribed
                     and state.first_valid_persisted
                     and state.catchup_complete
                     and state.committed_watermark is not None
+                    and state.source_watermark is not None
+                    and state.committed_watermark >= state.source_watermark
                 ):
                     blockers.append(f"stream_not_current:{key}")
                     continue
@@ -155,8 +163,67 @@ class ReadinessRegistry:
             and state.phase is StreamPhase.FAILED
             for key, requirement in self._requirements.items()
         )
-        status = "failed" if required_failed else "degraded" if optional_failed else "healthy"
+        status = (
+            "failed"
+            if required_failed
+            else "degraded"
+            if optional_failed or self._data_issues or self._hot_gaps
+            else "healthy"
+        )
         return DataHealthSnapshot(status, optional_failed, len(self._requirements))
+
+    async def degrade(self, code: str, reasons: tuple[str, ...]) -> None:
+        from historian.runtime.data_health import safe_code
+
+        async with self._lock:
+            self._data_issues[safe_code(code)] = tuple(
+                sorted({safe_code(item) for item in reasons})
+            )
+
+    async def clear_degradation(self, code: str) -> None:
+        async with self._lock:
+            self._data_issues.pop(code, None)
+
+    async def set_hot_gaps(self, streams: frozenset[str]) -> None:
+        async with self._lock:
+            self._hot_gaps = streams
+            if any(
+                self._requirements.get(key) and self._requirements[key].required_for_ready
+                for key in streams
+            ):
+                self._force_unready("required_hot_gap")
+
+    async def set_storage_details(self, details: dict[str, object]) -> None:
+        async with self._lock:
+            self._storage_details = details
+
+    def data_details(self) -> dict[str, object]:
+        from historian.runtime.data_health import safe_code, safe_label
+
+        return {
+            "feeds": [
+                {
+                    "provider_id": safe_label(requirement.provider_id),
+                    "stream_key": safe_label(key),
+                    "required_for_ready": requirement.required_for_ready,
+                    "phase": state.phase.value if state else "declared",
+                    "committed_watermark": state.committed_watermark.isoformat()
+                    if state and state.committed_watermark
+                    else None,
+                    "reason_code": safe_code(state.reason_code)
+                    if state and state.reason_code
+                    else None,
+                    "hot_gap": key in self._hot_gaps,
+                }
+                for key, requirement in sorted(self._requirements.items())
+                for state in (self._progress.get(key),)
+            ],
+            "issues": [
+                {"code": code, "reasons": list(reasons)}
+                for code, reasons in sorted(self._data_issues.items())
+            ],
+            **self._storage_details,
+        }
 
     def _force_unready(self, blocker: str) -> None:
         self._clear_since = None

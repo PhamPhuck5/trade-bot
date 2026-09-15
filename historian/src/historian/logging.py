@@ -18,6 +18,8 @@ _STRUCTURED_FIELDS = (
     "attempt",
     "reason_code",
     "migration_version",
+    "archive_import_id",
+    "task_name",
 )
 
 

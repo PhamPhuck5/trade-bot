@@ -216,7 +216,7 @@ async def test_reconciler_requires_every_complete_child_and_preserves_siblings(r
         is True
     )
     await connection.execute(
-        "UPDATE market_statistics SET features=features || '{\"funding\":{\"value\":7}}' "
+        'UPDATE market_statistics SET features=features || \'{"funding":{"value":7}}\' '
         "WHERE duration_code='PT1H'"
     )
     await connection.execute(

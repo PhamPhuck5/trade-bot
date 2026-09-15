@@ -18,7 +18,13 @@ from historian.exchanges.binance.adapter import (
 )
 from historian.ingestion.base import FeedPipelineRegistry
 from historian.ingestion.tasks.trades import register_trade_pipeline
-from historian.lifespan import ProviderComposition, RuntimeContextFactory, create_lifespan
+from historian.lifespan import (
+    BackgroundJob,
+    BackgroundJobsFactory,
+    ProviderComposition,
+    RuntimeContextFactory,
+    create_lifespan,
+)
 from historian.mcp.context import BuildInfo, MCPApplicationContext
 from historian.mcp.server import create_mcp, mount_mcp
 from historian.repositories.checkpoints import IngestionUnitOfWork
@@ -28,6 +34,7 @@ from historian.repositories.statistics import StatisticsRepository
 from historian.repositories.trades import TradeBatchWriter, TradeRepository
 from historian.runtime.providers import ProviderConfiguration, ProviderRegistry
 from historian.runtime.readiness import ReadinessRegistry
+from historian.runtime.trade_runtime import Phase6TradeRuntime
 from historian.services.metadata import MetadataService, MetadataSource
 
 PipelineRegistryFactory = Callable[[Database], FeedPipelineRegistry]
@@ -89,6 +96,7 @@ def create_app(
     provider_registry: ProviderRegistry | None = None,
     provider_composition: ProviderComposition | None = None,
     runtime_contexts: Sequence[RuntimeContextFactory] = (),
+    background_jobs_factory: BackgroundJobsFactory | None = None,
 ) -> FastAPI:
     if provider_registry is not None and provider_composition is not None:
         raise ValueError("provider_registry_and_composition_are_mutually_exclusive")
@@ -98,6 +106,26 @@ def create_app(
     readiness = ReadinessRegistry(
         recovery_stable_seconds=resolved_settings.readiness_recovery_stable_seconds
     )
+    default_runtime: Phase6TradeRuntime | None = None
+
+    def default_composition(
+        database: Database, configuration: ProviderConfiguration
+    ) -> ProviderRegistry:
+        nonlocal default_runtime
+        default_runtime = Phase6TradeRuntime(database, configuration, resolved_settings, readiness)
+        return default_runtime.provider_registry()
+
+    def default_background_jobs(
+        database: Database, configuration: ProviderConfiguration, health: ReadinessRegistry
+    ) -> tuple[BackgroundJob, ...]:
+        runtime = default_runtime or Phase6TradeRuntime(
+            database, configuration, resolved_settings, health
+        )
+        return runtime.background_jobs()
+
+    if require_provider_composition:
+        provider_composition = default_composition
+        require_provider_composition = False
     mounted_mcp = create_mcp(
         MCPApplicationContext(BuildInfo("historian", "0.1.0", LATEST_SCHEMA_VERSION), readiness),
         resolved_settings,
@@ -112,6 +140,7 @@ def create_app(
             require_provider_composition=require_provider_composition,
             runtime_contexts=runtime_contexts,
             mounted_mcp=mounted_mcp,
+            background_jobs_factory=background_jobs_factory or default_background_jobs,
         ),
     )
     app.state.settings = resolved_settings

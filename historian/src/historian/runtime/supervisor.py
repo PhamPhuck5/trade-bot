@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine
+import logging
+from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
+
+from historian.runtime.readiness import ReadinessRegistry
+
+logger = logging.getLogger(__name__)
 
 
 class Supervisor:
@@ -22,10 +27,43 @@ class Supervisor:
         if not self._started:
             coroutine.close()
             raise RuntimeError("supervisor is not started")
+        if any(metadata[0] == name for metadata in self._tasks.values()):
+            coroutine.close()
+            raise ValueError("duplicate_supervised_task")
         task = asyncio.create_task(coroutine, name=name)
         self._tasks[task] = (name, critical)
         task.add_done_callback(self._task_done)
         return task
+
+    def create_periodic_task(
+        self,
+        work: Callable[[], Awaitable[None]],
+        *,
+        name: str,
+        interval: float,
+        health: ReadinessRegistry,
+    ) -> asyncio.Task[None]:
+        async def run() -> None:
+            code = f"worker_{name.replace('-', '_')}_failed"
+            while True:
+                try:
+                    await work()
+                    await health.clear_degradation(code)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    await health.degrade(code, ("worker_failed",))
+                    logger.warning(
+                        "background worker retry scheduled",
+                        extra={
+                            "event": "background_worker_retry",
+                            "reason_code": "worker_failed",
+                            "task_name": name,
+                        },
+                    )
+                await asyncio.sleep(interval)
+
+        return self.create_task(run(), name=name, critical=False)
 
     def _task_done(self, task: asyncio.Task[None]) -> None:
         metadata = self._tasks.pop(task, None)

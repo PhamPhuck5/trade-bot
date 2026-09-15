@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from collections.abc import Iterator
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta
@@ -37,6 +38,8 @@ from historian.statistics.trades import (
     _ReducedBucket,
     _StreamingBucketReducer,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ConnectionPool(Protocol):
@@ -92,6 +95,14 @@ class ArchiveWorker:
         return completed
 
     async def _run_claim(self, claim: ArchiveClaim, now: datetime) -> bool:
+        logger.info(
+            "archive claimed",
+            extra={
+                "event": "archive_claim",
+                "archive_import_id": str(claim.id),
+                "attempt": claim.attempt_count,
+            },
+        )
         archive = _archive_from_claim(claim)
         verified: VerifiedArchive | None = None
         try:
@@ -136,6 +147,14 @@ class ArchiveWorker:
                 await self._downloader.discard(verified.path)
             return False
         else:
+            logger.info(
+                "archive committed",
+                extra={
+                    "event": "archive_commit",
+                    "archive_import_id": str(claim.id),
+                    "checkpoint_time": claim.period_end,
+                },
+            )
             await self._downloader.discard(verified.path)
             return True
 

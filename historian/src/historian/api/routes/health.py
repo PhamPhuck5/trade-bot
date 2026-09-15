@@ -34,6 +34,7 @@ def create_health_router(readiness: ReadinessRegistry) -> APIRouter:
             "status": health.status,
             "optional_streams_failed": health.optional_streams_failed,
             "stream_count": health.stream_count,
+            **readiness.data_details(),
         }
 
     return router

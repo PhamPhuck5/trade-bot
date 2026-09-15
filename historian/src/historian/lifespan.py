@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
@@ -21,11 +21,16 @@ from historian.runtime.providers import (
     ProviderRegistry,
     load_provider_configuration,
 )
+from historian.runtime.readiness import ReadinessRegistry
 from historian.runtime.startup import StartupCoordinator
 from historian.runtime.supervisor import Supervisor
 
 RuntimeContextFactory = Callable[[], AbstractAsyncContextManager[object]]
 ProviderComposition = Callable[[Database, ProviderConfiguration], ProviderRegistry]
+BackgroundJob = tuple[str, Callable[[], Awaitable[None]], float]
+BackgroundJobsFactory = Callable[
+    [Database, ProviderConfiguration, ReadinessRegistry], tuple[BackgroundJob, ...]
+]
 logger = logging.getLogger(__name__)
 
 
@@ -37,6 +42,7 @@ def create_lifespan(
     require_provider_composition: bool,
     runtime_contexts: Sequence[RuntimeContextFactory],
     mounted_mcp: MountedMCP,
+    background_jobs_factory: BackgroundJobsFactory,
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -99,6 +105,12 @@ def create_lifespan(
                     await stack.enter_async_context(context_factory())
                 await supervisor.start()
                 await readiness.set_component("supervisor", healthy=True)
+                for name, work, interval in background_jobs_factory(
+                    database, configuration, readiness
+                ):
+                    supervisor.create_periodic_task(
+                        work, name=name, interval=interval, health=readiness
+                    )
                 coordinator = StartupCoordinator(
                     providers,
                     readiness,

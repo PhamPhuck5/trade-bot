@@ -44,12 +44,23 @@ class StartupCoordinator:
                 await self._readiness.register_stream(requirement)
         await self._readiness.set_startup_phase(StartupPhase.CONNECTING)
         await self._readiness.evaluate(self._clock())
+        if not self._providers:
+            while not self._readiness.snapshot().ready:
+                await asyncio.sleep(1)
+                await self._readiness.evaluate(self._clock())
+            return
         async with asyncio.TaskGroup() as group:
+            group.create_task(self._watch_readiness(), name="readiness-watchdog")
             for provider in self._providers:
                 group.create_task(
                     self._run_provider(provider),
                     name=f"provider:{provider.provider_id}",
                 )
+
+    async def _watch_readiness(self) -> None:
+        while True:
+            await asyncio.sleep(1)
+            await self._readiness.evaluate(self._clock())
 
     async def _run_provider(self, provider: ProviderRuntime) -> None:
         attempt = 0
@@ -65,6 +76,16 @@ class StartupCoordinator:
                             "provider_id": provider.provider_id,
                         },
                     )
+                    for stream_key, frontier in sorted(session.frontiers.items()):
+                        logger.info(
+                            "provider catch-up frontier captured",
+                            extra={
+                                "event": "provider_catchup_frontier",
+                                "provider_id": provider.provider_id,
+                                "stream_key": stream_key,
+                                "frontier_time": frontier,
+                            },
+                        )
                     await provider.catch_up(session.frontiers, self._progress)
                     attempt = 0
                     await session.wait_closed()

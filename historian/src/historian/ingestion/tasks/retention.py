@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
@@ -26,6 +27,8 @@ from historian.repositories.statistics import ConnectionPool, StatisticsReposito
 from historian.repositories.trades import TradeRepository
 from historian.statistics.retention import StatisticsRetentionPolicy
 from historian.statistics.trades import fold_trade_children
+
+logger = logging.getLogger(__name__)
 
 
 class DataHealth(Protocol):
@@ -252,6 +255,11 @@ class RawTradeRetentionWorker:
             )
             if blockers:
                 self.reason_codes = tuple(sorted({row["blocker_code"] for row in blockers}))
+                for code in self.reason_codes:
+                    logger.info(
+                        "raw retention blocked",
+                        extra={"event": "raw_retention_blocked", "reason_code": code},
+                    )
                 if self._health is not None:
                     await self._health.degrade("raw_retention_blocked", self.reason_codes)
                 return 0
