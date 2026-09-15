@@ -9,6 +9,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Protocol
+from uuid import UUID
 
 import asyncpg
 
@@ -23,6 +24,7 @@ from historian.exchanges.binance.archive.catalog import ArchiveObject, checksum_
 from historian.exchanges.binance.archive.download import ArchiveDeferred, VerifiedArchive
 from historian.exchanges.binance.archive.parser import iter_archive_agg_trades
 from historian.exchanges.errors import ExchangeError, SourceContractError
+from historian.ingestion.tasks.retention import StatisticsReconciler
 from historian.repositories.archive_imports import (
     ArchiveClaim,
     ArchiveCommitResult,
@@ -73,6 +75,13 @@ class ArchiveWorker:
         self._feature_schema_version = feature_schema_version
         self._required_namespaces = required_namespaces
         self._batch_size = batch_size
+        self._reconciler = StatisticsReconciler(
+            pool,
+            statistics,
+            retention=retention,
+            required_namespaces=required_namespaces,
+            archive=self,
+        )
 
     async def run_once(self, now: datetime) -> int:
         claims = await self._imports.claim_due(now)
@@ -103,6 +112,13 @@ class ArchiveWorker:
             )
             await self._imports.mark_processing(claim.id)
             await self._process_verified(claim, archive, verified, now)
+            await self._reconciler.recompute_range(
+                claim.instrument_id,
+                claim.period_start,
+                claim.period_end,
+                self._feature_schema_version,
+                now=now,
+            )
         except asyncio.CancelledError:
             await asyncio.shield(
                 self._imports.mark_retry(claim.id, now, "archive_processing_interrupted")
@@ -253,6 +269,59 @@ class ArchiveWorker:
             for path in paths:
                 await self._downloader.discard(path)
             raise
+
+    async def recompute_bucket(
+        self,
+        instrument_id: int,
+        bucket: Bucket,
+        feature_schema_version: int,
+        now: datetime,
+    ) -> bool:
+        """Rebuild one closed aligned coarse unit without materializing historical raw."""
+        if bucket_for(bucket.duration, bucket.start) != bucket or bucket.end > now:
+            raise ValueError("invalid_archive_recompute_bucket")
+        if feature_schema_version != self._feature_schema_version:
+            raise ValueError("archive_recompute_schema_mismatch")
+        sources = await self._imports.load_covering_sources(
+            instrument_id,
+            bucket.start,
+            bucket.end,
+            UUID(int=0),
+        )
+        components = _covering_components(bucket, sources)
+        if not components:
+            return False
+        current = components[0]
+        archive = _archive_from_claim(current)
+        checksum = await self._downloader.fetch_checksum(archive)
+        if checksum != current.actual_sha256:
+            await self._imports.mark_stale(current.id, checksum)
+            return False
+        verified = await self._downloader.fetch(archive, checksum)
+        paths = [verified.path]
+        try:
+            write = await self._reduce_parent(bucket, components, current, verified, now, paths)
+            if write is None:
+                return False
+            async with self._pool.acquire() as connection, connection.transaction():
+                rows = await connection.fetch(
+                    "SELECT id,status,actual_sha256 FROM archive_imports "
+                    "WHERE id=ANY($1::uuid[]) FOR SHARE",
+                    [component.id for component in components],
+                )
+                facts = {row["id"]: row for row in rows}
+                if any(
+                    component.id not in facts
+                    or facts[component.id]["status"] != "completed"
+                    or facts[component.id]["actual_sha256"] != component.actual_sha256
+                    for component in components
+                ):
+                    return False
+                await self._replace_missing_or_changed(connection, write)
+            return True
+        finally:
+            for path in set(paths):
+                await self._downloader.discard(path)
 
     async def _reduce_parent(
         self,

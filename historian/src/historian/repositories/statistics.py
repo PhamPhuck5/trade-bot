@@ -14,6 +14,7 @@ from typing import Literal, Protocol, cast
 import asyncpg
 
 from historian.domain.statistics import (
+    DIRECT_PARENTS,
     Bucket,
     DurationCode,
     TradeCoverage,
@@ -33,9 +34,13 @@ class StatisticsRepository:
         pool: ConnectionPool | None = None,
         *,
         required_namespaces: frozenset[str] = frozenset({"trades"}),
+        required_parent_durations: frozenset[DurationCode] = frozenset(DurationCode),
+        bootstrap_start: datetime | None = None,
     ) -> None:
         self._pool = pool
         self._required_namespaces = required_namespaces
+        self._required_parent_durations = required_parent_durations
+        self._bootstrap_start = bootstrap_start
 
     async def replace_trades_namespace(
         self,
@@ -167,7 +172,133 @@ class StatisticsRepository:
         cutoff: datetime,
         limit: int,
     ) -> int:
-        raise NotImplementedError("statistics_eol_is_implemented_in_phase_6_task_7")
+        _require_positive_int(instrument_id, "invalid_instrument_id")
+        _require_positive_int(feature_schema_version, "invalid_feature_schema_version")
+        _require_positive_int(limit, "invalid_statistics_delete_limit")
+        _require_utc(cutoff)
+        if not isinstance(duration, DurationCode) or limit > 5000:
+            raise ValueError("invalid_statistics_delete_limit")
+        pool = self._require_pool()
+        async with pool.acquire() as connection, connection.transaction():
+            # Serialize state creation and repair registration, including absent ledger rows.
+            await connection.execute("LOCK TABLE archive_imports IN SHARE MODE")
+            await connection.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                f"historian:statistics-eol:{instrument_id}:{duration.value}:{feature_schema_version}",
+            )
+            expected = await connection.fetchval(
+                "SELECT eol_through FROM statistics_retention_state WHERE instrument_id=$1 "
+                "AND duration_code=$2 AND feature_schema_version=$3 FOR UPDATE",
+                instrument_id,
+                duration.value,
+                feature_schema_version,
+            )
+            if expected is None:
+                onboard = await connection.fetchval(
+                    "SELECT onboard_time FROM instruments WHERE id=$1 FOR SHARE",
+                    instrument_id,
+                )
+                if onboard is None:
+                    onboard = await connection.fetchval(
+                        "SELECT min(period_start) FROM archive_imports WHERE instrument_id=$1 "
+                        "AND data_type='aggTrades' AND status='completed' "
+                        "AND expected_sha256=actual_sha256 AND actual_sha256 IS NOT NULL",
+                        instrument_id,
+                    )
+                if onboard is None:
+                    return 0
+                origin = max(onboard, self._bootstrap_start) if self._bootstrap_start else onboard
+                first = bucket_for(duration, origin)
+                expected = first.start if first.start == origin else first.end
+            rows = await connection.fetch(
+                "SELECT start_time,end_time FROM market_statistics WHERE instrument_id=$1 "
+                "AND duration_code=$2 AND feature_schema_version=$3 AND is_final "
+                "AND end_time <= $4 AND start_time >= $5 ORDER BY start_time "
+                "LIMIT $6 FOR UPDATE SKIP LOCKED",
+                instrument_id,
+                duration.value,
+                feature_schema_version,
+                cutoff,
+                expected,
+                limit,
+            )
+            prefix = []
+            start = expected
+            for row in rows:
+                bucket = bucket_for(duration, expected)
+                if row["start_time"] != expected or row["end_time"] != bucket.end:
+                    break
+                prefix.append(row)
+                expected = row["end_time"]
+            if not prefix:
+                return 0
+            # Raw rows still require minute summaries; repairs may modify any namespace.
+            if duration is DurationCode.PT1M and await connection.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM market_trades WHERE instrument_id=$1 "
+                "AND event_time >= $2 AND event_time < $3)",
+                instrument_id,
+                start,
+                expected,
+            ):
+                return 0
+            if await connection.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM archive_imports WHERE instrument_id=$1 "
+                "AND period_start < $3 AND period_end > $2 AND (status IN "
+                "('pending','downloading','verified','processing','stale') OR "
+                "(status='failed' AND next_attempt_at IS NOT NULL)))",
+                instrument_id,
+                start,
+                expected,
+            ):
+                return 0
+            for parent_duration in DIRECT_PARENTS.get(duration, ()):
+                if parent_duration not in self._required_parent_durations:
+                    continue
+                parent = bucket_for(parent_duration, start)
+                while parent.start < expected:
+                    row = await connection.fetchrow(
+                        "SELECT end_time,is_final,features::text AS features,"
+                        "coverage::text AS coverage "
+                        "FROM market_statistics WHERE instrument_id=$1 AND duration_code=$2 "
+                        "AND start_time=$3 AND feature_schema_version=$4 FOR SHARE",
+                        instrument_id,
+                        parent_duration.value,
+                        parent.start,
+                        feature_schema_version,
+                    )
+                    if row is None or row["end_time"] != parent.end or not row["is_final"]:
+                        return 0
+                    coverage = _load_document(row["coverage"])
+                    features = _load_document(row["features"])
+                    if not all(
+                        name in features
+                        and _namespace_is_terminal(coverage.get(name))
+                        and isinstance(coverage[name], Mapping)
+                        and cast(Mapping[str, object], coverage[name]).get("complete") is True
+                        for name in self._required_namespaces
+                    ):
+                        return 0
+                    parent = bucket_for(parent_duration, parent.end)
+            await connection.execute(
+                "DELETE FROM market_statistics WHERE instrument_id=$1 AND duration_code=$2 "
+                "AND feature_schema_version=$3 AND start_time >= $4 AND end_time <= $5",
+                instrument_id,
+                duration.value,
+                feature_schema_version,
+                start,
+                expected,
+            )
+            await connection.execute(
+                "INSERT INTO statistics_retention_state(instrument_id,duration_code,"
+                "feature_schema_version,eol_through) VALUES($1,$2,$3,$4) "
+                "ON CONFLICT(instrument_id,duration_code,feature_schema_version) DO UPDATE "
+                "SET eol_through=EXCLUDED.eol_through,updated_at=clock_timestamp()",
+                instrument_id,
+                duration.value,
+                feature_schema_version,
+                expected,
+            )
+            return len(prefix)
 
     async def get_eol_through(
         self,
@@ -201,7 +332,7 @@ class StatisticsRepository:
         async with pool.acquire() as connection:
             rows = await connection.fetch(
                 """
-                SELECT start_time,end_time,coverage::text AS coverage
+                SELECT start_time,end_time,features::text AS features,coverage::text AS coverage
                 FROM market_statistics
                 WHERE instrument_id=$1 AND duration_code=$2
                   AND start_time >= $3 AND end_time <= $4
@@ -219,7 +350,8 @@ class StatisticsRepository:
             if row["start_time"] != cursor:
                 return False
             coverage = _load_document(row["coverage"])
-            if not all(name in coverage for name in self._required_namespaces):
+            features = _load_document(row["features"])
+            if not all(name in coverage and name in features for name in self._required_namespaces):
                 return False
             cursor = row["end_time"]
         return cursor == end
@@ -230,9 +362,49 @@ class StatisticsRepository:
         duration: DurationCode,
         feature_schema_version: int,
         retained_from: datetime,
-    ) -> None:
+    ) -> bool:
         pool = self._require_pool()
         async with pool.acquire() as connection, connection.transaction():
+            await connection.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                f"historian:statistics-eol:{instrument_id}:{duration.value}:{feature_schema_version}",
+            )
+            old = await connection.fetchval(
+                "SELECT eol_through FROM statistics_retention_state WHERE instrument_id=$1 "
+                "AND duration_code=$2 AND feature_schema_version=$3 FOR UPDATE",
+                instrument_id,
+                duration.value,
+                feature_schema_version,
+            )
+            if old is None or retained_from >= old:
+                return False
+            rows = await connection.fetch(
+                "SELECT start_time,end_time,features::text AS features,coverage::text AS coverage "
+                "FROM market_statistics WHERE instrument_id=$1 AND duration_code=$2 "
+                "AND feature_schema_version=$3 AND start_time >= $4 AND end_time <= $5 "
+                "ORDER BY start_time FOR SHARE",
+                instrument_id,
+                duration.value,
+                feature_schema_version,
+                retained_from,
+                old,
+            )
+            cursor = retained_from
+            for row in rows:
+                if (
+                    row["start_time"] != cursor
+                    or row["end_time"] != bucket_for(duration, cursor).end
+                ):
+                    return False
+                features = _load_document(row["features"])
+                coverage = _load_document(row["coverage"])
+                if not all(
+                    name in features and name in coverage for name in self._required_namespaces
+                ):
+                    return False
+                cursor = row["end_time"]
+            if cursor != old:
+                return False
             await connection.execute(
                 """
                 INSERT INTO statistics_retention_state(
@@ -248,6 +420,7 @@ class StatisticsRepository:
                 feature_schema_version,
                 retained_from,
             )
+            return True
 
     def _require_pool(self) -> ConnectionPool:
         if self._pool is None:

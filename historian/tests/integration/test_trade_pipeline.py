@@ -629,6 +629,58 @@ class _FixtureDownloader:
 
 
 @pytest.mark.database
+async def test_eol_children_rebuild_from_aligned_archive_without_raw(
+    archive_db: tuple[asyncpg.Pool, int],
+    tmp_path: Path,
+) -> None:
+    from historian.domain.statistics import bucket_for
+
+    pool, instrument_id = archive_db
+    csv_path = Path(__file__).parents[1] / "fixtures/binance/archive/usdm_monthly.csv"
+    zip_path = tmp_path / "source.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive_zip:
+        archive_zip.write(csv_path, "BTCUSDT-aggTrades-2020-01.csv")
+    checksum = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+    downloader = _FixtureDownloader(VerifiedArchive(zip_path, checksum, zip_path.stat().st_size))
+    imports = ArchiveImportRepository(pool)
+    await imports.register(_registration(instrument_id))
+    worker = ArchiveWorker(
+        pool,
+        imports,
+        StatisticsRepository(pool),
+        downloader,
+        retention=StatisticsRetentionPolicy(
+            {
+                DurationCode.PT1M: 1,
+                DurationCode.PT1H: 1,
+                DurationCode.P1D: None,
+                DurationCode.P1W: None,
+                DurationCode.P1M: None,
+                DurationCode.P1Y: None,
+            }
+        ),
+        feature_schema_version=1,
+        required_namespaces=frozenset({"trades"}),
+    )
+    now = datetime(2026, 9, 9, tzinfo=UTC)
+    assert await worker.run_once(now) == 1
+    bucket = bucket_for(DurationCode.P1D, datetime(2020, 1, 1, tzinfo=UTC))
+    async with pool.acquire() as connection:
+        await connection.execute("DELETE FROM market_statistics WHERE duration_code='P1D'")
+    assert await worker.recompute_bucket(instrument_id, bucket, 1, now) is True
+    async with pool.acquire() as connection:
+        assert await connection.fetchval("SELECT count(*) FROM market_trades") == 0
+        assert (
+            await connection.fetchval(
+                "SELECT coverage->'trades'->>'source_checksum' FROM market_statistics "
+                "WHERE duration_code='P1D' AND start_time=$1",
+                bucket.start,
+            )
+            == checksum
+        )
+
+
+@pytest.mark.database
 @pytest.mark.asyncio
 async def test_archive_worker_writes_only_retained_verified_statistics(
     archive_db: tuple[asyncpg.Pool, int], tmp_path: Path
