@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
 from historian.domain.market import AggTrade
-from historian.domain.statistics import TradeFeatures
+from historian.domain.statistics import Bucket, DurationCode, TradeFeatures, bucket_for
 
 
 class TradeAccumulator:
@@ -156,6 +157,90 @@ def fold_trade_children(children: Iterable[TradeFeatures]) -> TradeFeatures:
         max_notional=_items_max(item.max_notional for item in nonempty),
         mean_notional=None if event_count == 0 else quote / event_count,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _ReducedBucket:
+    bucket: Bucket
+    features: TradeFeatures
+    first_event_time: datetime | None
+    last_event_time: datetime | None
+
+
+class _OrderedTradeAccumulator(TradeAccumulator):
+    """Native-range validation for the already strictly ordered archive stream."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._previous_native_end: int | None = None
+        self._native_count = 0
+
+    def _add_native_range(
+        self, key: tuple[datetime, int], first: int | None, last: int | None
+    ) -> None:
+        if (
+            first is None
+            or last is None
+            or first > last
+            or (self._previous_native_end is not None and first <= self._previous_native_end)
+        ):
+            self._native_ranges_complete = False
+            return
+        self._native_count += last - first + 1
+        self._previous_native_end = last
+
+    def _underlying_trade_count(self) -> int | None:
+        return self._native_count if self._native_ranges_complete else None
+
+
+class _StreamingBucketReducer:
+    """Keep one accumulator while emitting all fully source-covered buckets."""
+
+    def __init__(
+        self,
+        duration: DurationCode,
+        source_start: datetime,
+        source_end: datetime,
+    ) -> None:
+        self._duration = duration
+        self._source_end = source_end
+        first = bucket_for(duration, source_start)
+        self._current = first if first.start == source_start else bucket_for(duration, first.end)
+        self._accumulator = _OrderedTradeAccumulator()
+        self._first_event_time: datetime | None = None
+        self._last_event_time: datetime | None = None
+
+    def add(self, trade: AggTrade) -> Iterator[_ReducedBucket]:
+        target = bucket_for(self._duration, trade.event_time)
+        if target.start < self._current.start:
+            return
+        while self._current.start < target.start and self._current.end <= self._source_end:
+            yield self._finish_current()
+            self._advance()
+        if target == self._current and target.end <= self._source_end:
+            self._accumulator.add(trade)
+            if self._first_event_time is None:
+                self._first_event_time = trade.event_time
+            self._last_event_time = trade.event_time
+
+    def finish(self) -> Iterator[_ReducedBucket]:
+        while self._current.end <= self._source_end:
+            yield self._finish_current()
+            self._advance()
+
+    def _finish_current(self) -> _ReducedBucket:
+        return _ReducedBucket(
+            self._current,
+            self._accumulator.finish(),
+            self._first_event_time,
+            self._last_event_time,
+        )
+
+    def _advance(self) -> None:
+        self._current = bucket_for(self._duration, self._current.end)
+        self._accumulator = _OrderedTradeAccumulator()
+        self._first_event_time = None
+        self._last_event_time = None
 
 
 def _min_by_key(
