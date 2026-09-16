@@ -138,9 +138,7 @@ def test_shipped_provider_config_enables_only_phase5_executable_feeds() -> None:
 
 
 def test_phase6_compose_config_enables_only_agg_trade() -> None:
-    configuration = load_provider_configuration(
-        Path(__file__).parents[2] / "providers.phase6.json"
-    )
+    configuration = load_provider_configuration(Path(__file__).parents[2] / "providers.phase6.json")
 
     assert configuration.api_only is False
     assert [provider.id for provider in configuration.providers if provider.enabled] == [
