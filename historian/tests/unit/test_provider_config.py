@@ -137,6 +137,25 @@ def test_shipped_provider_config_enables_only_phase5_executable_feeds() -> None:
     assert enabled == {"agg_trade", "candle"}
 
 
+def test_phase6_compose_config_enables_only_agg_trade() -> None:
+    configuration = load_provider_configuration(
+        Path(__file__).parents[2] / "providers.phase6.json"
+    )
+
+    assert configuration.api_only is False
+    assert [provider.id for provider in configuration.providers if provider.enabled] == [
+        "binance_primary"
+    ]
+    enabled = {
+        feed_name
+        for provider in configuration.providers
+        for market in provider.markets
+        for feed_name, feed in market.feeds.items()
+        if feed.enabled
+    }
+    assert enabled == {"agg_trade"}
+
+
 def test_api_only_must_be_explicit_when_all_providers_are_disabled(tmp_path: Path) -> None:
     document = valid_document()
     document["providers"][0]["enabled"] = False
