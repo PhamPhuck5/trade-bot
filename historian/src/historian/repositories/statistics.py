@@ -16,11 +16,21 @@ import asyncpg
 from historian.domain.statistics import (
     DIRECT_PARENTS,
     Bucket,
+    CandleFeatures,
     DurationCode,
+    FundingFeatures,
+    NamespaceWrite,
+    OpenInterestFeatures,
     TradeCoverage,
     TradeFeatures,
     TradeNamespaceWrite,
     bucket_for,
+)
+from historian.statistics.coverage import (
+    decode_coverage,
+    decode_feature_value,
+    encode_coverage,
+    encode_feature_value,
 )
 
 
@@ -50,10 +60,57 @@ class StatisticsRepository:
         required_namespaces: frozenset[str],
     ) -> None:
         _validate_write(write, required_namespaces)
-        features_json = _json_document(_dataclass_document(write.features))
+        features_item = _dataclass_document(write.features)
         coverage_item = _dataclass_document(write.coverage)
         coverage_item["source_cutoff"] = _encode_utc(write.source_cutoff)
-        coverage_json = _json_document(coverage_item)
+
+        await self._replace_namespace_documents(
+            connection,
+            instrument_id=write.instrument_id,
+            namespace="trades",
+            bucket=write.bucket,
+            feature_schema_version=write.feature_schema_version,
+            source_cutoff=write.source_cutoff,
+            features_item=features_item,
+            coverage_item=coverage_item,
+            required_namespaces=required_namespaces,
+        )
+
+    async def replace_namespace(
+        self,
+        connection: asyncpg.Connection,
+        write: NamespaceWrite,
+        *,
+        required_namespaces: frozenset[str],
+    ) -> None:
+        _validate_namespace_write(write, required_namespaces)
+        coverage_item = encode_coverage(write.coverage)
+        coverage_item["source_cutoff"] = _encode_utc(write.source_cutoff)
+        await self._replace_namespace_documents(
+            connection,
+            instrument_id=write.instrument_id,
+            namespace=write.namespace,
+            bucket=write.bucket,
+            feature_schema_version=write.feature_schema_version,
+            source_cutoff=write.source_cutoff,
+            features_item=encode_feature_value(write.features),
+            coverage_item=coverage_item,
+            required_namespaces=required_namespaces,
+        )
+
+    async def _replace_namespace_documents(
+        self,
+        connection: asyncpg.Connection,
+        *,
+        instrument_id: int,
+        namespace: str,
+        bucket: Bucket,
+        feature_schema_version: int,
+        source_cutoff: datetime,
+        features_item: Mapping[str, object],
+        coverage_item: Mapping[str, object],
+        required_namespaces: frozenset[str],
+    ) -> None:
 
         await connection.execute(
             """
@@ -64,12 +121,12 @@ class StatisticsRepository:
             ON CONFLICT (instrument_id,duration_code,start_time,feature_schema_version)
             DO NOTHING
             """,
-            write.instrument_id,
-            write.bucket.duration.value,
-            write.bucket.start,
-            write.bucket.end,
-            write.feature_schema_version,
-            write.source_cutoff,
+            instrument_id,
+            bucket.duration.value,
+            bucket.start,
+            bucket.end,
+            feature_schema_version,
+            source_cutoff,
         )
         row = await connection.fetchrow(
             """
@@ -79,44 +136,39 @@ class StatisticsRepository:
               AND feature_schema_version=$4
             FOR UPDATE
             """,
-            write.instrument_id,
-            write.bucket.duration.value,
-            write.bucket.start,
-            write.feature_schema_version,
+            instrument_id,
+            bucket.duration.value,
+            bucket.start,
+            feature_schema_version,
         )
-        if row is None or row["end_time"] != write.bucket.end:
+        if row is None or row["end_time"] != bucket.end:
             raise ValueError("statistics_bucket_conflict")
+        features_document = _load_document(row["features"])
         coverage_document = _load_document(row["coverage"])
-        coverage_document["trades"] = coverage_item
-        cutoffs = tuple(
-            _parse_utc(item["source_cutoff"])
-            for item in coverage_document.values()
-            if isinstance(item, Mapping) and item.get("source_cutoff") is not None
-        )
-        if not cutoffs:
-            raise ValueError("statistics_coverage_source_cutoff_missing")
-        source_cutoff = max(cutoffs)
+        features_document[namespace] = dict(features_item)
+        coverage_document[namespace] = dict(coverage_item)
+        row_source_cutoff = _max_coverage_source_cutoff(coverage_document)
         is_final = all(
             _namespace_is_terminal(coverage_document.get(name)) for name in required_namespaces
         )
         await connection.execute(
             """
             UPDATE market_statistics
-            SET features=jsonb_set(features,'{trades}',$5::jsonb,true),
-                coverage=jsonb_set(coverage,'{trades}',$6::jsonb,true),
+            SET features=$5::jsonb,
+                coverage=$6::jsonb,
                 source_cutoff=$7,
                 computed_at=clock_timestamp(),
                 is_final=$8
             WHERE instrument_id=$1 AND duration_code=$2 AND start_time=$3
               AND feature_schema_version=$4
             """,
-            write.instrument_id,
-            write.bucket.duration.value,
-            write.bucket.start,
-            write.feature_schema_version,
-            features_json,
-            coverage_json,
-            source_cutoff,
+            instrument_id,
+            bucket.duration.value,
+            bucket.start,
+            feature_schema_version,
+            _json_document(features_document),
+            _json_document(coverage_document),
+            row_source_cutoff,
             is_final,
         )
 
@@ -156,6 +208,54 @@ class StatisticsRepository:
         return tuple(
             _trade_write_from_row(
                 row,
+                instrument_id=instrument_id,
+                duration=child_duration,
+                feature_schema_version=feature_schema_version,
+            )
+            for row in rows
+        )
+
+    async def load_namespace_children(
+        self,
+        connection: asyncpg.Connection,
+        *,
+        namespace: Literal["candles", "funding", "open_interest"],
+        instrument_id: int,
+        child_duration: DurationCode,
+        start: datetime,
+        end: datetime,
+        feature_schema_version: int,
+    ) -> Sequence[NamespaceWrite]:
+        _validate_child_query(
+            namespace=namespace,
+            instrument_id=instrument_id,
+            child_duration=child_duration,
+            start=start,
+            end=end,
+            feature_schema_version=feature_schema_version,
+        )
+        rows = await connection.fetch(
+            """
+            SELECT start_time,end_time,features->$2 AS features,
+                   coverage->$2 AS coverage
+            FROM market_statistics
+            WHERE instrument_id=$1 AND duration_code=$3
+              AND start_time >= $4 AND end_time <= $5
+              AND feature_schema_version=$6
+              AND features ? $2 AND coverage ? $2
+            ORDER BY start_time
+            """,
+            instrument_id,
+            namespace,
+            child_duration.value,
+            start,
+            end,
+            feature_schema_version,
+        )
+        return tuple(
+            _namespace_write_from_row(
+                row,
+                namespace=namespace,
                 instrument_id=instrument_id,
                 duration=child_duration,
                 feature_schema_version=feature_schema_version,
@@ -449,6 +549,56 @@ def _validate_write(write: TradeNamespaceWrite, required_namespaces: frozenset[s
             _require_utc(value)
 
 
+def _validate_namespace_write(write: NamespaceWrite, required_namespaces: frozenset[str]) -> None:
+    if not isinstance(write, NamespaceWrite):
+        raise ValueError("invalid_namespace_write")
+    _require_positive_int(write.instrument_id, "invalid_instrument_id")
+    _require_positive_int(write.feature_schema_version, "invalid_feature_schema_version")
+    _validate_required_namespaces(required_namespaces)
+    _require_utc(write.bucket.start)
+    _require_utc(write.bucket.end)
+    _require_utc(write.source_cutoff)
+    if bucket_for(write.bucket.duration, write.bucket.start) != write.bucket:
+        raise ValueError("bucket_must_be_aligned")
+    expected_type = {
+        "candles": CandleFeatures,
+        "funding": FundingFeatures,
+        "open_interest": OpenInterestFeatures,
+    }.get(write.namespace)
+    if expected_type is None or not isinstance(write.features, expected_type):
+        raise ValueError("statistics_namespace_feature_mismatch")
+    encode_coverage(write.coverage)
+    encode_feature_value(write.features)
+
+
+def _validate_required_namespaces(required_namespaces: frozenset[str]) -> None:
+    if (
+        not isinstance(required_namespaces, frozenset)
+        or not required_namespaces
+        or not all(isinstance(name, str) and name for name in required_namespaces)
+    ):
+        raise ValueError("invalid_required_namespaces")
+
+
+def _validate_child_query(
+    *,
+    namespace: object,
+    instrument_id: int,
+    child_duration: DurationCode,
+    start: datetime,
+    end: datetime,
+    feature_schema_version: int,
+) -> None:
+    if namespace not in {"candles", "funding", "open_interest"}:
+        raise ValueError("invalid_statistics_namespace")
+    _require_positive_int(instrument_id, "invalid_instrument_id")
+    _require_positive_int(feature_schema_version, "invalid_feature_schema_version")
+    _require_utc(start)
+    _require_utc(end)
+    if not isinstance(child_duration, DurationCode) or start >= end:
+        raise ValueError("invalid_statistics_child_range")
+
+
 def _require_utc(value: datetime) -> None:
     if (
         not isinstance(value, datetime)
@@ -520,6 +670,39 @@ def _load_document(value: object) -> dict[str, object]:
 
 def _namespace_is_terminal(value: object) -> bool:
     return isinstance(value, Mapping) and value.get("terminal") is True
+
+
+def _max_coverage_source_cutoff(coverage: Mapping[str, object]) -> datetime:
+    cutoffs = []
+    for item in coverage.values():
+        if not isinstance(item, Mapping) or item.get("source_cutoff") is None:
+            raise ValueError("statistics_coverage_source_cutoff_missing")
+        cutoffs.append(_parse_utc(item["source_cutoff"]))
+    if not cutoffs:
+        raise ValueError("statistics_coverage_source_cutoff_missing")
+    return max(cutoffs)
+
+
+def _namespace_write_from_row(
+    row: asyncpg.Record,
+    *,
+    namespace: Literal["candles", "funding", "open_interest"],
+    instrument_id: int,
+    duration: DurationCode,
+    feature_schema_version: int,
+) -> NamespaceWrite:
+    features = _load_document(row["features"])
+    coverage_document = _load_document(row["coverage"])
+    source_cutoff = _parse_utc(coverage_document.pop("source_cutoff", None))
+    return NamespaceWrite(
+        instrument_id=instrument_id,
+        namespace=namespace,
+        bucket=Bucket(duration, row["start_time"], row["end_time"]),
+        feature_schema_version=feature_schema_version,
+        source_cutoff=source_cutoff,
+        features=decode_feature_value(namespace, features),
+        coverage=decode_coverage(coverage_document),
+    )
 
 
 def _trade_write_from_row(
