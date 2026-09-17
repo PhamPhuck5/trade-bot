@@ -6,10 +6,15 @@ import pytest
 
 from historian.domain.statistics import (
     AsOfAvailability,
+    Bucket,
+    CandleFeatures,
     CoverageState,
+    DurationCode,
     FundingFeatures,
     NamespaceCoverage,
+    NamespaceWrite,
 )
+from historian.repositories.statistics import StatisticsRepository
 from historian.statistics.coverage import encode_coverage, encode_feature_value
 from historian.statistics.dirty import (
     StatisticsDirtyRange,
@@ -155,6 +160,81 @@ def test_feature_encoding_rejects_naive_timestamps() -> None:
 
     with pytest.raises(ValueError, match="^timestamp_must_be_utc$"):
         encode_feature_value(features)
+
+
+@pytest.mark.parametrize(
+    ("changes", "error_code"),
+    [
+        ({"first_rate": "0.0100"}, "invalid_statistics_feature_value"),
+        ({"first_time": "2026-01-01T00:00:00Z"}, "timestamp_must_be_utc"),
+        ({"availability": "observed"}, "invalid_statistics_feature_value"),
+        ({"availability": None}, "invalid_statistics_feature_value"),
+    ],
+)
+def test_feature_encoding_rejects_runtime_invalid_field_types(
+    changes: dict[str, object], error_code: str
+) -> None:
+    observed = datetime(2026, 1, 1, tzinfo=UTC)
+    features = FundingFeatures(
+        count=1,
+        first_rate=Decimal("0.01"),
+        first_time=observed,
+        last_rate=Decimal("0.01"),
+        last_time=observed,
+        min_rate=Decimal("0.01"),
+        max_rate=Decimal("0.01"),
+        mean_rate=Decimal("0.01"),
+        sum_rate=Decimal("0.01"),
+        last_rate_asof_end=Decimal("0.01"),
+        last_time_asof_end=observed,
+        age_seconds=0,
+        availability=AsOfAvailability.OBSERVED,
+    )
+
+    with pytest.raises(ValueError, match=f"^{error_code}$"):
+        encode_feature_value(replace(features, **changes))
+
+
+def test_coverage_encoding_rejects_integer_terminal_flag() -> None:
+    with pytest.raises(ValueError, match="^coverage_terminal_state_invalid$"):
+        encode_coverage(replace(_coverage(), terminal=1))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offset_seconds", [-1, 61])
+async def test_generic_write_rejects_source_cutoff_outside_bucket_before_sql(
+    offset_seconds: int,
+) -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    bucket = Bucket(DurationCode.PT1M, start, start + timedelta(minutes=1))
+    write = NamespaceWrite(
+        instrument_id=1,
+        namespace="candles",
+        bucket=bucket,
+        feature_schema_version=1,
+        source_cutoff=start + timedelta(seconds=offset_seconds),
+        features=CandleFeatures(
+            open=Decimal("1"),
+            high=Decimal("1"),
+            low=Decimal("1"),
+            close=Decimal("1"),
+            base_volume=Decimal("1"),
+            quote_volume=Decimal("1"),
+            trade_count=1,
+            taker_buy_base_volume=Decimal("1"),
+            taker_buy_quote_volume=Decimal("1"),
+            observed_candles=1,
+            expected_candles=1,
+        ),
+        coverage=_coverage(),
+    )
+
+    with pytest.raises(ValueError, match="^source_cutoff_outside_bucket$"):
+        await StatisticsRepository().replace_namespace(
+            None,  # type: ignore[arg-type]
+            write,
+            required_namespaces=frozenset({"candles"}),
+        )
 
 
 def test_dirty_ranges_coalesce_and_clear_only_committed_prefix() -> None:

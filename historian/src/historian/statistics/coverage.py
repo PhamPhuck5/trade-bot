@@ -34,6 +34,8 @@ def validate_coverage(value: NamespaceCoverage) -> None:
 
     if not isinstance(value, NamespaceCoverage) or not isinstance(value.state, CoverageState):
         raise ValueError("invalid_namespace_coverage")
+    if not isinstance(value.terminal, bool):
+        raise ValueError("coverage_terminal_state_invalid")
     counts = [value.observed_count, value.raw_input_count]
     if value.expected_count is not None:
         counts.append(value.expected_count)
@@ -113,7 +115,7 @@ def encode_feature_value(value: FeatureValue) -> dict[str, object]:
 
     if not isinstance(value, (CandleFeatures, FundingFeatures, OpenInterestFeatures)):
         raise ValueError("invalid_statistics_feature_value")
-    _validate_feature_counts(value)
+    _validate_feature_value(value)
     return {field.name: _canonical_value(getattr(value, field.name)) for field in fields(value)}
 
 
@@ -178,7 +180,7 @@ def decode_feature_value(
             raise ValueError("invalid_statistics_namespace")
     except (KeyError, TypeError, ValueError, InvalidOperation) as error:
         raise ValueError("invalid_statistics_feature_value") from error
-    _validate_feature_counts(result)
+    _validate_feature_value(result)
     return result
 
 
@@ -219,20 +221,87 @@ def _canonical_value(value: object) -> object:
     raise ValueError("invalid_statistics_json_value")
 
 
-def _validate_feature_counts(value: FeatureValue) -> None:
+def _validate_feature_value(value: FeatureValue) -> None:
+    required_decimals: tuple[object, ...]
+    optional_decimals: tuple[object, ...]
+    counts: tuple[object, ...]
+    optional_counts: tuple[object, ...]
+    timestamps: tuple[object, ...]
+    availability: object
+    availability_required: bool
     if isinstance(value, CandleFeatures):
-        counts = [value.observed_candles, value.expected_candles]
-        if value.trade_count is not None:
-            counts.append(value.trade_count)
+        required_decimals = (value.base_volume,)
+        optional_decimals = (
+            value.open,
+            value.high,
+            value.low,
+            value.close,
+            value.quote_volume,
+            value.taker_buy_base_volume,
+            value.taker_buy_quote_volume,
+        )
+        counts = (value.observed_candles, value.expected_candles)
+        optional_counts = (value.trade_count,)
+        timestamps = ()
+        availability = None
+        availability_required = False
+    elif isinstance(value, FundingFeatures):
+        required_decimals = (value.sum_rate,)
+        optional_decimals = (
+            value.first_rate,
+            value.last_rate,
+            value.min_rate,
+            value.max_rate,
+            value.mean_rate,
+            value.last_rate_asof_end,
+        )
+        counts = (value.count,)
+        optional_counts = (value.age_seconds,)
+        timestamps = (value.first_time, value.last_time, value.last_time_asof_end)
+        availability = value.availability
+        availability_required = True
     else:
-        counts = [value.count]
-        if value.age_seconds is not None:
-            counts.append(value.age_seconds)
+        required_decimals = ()
+        optional_decimals = (
+            value.first_value,
+            value.last_value,
+            value.min_value,
+            value.max_value,
+            value.mean_value,
+            value.absolute_change,
+            value.relative_change,
+            value.last_value_asof_end,
+        )
+        counts = (value.count,)
+        optional_counts = (value.age_seconds,)
+        timestamps = (value.first_time, value.last_time, value.last_time_asof_end)
+        availability = value.availability
+        availability_required = True
+
+    for decimal_value in required_decimals:
+        _validate_decimal_value(decimal_value, optional=False)
+    for optional_decimal in optional_decimals:
+        _validate_decimal_value(optional_decimal, optional=True)
     if any(not _is_int(item) or item < 0 for item in counts):
         raise ValueError("statistics_count_negative")
+    if any(item is not None and (not _is_int(item) or item < 0) for item in optional_counts):
+        raise ValueError("statistics_count_negative")
+    for timestamp in timestamps:
+        if timestamp is not None:
+            _require_utc(timestamp)
+    if availability_required and not isinstance(availability, AsOfAvailability):
+        raise ValueError("invalid_statistics_feature_value")
 
 
-def _require_utc(value: datetime) -> None:
+def _validate_decimal_value(value: object, *, optional: bool) -> None:
+    if value is None and optional:
+        return
+    if not isinstance(value, Decimal):
+        raise ValueError("invalid_statistics_feature_value")
+    decimal_string(value)
+
+
+def _require_utc(value: object) -> None:
     if (
         not isinstance(value, datetime)
         or value.tzinfo is None
