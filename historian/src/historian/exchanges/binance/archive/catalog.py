@@ -61,7 +61,9 @@ def checksum_url(zip_url: str) -> str:
     return f"{zip_url}.CHECKSUM"
 
 
-class BinanceArchiveCatalog:
+class _BinancePeriodArchiveCatalog:
+    _archive_paths: Mapping[tuple[MarketType, ArchivePeriodKind], str]
+
     def __init__(
         self,
         client: httpx.AsyncClient,
@@ -124,7 +126,7 @@ class BinanceArchiveCatalog:
         period_end: datetime,
     ) -> ArchiveObject | None:
         symbol = exchange_symbol.upper()
-        template = ARCHIVE_PATHS.get((market_type, period_kind))
+        template = self._archive_paths.get((market_type, period_kind))
         if template is None:
             raise SourceContractError("unsupported_market")
         path = template.format(
@@ -215,6 +217,12 @@ class BinanceArchiveCatalog:
         if _require_utc(self._clock()) < period_end + grace:
             raise SourceUnavailable("archive_not_yet_published")
         return _MISSING
+
+
+class BinanceArchiveCatalog(_BinancePeriodArchiveCatalog):
+    """Catalog for Binance aggregate-trade archives."""
+
+    _archive_paths = ARCHIVE_PATHS
 
 
 class _Missing(Enum):
