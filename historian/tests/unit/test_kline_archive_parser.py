@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import stat
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import httpx
 import pytest
@@ -253,10 +254,25 @@ def test_kline_parser_rejects_misaligned_invalid_and_out_of_period_rows(
         )
 
 
-def test_kline_parser_reuses_zip_member_safety_checks(tmp_path: Path) -> None:
+@pytest.mark.parametrize("unsafe_kind", ["traversal", "symlink", "extra-member"])
+def test_kline_parser_reuses_zip_member_safety_checks(
+    tmp_path: Path,
+    unsafe_kind: str,
+) -> None:
     zip_path = tmp_path / "BTCUSDT-1m-2025-01-02.zip"
     with ZipFile(zip_path, "w") as container:
-        container.writestr("../BTCUSDT-1m-2025-01-02.csv", "")
+        expected = "BTCUSDT-1m-2025-01-02.csv"
+        row = "1735776000000000,100,102,99,101,1,1735776059999999,101,1,1,101,0\n"
+        if unsafe_kind == "traversal":
+            container.writestr(f"../{expected}", row)
+        elif unsafe_kind == "symlink":
+            member = ZipInfo(expected)
+            member.create_system = 3
+            member.external_attr = (stat.S_IFLNK | 0o777) << 16
+            container.writestr(member, row)
+        else:
+            container.writestr(expected, row)
+            container.writestr("README.txt", "unexpected")
     verified = VerifiedArchive(zip_path, "0" * 64, zip_path.stat().st_size)
 
     with pytest.raises(SourceContractError) as caught:
