@@ -33,6 +33,8 @@ class ArchiveObject:
     source_url: str
     checksum_url: str
     content_length: int | None
+    data_type: str = "aggTrades"
+    resolution: str = ""
 
 
 ARCHIVE_PATHS: Final[Mapping[tuple[MarketType, ArchivePeriodKind], str]] = MappingProxyType(

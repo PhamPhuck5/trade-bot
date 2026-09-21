@@ -1,0 +1,104 @@
+# Task 3 report: authoritative candles
+
+## Outcome
+
+- Added `CandleBatchWriter` with full-batch validation, deterministic identity locking,
+  economic-payload replay suppression, closed-to-open protection, source priority ordering,
+  received-time ordering, and ambiguous equal-time conflict rejection.
+- Added `CandleRepository` closed-range and latest-closed reads.
+- Added `CandlePipeline` for one-minute live/catch-up ingestion. Candle rows and the
+  `statistics_dirty_v1` range commit in the same unit-of-work transaction.
+- Extended `CanonicalBatch` with an optional dirty range. `IngestionUnitOfWork` now loads and
+  merges the checkpoint payload while holding the checkpoint transaction lock. This prevents a
+  stale pipeline read from overwriting a concurrent statistics clear/append. Existing callers are
+  unchanged because both new fields default to `None`.
+- Added the separate `CandleArchiveWorker` interface over the shared archive worker. The existing
+  candidate kline branch now calls `CandleBatchWriter` directly, so archive imports cannot bypass
+  candle precedence.
+- Routed the candidate `MarketSeriesBatchWriter` candle compatibility branch through
+  `CandleBatchWriter` in the working tree. That untracked multi-feed candidate is intentionally not
+  included wholesale in this Task 3 commit; its eventual owning task must retain this delegation.
+
+## RED evidence
+
+1. `uv run pytest tests/unit/test_series_precedence.py -k candle -q`
+   failed during collection with `ModuleNotFoundError: historian.repositories.candles`.
+2. `uv run pytest tests/integration/test_candle_pipeline.py -q`
+   failed during collection with `ModuleNotFoundError: historian.ingestion.tasks.candles`.
+3. The first database GREEN attempt failed on a schema check because the test fixture's close was
+   above its high. The fixture was corrected; production validation/precedence code was unchanged.
+
+## GREEN evidence
+
+- `uv run pytest tests/unit/test_series_precedence.py tests/integration/test_candle_pipeline.py -q`
+  -> `6 passed` using the isolated PostgreSQL test database.
+- `uv run pytest tests/unit/test_series_precedence.py tests/integration/test_candle_pipeline.py tests/integration/test_ingestion_foundation.py -q`
+  -> `48 passed`.
+- `uv run pytest tests/integration/test_trade_pipeline.py -k archive -q`
+  -> `8 passed, 13 deselected`.
+- `uv run pytest tests/unit/test_kline_archive_parser.py -q`
+  -> `16 passed`.
+- Focused Ruff check and strict mypy over the new source files and checkpoint change passed.
+
+All Python commands used `UV_PROJECT_ENVIRONMENT=.venv-phase7-run`. Database tests used the
+disposable `historian-phase7-test-db` supplied for this phase.
+
+## Changed implementation/test files
+
+- `historian/src/historian/repositories/candles.py`
+- `historian/src/historian/ingestion/tasks/candles.py`
+- `historian/src/historian/ingestion/tasks/candle_archive.py`
+- `historian/src/historian/repositories/checkpoints.py`
+- `historian/src/historian/ingestion/tasks/archive.py` (aggregate-trade claim isolation)
+- `historian/src/historian/repositories/archive_imports.py` (kline ledger identity/claim support)
+- `historian/src/historian/exchanges/binance/archive/catalog.py`
+- `historian/src/historian/exchanges/binance/archive/kline_catalog.py`
+- `historian/tests/unit/test_series_precedence.py`
+- `historian/tests/integration/test_candle_pipeline.py`
+
+## Concerns / follow-up
+
+- The three concerns from the initial review were resolved by the resume fix round. The remaining Task 8-owned
+  integration item is runtime registration of the candle archive planner/worker; no generic
+  market-series, statistics, trade-runtime, provider-config, or compose candidate is included here.
+
+## Resume fix round
+
+The prior archive branch was replaced after self-review. `CandleArchiveWorker` is now a separate
+raw-candle worker that claims only `data_type='klines'` / `resolution='1m'`; the aggregate-trade
+worker explicitly claims only `aggTrades`. Archive batches atomically commit conditional candle
+upserts, a synthetic candle archive checkpoint dirty range, and ledger progress. The worker never
+publishes a candle statistics namespace from the incoming archive row, so a row rejected by raw
+precedence cannot leak into statistics. Task 8 remains responsible for consuming the durable dirty
+range and for runtime registration of the candle planner/worker.
+
+Same-checksum registration skips download only when the ledger has a prior row count and the raw
+table contains at least that many closed one-minute rows in the source range. Missing raw rows force
+replay. Changed checksums replay through normal candle precedence. Final completion is a distinct
+post-EOF transaction, so an exact multiple of the batch size records the accumulated count and time
+bounds exactly once. Verified ZIPs are discarded only after final completion; cancellation and
+retryable failures retain them.
+
+`CandlePipeline` now flushes partial live batches on a bounded timer, shields an accepted partial
+batch commit during cancellation, records interior live-minute gaps, and distinguishes recent-source
+pagination non-progress from ordinary missing minutes. The existing adapter already records queue
+overflow through `record_live_gap`; no mixed Task 4-8 adapter hunk was committed. Candle writes now
+prevalidate the full input, acquire deterministic identity locks in bulk, load conflicts in bulk,
+and issue one conditional upsert per bounded batch.
+
+### Additional RED/GREEN evidence
+
+- Initial archive scenario run: `3 failed, 2 passed`; the pass-through archive subclass could not
+  satisfy kline-only ledger/finalization behavior.
+- `uv run pytest tests/unit/test_series_precedence.py tests/integration/test_candle_pipeline.py -q`
+  -> `16 passed` against the prescribed isolated PostgreSQL database.
+- `uv run pytest tests/integration/test_ingestion_foundation.py -q` -> `42 passed`.
+- `uv run pytest tests/integration/test_trade_pipeline.py -k archive -q`
+  -> `8 passed, 13 deselected`.
+- Kline parser plus archive planner/selection unit suites -> `53 passed`.
+- Focused Ruff and strict mypy over all Task 3 source paths passed.
+
+The first DB attempt failed before test setup because port 55437 was temporarily unavailable; the
+database was restored and every DB result above is from a later fresh run. The remaining integration
+concern is intentionally Task 8-owned: runtime composition must register the candle archive planner
+and worker without taking the generic market-series/trade-runtime candidates into this commit.

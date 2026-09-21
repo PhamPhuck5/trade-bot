@@ -87,7 +87,7 @@ class ArchiveWorker:
         )
 
     async def run_once(self, now: datetime) -> int:
-        claims = await self._imports.claim_due(now)
+        claims = await self._imports.claim_due(now, data_type="aggTrades", resolution="")
         completed = 0
         for claim in claims:
             if await self._run_claim(claim, now):

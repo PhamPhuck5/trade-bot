@@ -47,6 +47,8 @@ class CanonicalBatch:
     feed_type: FeedType
     records: Sequence[MarketRecord]
     checkpoint: CheckpointToken
+    dirty_start: datetime | None = None
+    dirty_end: datetime | None = None
 
 
 class BatchWriter(Protocol):
@@ -61,6 +63,7 @@ class _StoredCheckpoint:
     feed_type: str
     last_event_time: datetime | None
     last_native_sequence: int | None
+    checkpoint: Mapping[str, object]
 
 
 class CheckpointRepository:
@@ -138,7 +141,7 @@ class IngestionUnitOfWork:
         self._pool = pool
 
     async def commit(self, batch: CanonicalBatch, writer: BatchWriter) -> int:
-        checkpoint_json = _validate_batch(batch)
+        _validate_batch(batch)
         try:
             async with self._pool.acquire() as connection, connection.transaction():
                 await connection.execute(
@@ -149,7 +152,24 @@ class IngestionUnitOfWork:
                 _ensure_stream_identity(current, batch)
                 ensure_monotonic(current, batch.checkpoint)
                 inserted = await writer.write(connection, batch.records)
-                await self._upsert_checkpoint(connection, batch, checkpoint_json)
+                checkpoint = dict({} if current is None else current.checkpoint)
+                checkpoint.update(batch.checkpoint.checkpoint)
+                if batch.dirty_start is not None and batch.dirty_end is not None:
+                    from historian.statistics.dirty import add_dirty_range
+
+                    checkpoint = add_dirty_range(checkpoint, batch.dirty_start, batch.dirty_end)
+                effective = CanonicalBatch(
+                    batch.stream_key,
+                    batch.instrument_id,
+                    batch.feed_type,
+                    batch.records,
+                    CheckpointToken(
+                        batch.checkpoint.last_event_time,
+                        batch.checkpoint.last_native_sequence,
+                        checkpoint,
+                    ),
+                )
+                await self._upsert_checkpoint(connection, effective, _validate_batch(effective))
                 return inserted
         except CheckpointError:
             raise
@@ -162,7 +182,8 @@ class IngestionUnitOfWork:
     ) -> _StoredCheckpoint | None:
         row = await connection.fetchrow(
             """
-            SELECT instrument_id,feed_type,last_event_time,last_native_sequence
+            SELECT instrument_id,feed_type,last_event_time,last_native_sequence,
+                   checkpoint::text AS checkpoint
             FROM collector_checkpoints
             WHERE stream_key=$1
             FOR UPDATE
@@ -176,6 +197,7 @@ class IngestionUnitOfWork:
             feed_type=row["feed_type"],
             last_event_time=row["last_event_time"],
             last_native_sequence=row["last_native_sequence"],
+            checkpoint=_decode_checkpoint(row["checkpoint"]),
         )
 
     @staticmethod
@@ -233,6 +255,13 @@ def _validate_batch(batch: CanonicalBatch) -> str:
         raise CheckpointError("invalid_checkpoint_batch")
     if not isinstance(batch.feed_type, FeedType):
         raise CheckpointError("invalid_checkpoint_batch")
+    if (batch.dirty_start is None) != (batch.dirty_end is None):
+        raise CheckpointError("invalid_checkpoint_batch")
+    if batch.dirty_start is not None and batch.dirty_end is not None:
+        _require_utc(batch.dirty_start)
+        _require_utc(batch.dirty_end)
+        if batch.dirty_start >= batch.dirty_end:
+            raise CheckpointError("invalid_checkpoint_batch")
     _require_utc(batch.checkpoint.last_event_time)
     sequence = batch.checkpoint.last_native_sequence
     if sequence is not None and (isinstance(sequence, bool) or not isinstance(sequence, int)):

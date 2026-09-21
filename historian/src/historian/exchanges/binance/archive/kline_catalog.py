@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Final
@@ -66,17 +67,19 @@ class BinanceKlineArchiveCatalog:
         )
 
     async def daily(self, day: datetime) -> ArchiveObject | None:
-        return await self._catalog.daily(
+        archive = await self._catalog.daily(
             instrument_id=self._instrument_id,
             market_type=self._market_type,
             exchange_symbol=self._exchange_symbol,
             day=day,
         )
+        return None if archive is None else replace(archive, data_type="klines", resolution="1m")
 
     async def monthly(self, month: datetime) -> ArchiveObject | None:
-        return await self._catalog.monthly(
+        archive = await self._catalog.monthly(
             instrument_id=self._instrument_id,
             market_type=self._market_type,
             exchange_symbol=self._exchange_symbol,
             month=month,
         )
+        return None if archive is None else replace(archive, data_type="klines", resolution="1m")
