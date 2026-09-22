@@ -332,7 +332,7 @@ async def test_live_missing_minute_and_catchup_non_progress_record_specific_gaps
 
 
 @pytest.mark.asyncio
-async def test_catchup_already_at_frontier_opens_live_gate_without_fetch_or_gap() -> None:
+async def test_catchup_empty_boundary_replay_opens_live_gate_without_gap() -> None:
     pipeline, binding, repository, _, gaps = pipeline_fixture()
     frontier = datetime(2026, 1, 1, 0, 2, tzinfo=UTC)
     repository.checkpoint = CheckpointToken(frontier, None, {})
@@ -340,9 +340,11 @@ async def test_catchup_already_at_frontier_opens_live_gate_without_fetch_or_gap(
 
     class Source:
         called = False
+        start = None
 
         async def fetch(self, **kwargs):
             self.called = True
+            self.start = kwargs["start"]
             if False:
                 yield minute_candle(0)
 
@@ -354,7 +356,8 @@ async def test_catchup_already_at_frontier_opens_live_gate_without_fetch_or_gap(
         lambda key, progress: _record_progress(updates, progress),
     )
 
-    assert source.called is False
+    assert source.called is True
+    assert source.start == frontier
     assert gaps.items == []
     assert pipeline._gate(binding.requirement.stream_key).is_set()
     assert updates[-1].catchup_complete is True
@@ -372,6 +375,7 @@ async def test_catchup_starts_after_committed_candle_without_false_boundary_gap(
 
         async def fetch(self, **kwargs):
             self.start = kwargs["start"]
+            yield minute_candle(0)
             yield minute_candle(1)
             yield minute_candle(2)
 
@@ -383,7 +387,7 @@ async def test_catchup_starts_after_committed_candle_without_false_boundary_gap(
         _ignore_progress,
     )
 
-    assert source.start == datetime(2026, 1, 1, 0, 1, tzinfo=UTC)
+    assert source.start == datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
     assert gaps.items == []
     assert pipeline._gate(binding.requirement.stream_key).is_set()
 

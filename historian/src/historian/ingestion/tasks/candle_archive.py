@@ -19,6 +19,7 @@ from historian.exchanges.errors import ExchangeError, SourceContractError
 from historian.repositories.archive_imports import (
     ArchiveClaim,
     ArchiveCommitResult,
+    ArchiveImportError,
     ArchiveImportRepository,
 )
 from historian.repositories.candles import CandleBatchWriter
@@ -93,7 +94,15 @@ class CandleArchiveWorker:
                 self._imports.mark_retry(claim.id, now, "archive_processing_interrupted")
             )
             raise
-        except (ArchiveDeferred, ExchangeError, OSError, TimeoutError) as error:
+        except (
+            ArchiveDeferred,
+            ArchiveImportError,
+            ExchangeError,
+            asyncpg.InterfaceError,
+            asyncpg.PostgresError,
+            OSError,
+            TimeoutError,
+        ) as error:
             await self._imports.mark_retry(
                 claim.id,
                 now + _retry_delay(claim.attempt_count),

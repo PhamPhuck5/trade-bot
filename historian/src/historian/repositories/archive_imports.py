@@ -204,7 +204,9 @@ class ArchiveImportRepository:
             """
             UPDATE archive_imports
             SET status='verified',expected_sha256=$2,actual_sha256=$3,
-                content_length=$4,updated_at=clock_timestamp()
+                content_length=$4,row_count=NULL,min_event_time=NULL,max_event_time=NULL,
+                first_native_sequence=NULL,last_native_sequence=NULL,processed_through=NULL,
+                completed_at=NULL,updated_at=clock_timestamp()
             WHERE id=$1 AND status='downloading'
             RETURNING 1
             """,

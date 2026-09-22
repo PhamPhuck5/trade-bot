@@ -127,3 +127,24 @@ range (`00:10` became `00:02`), a continuous-stream flush timeout, two catch-up 
 and five accepted invalid source/priority pairs. The combined focused suite after the fixes is
 `26 passed`; focused Ruff and strict mypy are clean. The fresh shared regression gate remained green:
 `42 passed` for ingestion foundation and `8 passed, 13 deselected` for trade archive tests.
+
+## Reviewer fix round 2
+
+Two further boundary cases were reproduced and corrected:
+
+- A five-row archive with `batch_size=2` failed on batch three after committing four rows. Retrying
+  with `batch_size=1` previously replayed row one against `processed_through=00:04` and raised
+  `archive_state_conflict`, leaving the ledger in `processing`. Verification now atomically clears
+  partial counts, bounds and progress while transitioning `downloading -> verified`; full replay is
+  therefore idempotent and independent of retry batch size. Archive ledger/database errors are also
+  routed through `mark_retry` instead of leaving a processing claim stranded. The regression verifies
+  final `row_count=5`, whole-file min/max bounds and `processed_through=period_end`.
+- Candle catch-up now requests REST from the committed checkpoint minute inclusively, while its gap
+  cursor begins at the following minute. This lets a REST closed/priority-20 boundary candle replace
+  a stored WS open/priority-10 candle. When checkpoint equals the captured frontier, an empty boundary
+  replay creates no gap and still opens readiness; a returned boundary row is reconciled before the
+  same readiness transition.
+
+The two new regressions failed with `archive_state_conflict` and an unreconciled WS open candle before
+the fixes. Final verification: focused Task 3 `28 passed`; ingestion foundation `42 passed`; trade
+archive `8 passed, 13 deselected`; focused Ruff and strict mypy passed.

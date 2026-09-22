@@ -169,16 +169,22 @@ class CandlePipeline:
         self._gate(key).clear()
         self._frontiers[key] = frontier
         checkpoint = await self._candles.get_checkpoint(key)
-        if checkpoint is not None and checkpoint.last_event_time >= frontier:
+        if checkpoint is not None and checkpoint.last_event_time > frontier:
             await progress(key, _progress(checkpoint, frontier, True))
             self._gate(key).set()
             return
         start = (
             frontier - self._recent_window + timedelta(minutes=1)
             if checkpoint is None
+            else checkpoint.last_event_time
+        )
+        expected = (
+            start
+            if checkpoint is None
             else checkpoint.last_event_time + timedelta(minutes=1)
         )
-        expected = start
+        boundary = None if checkpoint is None else checkpoint.last_event_time
+        boundary_seen = False
         pending: list[Candle] = []
         reason: str | None = None
         try:
@@ -195,6 +201,13 @@ class CandlePipeline:
                     continue
                 if candle.open_time > frontier:
                     break
+                if candle.open_time == boundary and not boundary_seen:
+                    boundary_seen = True
+                    pending.append(candle)
+                    if len(pending) >= self._batch_size:
+                        await self._persist(binding, tuple(pending))
+                        pending.clear()
+                    continue
                 if candle.open_time < expected:
                     await self._gap(
                         binding,

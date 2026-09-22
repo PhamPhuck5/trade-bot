@@ -508,6 +508,17 @@ class FailSecondBatchWriter:
         return await CandleBatchWriter().write(connection, records)
 
 
+class FailThirdBatchWriter:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def write(self, connection, records) -> int:
+        self.calls += 1
+        if self.calls == 3:
+            raise OSError("fixture third-batch failure")
+        return await CandleBatchWriter().write(connection, records)
+
+
 @pytest.mark.database
 @pytest.mark.asyncio
 async def test_archive_keeps_zip_and_rolls_back_candles_when_progress_commit_fails(
@@ -610,3 +621,111 @@ async def test_partial_same_checksum_progress_replays_instead_of_shortcutting(
     assert complete["status"] == "completed"
     assert complete["row_count"] == 3
     assert complete["completed_at"] is not None
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_multi_batch_partial_retry_resets_progress_before_full_replay(
+    candle_db, tmp_path: Path
+) -> None:
+    connection, instrument_id = candle_db
+    pool = Pool(connection)
+    imports = ArchiveImportRepository(pool)
+    await imports.register(_registration(instrument_id))
+    downloader = ArchiveDownloader(
+        _kline_zip(tmp_path / "candles.zip", ("11", "12", "13", "14", "15"))
+    )
+    now = datetime(2026, 2, 1, tzinfo=UTC)
+    failed = CandleArchiveWorker(
+        pool,
+        imports,
+        downloader,
+        batch_size=2,
+        candle_writer=FailThirdBatchWriter(),
+    )
+    assert await failed.run_once(now) == 0
+    partial = await connection.fetchrow(
+        "SELECT status,row_count,processed_through,completed_at FROM archive_imports"
+    )
+    assert tuple(partial.values()) == (
+        "failed",
+        4,
+        datetime(2026, 1, 1, 0, 4, tzinfo=UTC),
+        None,
+    )
+
+    replay = CandleArchiveWorker(pool, imports, downloader, batch_size=1)
+    assert await replay.run_once(now + timedelta(minutes=1)) == 1
+    assert downloader.fetches == 2
+    assert await connection.fetchval("SELECT count(*) FROM market_candles") == 5
+    complete = await connection.fetchrow(
+        "SELECT status,row_count,min_event_time,max_event_time,processed_through "
+        "FROM archive_imports"
+    )
+    assert tuple(complete.values()) == (
+        "completed",
+        5,
+        datetime(2026, 1, 1, 0, 0, tzinfo=UTC),
+        datetime(2026, 1, 1, 0, 4, tzinfo=UTC),
+        datetime(2026, 1, 2, tzinfo=UTC),
+    )
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_catchup_replays_checkpoint_boundary_to_close_authoritative_candle(
+    candle_db,
+) -> None:
+    connection, instrument_id = candle_db
+    pool = Pool(connection)
+    frontier = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
+    ws_open = replace(
+        make_candle(instrument_id, 0, priority=10),
+        is_closed=False,
+        close=Decimal("10"),
+    )
+    stream_key = "p:spot:BTC/USDT:candle"
+    await IngestionUnitOfWork(pool).commit(
+        CanonicalBatch(
+            stream_key,
+            instrument_id,
+            FeedType.CANDLE,
+            (ws_open,),
+            CheckpointToken(frontier, None, {}),
+        ),
+        CandleBatchWriter(),
+    )
+    pipeline = CandlePipeline(
+        ingestion_uow=IngestionUnitOfWork(pool),
+        candle_writer=CandleBatchWriter(),
+        candle_repository=CandleRepository(pool),
+        gaps=GapRepository(pool),
+    )
+    binding = StreamBinding(
+        StreamRequirement(stream_key, "p", True, 120, 30),
+        instrument_id,
+        MarketType.SPOT,
+        "BTC/USDT",
+        FeedType.CANDLE,
+    )
+
+    class Source:
+        start = None
+
+        async def fetch(self, **kwargs):
+            self.start = kwargs["start"]
+            yield make_candle(instrument_id, 0, priority=20)
+
+    source = Source()
+    await pipeline.catch_up(binding, frontier, source, _append_noop)
+
+    stored = await connection.fetchrow(
+        "SELECT is_closed,source,source_priority,close FROM market_candles"
+    )
+    assert tuple(stored.values()) == (True, "exchange_rest", 20, Decimal("20"))
+    assert source.start == frontier
+    assert pipeline._gate(stream_key).is_set()
+
+
+async def _append_noop(*args) -> None:
+    return None
