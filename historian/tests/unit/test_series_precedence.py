@@ -5,15 +5,46 @@ from decimal import Decimal
 
 import pytest
 
-from historian.domain.market import AggTrade, Candle, FeedType, MarketType
+from historian.domain.market import (
+    AggTrade,
+    Candle,
+    FeedType,
+    FundingSettlement,
+    MarketType,
+)
 from historian.exchanges.errors import SourceContractError
 from historian.ingestion.base import StreamBinding
 from historian.ingestion.tasks.candles import CandlePipeline
 from historian.repositories.candles import CandleBatchWriter
 from historian.repositories.checkpoints import CheckpointToken
+from historian.repositories.funding import funding_values_compatible
 from historian.runtime.models import StreamRequirement
 
 NOW = datetime(2026, 1, 2, tzinfo=UTC)
+
+
+def test_funding_compatibility_allows_null_enrichment_but_not_disagreement() -> None:
+    original = FundingSettlement(
+        7,
+        datetime(2026, 1, 1, tzinfo=UTC),
+        Decimal("0.0001"),
+        None,
+        None,
+        None,
+        "funding_rate_rest",
+        NOW,
+    )
+    enriched = replace(
+        original,
+        mark_price=Decimal("95000"),
+        funding_interval_minutes=480,
+        received_time=NOW + timedelta(seconds=1),
+    )
+    assert funding_values_compatible(original, enriched)
+    assert not funding_values_compatible(enriched, replace(enriched, mark_price=Decimal("95001")))
+    assert not funding_values_compatible(
+        original, replace(original, funding_rate=Decimal("0.0002"))
+    )
 
 
 def candle(
@@ -52,10 +83,7 @@ class FakeConnection:
         if "FROM market_candles" not in query or self.stored is None:
             return []
         return [
-            tuple(
-                self.stored.__getattribute__(name)
-                for name in self.stored.__dataclass_fields__
-            )
+            tuple(self.stored.__getattribute__(name) for name in self.stored.__dataclass_fields__)
         ]
 
     async def execute(self, query: str, *args: object) -> str:
@@ -223,9 +251,7 @@ def minute_candle(minute: int) -> Candle:
 @pytest.mark.asyncio
 async def test_live_partial_batch_flushes_without_waiting_for_next_record() -> None:
     pipeline, binding, repository, uow, _ = pipeline_fixture()
-    repository.checkpoint = CheckpointToken(
-        datetime(2026, 1, 1, 0, 0, tzinfo=UTC), None, {}
-    )
+    repository.checkpoint = CheckpointToken(datetime(2026, 1, 1, 0, 0, tzinfo=UTC), None, {})
     pipeline._gate(binding.requirement.stream_key).set()
     blocked = asyncio.Event()
 
@@ -247,9 +273,7 @@ async def test_live_partial_batch_flushes_without_waiting_for_next_record() -> N
 @pytest.mark.asyncio
 async def test_live_flush_interval_bounds_age_during_continuous_events() -> None:
     pipeline, binding, repository, uow, _ = pipeline_fixture(flush=0.03)
-    repository.checkpoint = CheckpointToken(
-        datetime(2026, 1, 1, 0, 0, tzinfo=UTC), None, {}
-    )
+    repository.checkpoint = CheckpointToken(datetime(2026, 1, 1, 0, 0, tzinfo=UTC), None, {})
     pipeline._gate(binding.requirement.stream_key).set()
     producer_finished = False
 
@@ -278,9 +302,7 @@ async def test_live_flush_interval_bounds_age_during_continuous_events() -> None
 @pytest.mark.asyncio
 async def test_live_cancellation_flushes_an_accepted_partial_batch() -> None:
     pipeline, binding, repository, uow, _ = pipeline_fixture(flush=60)
-    repository.checkpoint = CheckpointToken(
-        datetime(2026, 1, 1, 0, 0, tzinfo=UTC), None, {}
-    )
+    repository.checkpoint = CheckpointToken(datetime(2026, 1, 1, 0, 0, tzinfo=UTC), None, {})
     pipeline._gate(binding.requirement.stream_key).set()
     accepted = asyncio.Event()
 
@@ -300,9 +322,7 @@ async def test_live_cancellation_flushes_an_accepted_partial_batch() -> None:
 @pytest.mark.asyncio
 async def test_live_missing_minute_and_catchup_non_progress_record_specific_gaps() -> None:
     pipeline, binding, repository, _, gaps = pipeline_fixture()
-    repository.checkpoint = CheckpointToken(
-        datetime(2026, 1, 1, 0, 0, tzinfo=UTC), None, {}
-    )
+    repository.checkpoint = CheckpointToken(datetime(2026, 1, 1, 0, 0, tzinfo=UTC), None, {})
     pipeline._gate(binding.requirement.stream_key).set()
 
     async def live():
@@ -366,9 +386,7 @@ async def test_catchup_empty_boundary_replay_opens_live_gate_without_gap() -> No
 @pytest.mark.asyncio
 async def test_catchup_starts_after_committed_candle_without_false_boundary_gap() -> None:
     pipeline, binding, repository, _, gaps = pipeline_fixture()
-    repository.checkpoint = CheckpointToken(
-        datetime(2026, 1, 1, 0, 0, tzinfo=UTC), None, {}
-    )
+    repository.checkpoint = CheckpointToken(datetime(2026, 1, 1, 0, 0, tzinfo=UTC), None, {})
 
     class Source:
         start = None
@@ -395,9 +413,7 @@ async def test_catchup_starts_after_committed_candle_without_false_boundary_gap(
 @pytest.mark.asyncio
 async def test_catchup_late_boundary_after_newer_row_is_pagination_non_progress() -> None:
     pipeline, binding, repository, _, gaps = pipeline_fixture()
-    repository.checkpoint = CheckpointToken(
-        datetime(2026, 1, 1, 0, 0, tzinfo=UTC), None, {}
-    )
+    repository.checkpoint = CheckpointToken(datetime(2026, 1, 1, 0, 0, tzinfo=UTC), None, {})
 
     class Source:
         async def fetch(self, **kwargs):
