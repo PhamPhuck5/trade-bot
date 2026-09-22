@@ -138,6 +138,25 @@ async def test_writer_rejects_wrong_record_type_before_database_access() -> None
         await CandleBatchWriter().write(FakeConnection(), [trade])
 
 
+@pytest.mark.parametrize(
+    ("source", "priority"),
+    [
+        ("derived_trade", 10),
+        ("exchange_ws", 20),
+        ("exchange_rest", 10),
+        ("exchange_archive", 10),
+        ("unknown", 20),
+    ],
+)
+@pytest.mark.asyncio
+async def test_writer_rejects_source_priority_mismatch_before_database_access(
+    source: str, priority: int
+) -> None:
+    invalid = replace(candle(), source=source, source_priority=priority)
+    with pytest.raises(SourceContractError, match="candle_record_invalid"):
+        await CandleBatchWriter().write(FakeConnection(), [invalid])
+
+
 class PipelineRepository:
     def __init__(self) -> None:
         self.checkpoint: CheckpointToken | None = None
@@ -150,10 +169,12 @@ class PipelineUow:
     def __init__(self, repository: PipelineRepository) -> None:
         self.repository = repository
         self.batches = []
+        self.committed = asyncio.Event()
 
     async def commit(self, batch, writer) -> int:
         self.batches.append(batch)
         self.repository.checkpoint = batch.checkpoint
+        self.committed.set()
         return len(batch.records)
 
 
@@ -224,6 +245,37 @@ async def test_live_partial_batch_flushes_without_waiting_for_next_record() -> N
 
 
 @pytest.mark.asyncio
+async def test_live_flush_interval_bounds_age_during_continuous_events() -> None:
+    pipeline, binding, repository, uow, _ = pipeline_fixture(flush=0.03)
+    repository.checkpoint = CheckpointToken(
+        datetime(2026, 1, 1, 0, 0, tzinfo=UTC), None, {}
+    )
+    pipeline._gate(binding.requirement.stream_key).set()
+    producer_finished = False
+
+    async def live():
+        nonlocal producer_finished
+        try:
+            minute = 1
+            while True:
+                yield minute_candle(minute)
+                minute += 1
+                await asyncio.sleep(0.005)
+        finally:
+            producer_finished = True
+
+    task = asyncio.create_task(pipeline.consume_live(binding, live(), _ignore_progress))
+    try:
+        await asyncio.wait_for(uow.committed.wait(), timeout=0.15)
+        assert 1 <= len(uow.batches[0].records) < 100
+        assert producer_finished is False
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
 async def test_live_cancellation_flushes_an_accepted_partial_batch() -> None:
     pipeline, binding, repository, uow, _ = pipeline_fixture(flush=60)
     repository.checkpoint = CheckpointToken(
@@ -279,5 +331,66 @@ async def test_live_missing_minute_and_catchup_non_progress_record_specific_gaps
     assert gaps.items[-1][1] == "recent_source_non_progress"
 
 
+@pytest.mark.asyncio
+async def test_catchup_already_at_frontier_opens_live_gate_without_fetch_or_gap() -> None:
+    pipeline, binding, repository, _, gaps = pipeline_fixture()
+    frontier = datetime(2026, 1, 1, 0, 2, tzinfo=UTC)
+    repository.checkpoint = CheckpointToken(frontier, None, {})
+    updates = []
+
+    class Source:
+        called = False
+
+        async def fetch(self, **kwargs):
+            self.called = True
+            if False:
+                yield minute_candle(0)
+
+    source = Source()
+    await pipeline.catch_up(
+        binding,
+        frontier,
+        source,
+        lambda key, progress: _record_progress(updates, progress),
+    )
+
+    assert source.called is False
+    assert gaps.items == []
+    assert pipeline._gate(binding.requirement.stream_key).is_set()
+    assert updates[-1].catchup_complete is True
+
+
+@pytest.mark.asyncio
+async def test_catchup_starts_after_committed_candle_without_false_boundary_gap() -> None:
+    pipeline, binding, repository, _, gaps = pipeline_fixture()
+    repository.checkpoint = CheckpointToken(
+        datetime(2026, 1, 1, 0, 0, tzinfo=UTC), None, {}
+    )
+
+    class Source:
+        start = None
+
+        async def fetch(self, **kwargs):
+            self.start = kwargs["start"]
+            yield minute_candle(1)
+            yield minute_candle(2)
+
+    source = Source()
+    await pipeline.catch_up(
+        binding,
+        datetime(2026, 1, 1, 0, 2, tzinfo=UTC),
+        source,
+        _ignore_progress,
+    )
+
+    assert source.start == datetime(2026, 1, 1, 0, 1, tzinfo=UTC)
+    assert gaps.items == []
+    assert pipeline._gate(binding.requirement.stream_key).is_set()
+
+
 async def _ignore_progress(*args) -> None:
     return None
+
+
+async def _record_progress(target: list[object], progress: object) -> None:
+    target.append(progress)

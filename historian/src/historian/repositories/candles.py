@@ -16,6 +16,12 @@ _COLUMNS = (
     "taker_buy_quote_volume,is_closed,source,source_priority,received_time"
 )
 _WRITE_BATCH_SIZE = 1000
+_SOURCE_PRIORITIES = {
+    "derived_trade": 5,
+    "exchange_ws": 10,
+    "exchange_rest": 20,
+    "exchange_archive": 20,
+}
 
 
 def _values(candle: Candle) -> tuple[object, ...]:
@@ -48,8 +54,7 @@ def _validate(records: Sequence[MarketRecord]) -> tuple[Candle, ...]:
             isinstance(candle.instrument_id, bool)
             or candle.instrument_id <= 0
             or candle.interval_seconds != 60
-            or candle.source_priority not in {5, 10, 20}
-            or not candle.source
+            or _SOURCE_PRIORITIES.get(candle.source) != candle.source_priority
             or not _require_utc(candle.open_time)
             or not _require_utc(candle.close_time)
             or not _require_utc(candle.received_time)

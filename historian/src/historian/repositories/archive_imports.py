@@ -66,6 +66,7 @@ class ArchiveClaim:
     actual_sha256: str | None
     row_count: int | None
     processed_through: datetime | None
+    completed_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,8 +98,6 @@ class ArchiveImportRepository:
                         content_length=EXCLUDED.content_length,
                         status=CASE WHEN archive_imports.status='completed'
                                     THEN 'stale' ELSE archive_imports.status END,
-                        completed_at=CASE WHEN archive_imports.status='completed'
-                                          THEN NULL ELSE archive_imports.completed_at END,
                         processed_through=CASE WHEN archive_imports.status='completed'
                                                THEN NULL ELSE archive_imports.processed_through END,
                         updated_at=clock_timestamp()
@@ -181,7 +180,7 @@ class ArchiveImportRepository:
                 next_attempt_at=NULL,last_error=NULL,completed_at=clock_timestamp(),
                 updated_at=clock_timestamp()
             WHERE id=$1 AND status='downloading' AND actual_sha256=$2
-              AND row_count IS NOT NULL
+              AND row_count IS NOT NULL AND completed_at IS NOT NULL
             RETURNING true
             """,
             claim_id,
@@ -475,6 +474,7 @@ def _claim(row: asyncpg.Record) -> ArchiveClaim:
         actual_sha256=row["actual_sha256"],
         row_count=row["row_count"],
         processed_through=row["processed_through"],
+        completed_at=row["completed_at"],
     )
 
 

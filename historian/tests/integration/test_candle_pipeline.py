@@ -171,6 +171,106 @@ async def test_uow_merges_dirty_ranges_from_the_locked_checkpoint(candle_db) -> 
     }
 
 
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_uow_stale_incoming_dirty_payload_cannot_truncate_locked_range(
+    candle_db,
+) -> None:
+    connection, instrument_id = candle_db
+    pool = Pool(connection)
+    stream_key = "p:spot:BTC/USDT:candle"
+    position = datetime(2026, 1, 1, 0, 9, tzinfo=UTC)
+    await connection.execute(
+        """
+        INSERT INTO collector_checkpoints(
+            stream_key,instrument_id,feed_type,last_event_time,checkpoint
+        ) VALUES($1,$2,'candle',$3,$4::jsonb)
+        """,
+        stream_key,
+        instrument_id,
+        position,
+        json.dumps(
+            {
+                "cursor": "locked",
+                "statistics_dirty_v1": [
+                    {
+                        "start": "2026-01-01T00:00:00Z",
+                        "end": "2026-01-01T00:10:00Z",
+                    }
+                ],
+            }
+        ),
+    )
+    stale = {
+        "cursor": "incoming",
+        "statistics_dirty_v1": [
+            {"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:02:00Z"}
+        ],
+    }
+
+    await IngestionUnitOfWork(pool).commit(
+        CanonicalBatch(
+            stream_key,
+            instrument_id,
+            FeedType.CANDLE,
+            (),
+            CheckpointToken(position, None, stale),
+        ),
+        CandleBatchWriter(),
+    )
+
+    payload = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key=$1",
+            stream_key,
+        )
+    )
+    assert payload == {
+        "cursor": "incoming",
+        "statistics_dirty_v1": [
+            {"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:10:00Z"}
+        ],
+    }
+
+    await connection.execute(
+        "UPDATE collector_checkpoints SET checkpoint=$2::jsonb WHERE stream_key=$1",
+        stream_key,
+        json.dumps(
+            {
+                "cursor": "cleared",
+                "statistics_dirty_v1": [
+                    {
+                        "start": "2026-01-01T00:05:00Z",
+                        "end": "2026-01-01T00:10:00Z",
+                    }
+                ],
+            }
+        ),
+    )
+    await IngestionUnitOfWork(pool).commit(
+        CanonicalBatch(
+            stream_key,
+            instrument_id,
+            FeedType.CANDLE,
+            (),
+            CheckpointToken(position, None, stale),
+            datetime(2026, 1, 1, 0, 11, tzinfo=UTC),
+            datetime(2026, 1, 1, 0, 12, tzinfo=UTC),
+        ),
+        CandleBatchWriter(),
+    )
+    payload = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key=$1",
+            stream_key,
+        )
+    )
+    assert payload["statistics_dirty_v1"] == [
+        {"start": "2026-01-01T00:05:00Z", "end": "2026-01-01T00:10:00Z"},
+        {"start": "2026-01-01T00:11:00Z", "end": "2026-01-01T00:12:00Z"},
+    ]
+
+
 async def _append(target: list[object], value: object) -> None:
     target.append(value)
 
@@ -397,6 +497,17 @@ class BlockingWriter:
         return 0
 
 
+class FailSecondBatchWriter:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def write(self, connection, records) -> int:
+        self.calls += 1
+        if self.calls == 2:
+            raise OSError("fixture mid-file failure")
+        return await CandleBatchWriter().write(connection, records)
+
+
 @pytest.mark.database
 @pytest.mark.asyncio
 async def test_archive_keeps_zip_and_rolls_back_candles_when_progress_commit_fails(
@@ -460,3 +571,42 @@ async def test_archive_cancellation_marks_retry_and_keeps_verified_zip(
         await task
     assert await connection.fetchval("SELECT status FROM archive_imports") == "failed"
     assert downloader.discarded == []
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_partial_same_checksum_progress_replays_instead_of_shortcutting(
+    candle_db, tmp_path: Path
+) -> None:
+    connection, instrument_id = candle_db
+    pool = Pool(connection)
+    imports = ArchiveImportRepository(pool)
+    await imports.register(_registration(instrument_id))
+    downloader = ArchiveDownloader(
+        _kline_zip(tmp_path / "candles.zip", ("11", "12", "13"))
+    )
+    now = datetime(2026, 2, 1, tzinfo=UTC)
+    failed = CandleArchiveWorker(
+        pool,
+        imports,
+        downloader,
+        batch_size=2,
+        candle_writer=FailSecondBatchWriter(),
+    )
+    assert await failed.run_once(now) == 0
+    partial = await connection.fetchrow(
+        "SELECT status,row_count,completed_at FROM archive_imports"
+    )
+    assert tuple(partial.values()) == ("failed", 2, None)
+    assert await connection.fetchval("SELECT count(*) FROM market_candles") == 2
+
+    replay = CandleArchiveWorker(pool, imports, downloader, batch_size=2)
+    assert await replay.run_once(now + timedelta(minutes=1)) == 1
+    assert downloader.fetches == 2
+    assert await connection.fetchval("SELECT count(*) FROM market_candles") == 3
+    complete = await connection.fetchrow(
+        "SELECT status,row_count,completed_at FROM archive_imports"
+    )
+    assert complete["status"] == "completed"
+    assert complete["row_count"] == 3
+    assert complete["completed_at"] is not None

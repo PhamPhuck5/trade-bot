@@ -102,3 +102,28 @@ The first DB attempt failed before test setup because port 55437 was temporarily
 database was restored and every DB result above is from a later fresh run. The remaining integration
 concern is intentionally Task 8-owned: runtime composition must register the candle archive planner
 and worker without taking the generic market-series/trade-runtime candidates into this commit.
+
+## Reviewer fix round 1
+
+Five review findings were reproduced with focused RED tests and fixed without taking any Task 4-8
+candidate changes:
+
+- Same-checksum archive completion now requires durable evidence that the ledger previously reached
+  `completed`; partial `mark_progress` facts cannot authorize a shortcut. A three-row archive that
+  fails after its first two-row batch now downloads and replays on retry, importing the final row.
+- `statistics_dirty_v1` is reserved repository state. The UoW starts from the row locked in its
+  transaction, ignores stale copies of that key in incoming checkpoint tokens, preserves other
+  incoming checkpoint fields, and appends only the batch's explicit dirty range.
+- Live flush timing now uses a monotonic deadline from the first pending observation, so continuous
+  traffic cannot postpone persistence indefinitely.
+- Candle checkpoint time is treated as an inclusive committed identity. Catch-up returns current and
+  opens the live gate when the committed position has reached the captured frontier; otherwise REST
+  catch-up begins at the next minute and does not create a false gap over the committed candle.
+- Writer validation now enforces the exact authority map: `derived_trade=5`, `exchange_ws=10`, and
+  `exchange_rest`/`exchange_archive=20`.
+
+RED evidence included one failing partial-archive retry (`fetches` remained 1), one truncated dirty
+range (`00:10` became `00:02`), a continuous-stream flush timeout, two catch-up boundary failures,
+and five accepted invalid source/priority pairs. The combined focused suite after the fixes is
+`26 passed`; focused Ruff and strict mypy are clean. The fresh shared regression gate remained green:
+`42 passed` for ingestion foundation and `8 passed, 13 deselected` for trade archive tests.

@@ -108,7 +108,11 @@ class CandleArchiveWorker:
     async def _complete_unchanged_if_present(
         self, claim: ArchiveClaim, expected_sha256: str
     ) -> bool:
-        if claim.actual_sha256 != expected_sha256 or claim.row_count is None:
+        if (
+            claim.completed_at is None
+            or claim.actual_sha256 != expected_sha256
+            or claim.row_count is None
+        ):
             return False
         async with self._pool.acquire() as connection, connection.transaction():
             stored = await connection.fetchval(

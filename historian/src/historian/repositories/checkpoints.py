@@ -12,7 +12,7 @@ from typing import Protocol
 import asyncpg
 
 from historian.domain.market import FeedType, MarketRecord
-from historian.statistics.dirty import read_dirty_ranges
+from historian.statistics.dirty import DIRTY_KEY, read_dirty_ranges
 
 
 class CheckpointError(RuntimeError):
@@ -153,7 +153,15 @@ class IngestionUnitOfWork:
                 ensure_monotonic(current, batch.checkpoint)
                 inserted = await writer.write(connection, batch.records)
                 checkpoint = dict({} if current is None else current.checkpoint)
-                checkpoint.update(batch.checkpoint.checkpoint)
+                # Dirty ranges are repository-owned state. A caller's token can be stale even
+                # when its position is unchanged, so it must not overwrite a locked append/clear.
+                checkpoint.update(
+                    {
+                        key: value
+                        for key, value in batch.checkpoint.checkpoint.items()
+                        if key != DIRTY_KEY
+                    }
+                )
                 if batch.dirty_start is not None and batch.dirty_end is not None:
                     from historian.statistics.dirty import add_dirty_range
 

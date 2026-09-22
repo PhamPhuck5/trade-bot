@@ -59,6 +59,7 @@ class CandlePipeline:
         iterator = events.__aiter__()
         next_record: asyncio.Task[MarketRecord] | None = None
         reason: str | None = None
+        pending_since: float | None = None
         try:
             await gate.wait()
             checkpoint = await self._candles.get_checkpoint(key)
@@ -66,13 +67,21 @@ class CandlePipeline:
             while True:
                 if next_record is None:
                     next_record = asyncio.create_task(_next_record(iterator))
+                timeout = None
+                if pending_since is not None:
+                    timeout = max(
+                        0.0,
+                        self._live_flush_interval
+                        - (asyncio.get_running_loop().time() - pending_since),
+                    )
                 done, _ = await asyncio.wait(
                     {next_record},
-                    timeout=self._live_flush_interval if pending else None,
+                    timeout=timeout,
                 )
                 if not done:
                     await self._persist(binding, tuple(pending))
                     pending.clear()
+                    pending_since = None
                     checkpoint = await self._candles.get_checkpoint(key)
                     await progress(
                         key,
@@ -99,6 +108,8 @@ class CandlePipeline:
                         "candle_minute_missing",
                     )
                     reason = "candle_minute_missing"
+                if not pending:
+                    pending_since = asyncio.get_running_loop().time()
                 pending.append(candle)
                 latest = max(latest or candle.open_time, candle.open_time)
                 self._frontiers[key] = max(
@@ -107,6 +118,7 @@ class CandlePipeline:
                 if len(pending) >= self._batch_size:
                     await self._persist(binding, tuple(pending))
                     pending.clear()
+                    pending_since = None
                     checkpoint = await self._candles.get_checkpoint(key)
                     await progress(
                         key,
@@ -120,6 +132,7 @@ class CandlePipeline:
             if pending:
                 await self._persist(binding, tuple(pending))
                 pending.clear()
+                pending_since = None
                 checkpoint = await self._candles.get_checkpoint(key)
                 await progress(
                     key,
@@ -156,10 +169,14 @@ class CandlePipeline:
         self._gate(key).clear()
         self._frontiers[key] = frontier
         checkpoint = await self._candles.get_checkpoint(key)
+        if checkpoint is not None and checkpoint.last_event_time >= frontier:
+            await progress(key, _progress(checkpoint, frontier, True))
+            self._gate(key).set()
+            return
         start = (
             frontier - self._recent_window + timedelta(minutes=1)
             if checkpoint is None
-            else checkpoint.last_event_time
+            else checkpoint.last_event_time + timedelta(minutes=1)
         )
         expected = start
         pending: list[Candle] = []
