@@ -148,3 +148,11 @@ Two further boundary cases were reproduced and corrected:
 The two new regressions failed with `archive_state_conflict` and an unreconciled WS open candle before
 the fixes. Final verification: focused Task 3 `28 passed`; ingestion foundation `42 passed`; trade
 archive `8 passed, 13 deselected`; focused Ruff and strict mypy passed.
+
+## Reviewer fix round 3
+
+The inclusive catch-up boundary is now eligible only before pagination advances beyond it. The RED
+sequence `00:01 -> 00:00 -> 00:02` previously accepted the late `00:00` boundary and opened
+readiness; it now records `recent_source_non_progress` and keeps the live gate closed. Normal
+boundary-first and empty-boundary replay behavior remains covered by the adjacent regressions. Final
+verification: focused Task 3 `29 passed`; focused Ruff and strict mypy passed.

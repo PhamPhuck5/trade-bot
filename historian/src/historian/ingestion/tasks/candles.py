@@ -184,7 +184,7 @@ class CandlePipeline:
             else checkpoint.last_event_time + timedelta(minutes=1)
         )
         boundary = None if checkpoint is None else checkpoint.last_event_time
-        boundary_seen = False
+        boundary_eligible = boundary is not None
         pending: list[Candle] = []
         reason: str | None = None
         try:
@@ -201,13 +201,15 @@ class CandlePipeline:
                     continue
                 if candle.open_time > frontier:
                     break
-                if candle.open_time == boundary and not boundary_seen:
-                    boundary_seen = True
+                if boundary_eligible and candle.open_time == boundary:
+                    boundary_eligible = False
                     pending.append(candle)
                     if len(pending) >= self._batch_size:
                         await self._persist(binding, tuple(pending))
                         pending.clear()
                     continue
+                if boundary is not None and candle.open_time > boundary:
+                    boundary_eligible = False
                 if candle.open_time < expected:
                     await self._gap(
                         binding,

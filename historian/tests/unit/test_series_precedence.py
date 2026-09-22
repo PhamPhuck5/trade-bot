@@ -392,6 +392,30 @@ async def test_catchup_starts_after_committed_candle_without_false_boundary_gap(
     assert pipeline._gate(binding.requirement.stream_key).is_set()
 
 
+@pytest.mark.asyncio
+async def test_catchup_late_boundary_after_newer_row_is_pagination_non_progress() -> None:
+    pipeline, binding, repository, _, gaps = pipeline_fixture()
+    repository.checkpoint = CheckpointToken(
+        datetime(2026, 1, 1, 0, 0, tzinfo=UTC), None, {}
+    )
+
+    class Source:
+        async def fetch(self, **kwargs):
+            yield minute_candle(1)
+            yield minute_candle(0)
+            yield minute_candle(2)
+
+    await pipeline.catch_up(
+        binding,
+        datetime(2026, 1, 1, 0, 2, tzinfo=UTC),
+        Source(),
+        _ignore_progress,
+    )
+
+    assert gaps.items[-1][1] == "recent_source_non_progress"
+    assert pipeline._gate(binding.requirement.stream_key).is_set() is False
+
+
 async def _ignore_progress(*args) -> None:
     return None
 
