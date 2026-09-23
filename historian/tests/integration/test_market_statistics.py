@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -11,6 +12,7 @@ import asyncpg
 import pytest
 
 from historian.db.migrations import MigrationRunner
+from historian.domain.market import Candle
 from historian.domain.statistics import (
     AsOfAvailability,
     Bucket,
@@ -23,12 +25,28 @@ from historian.domain.statistics import (
     TradeCoverage,
     TradeFeatures,
     TradeNamespaceWrite,
+    bucket_for,
 )
+from historian.repositories.candles import CandleBatchWriter, CandleRepository
 from historian.repositories.checkpoints import (
     CheckpointError,
     CheckpointRepository,
 )
 from historian.repositories.statistics import StatisticsRepository
+from historian.statistics.candles import (
+    NamespaceBuildContext,
+    build_candle_namespace,
+    fold_candle_children,
+)
+
+
+class _SingleConnectionPool:
+    def __init__(self, connection: asyncpg.Connection) -> None:
+        self.connection = connection
+
+    @asynccontextmanager
+    async def acquire(self) -> AsyncIterator[asyncpg.Connection]:
+        yield self.connection
 
 
 @pytest.fixture
@@ -257,3 +275,171 @@ async def test_checkpoint_load_rejects_malformed_dirty_payload(
 
     with pytest.raises(CheckpointError, match="^checkpoint_statistics_dirty_invalid$"):
         await CheckpointRepository().load_for_update(connection, "bad-stream")
+
+
+@pytest.mark.database
+async def test_candle_namespace_replaces_exactly_and_folds_full_duration_hierarchy(
+    market_statistics_db: tuple[asyncpg.Connection, int],
+) -> None:
+    connection, instrument_id = market_statistics_db
+    pool = _SingleConnectionPool(connection)
+    repository = StatisticsRepository()
+    candle_repository = CandleRepository(pool)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    active_end = start + timedelta(minutes=2)
+
+    def candle(minute: int, close: str, *, received_hours: int = 2) -> Candle:
+        open_time = start + timedelta(minutes=minute)
+        return Candle(
+            instrument_id=instrument_id,
+            interval_seconds=60,
+            open_time=open_time,
+            close_time=open_time + timedelta(minutes=1, milliseconds=-1),
+            open=Decimal("100") + minute,
+            high=Decimal("106"),
+            low=Decimal("99"),
+            close=Decimal(close),
+            base_volume=Decimal("2"),
+            quote_volume=Decimal("202"),
+            trade_count=3,
+            taker_buy_base_volume=Decimal("1"),
+            taker_buy_quote_volume=Decimal("101"),
+            is_closed=True,
+            source="exchange_archive",
+            source_priority=20,
+            received_time=open_time + timedelta(hours=received_hours),
+        )
+
+    raw = (candle(0, "101"), candle(1, "102"))
+    await CandleBatchWriter().write(connection, raw)
+
+    minute_writes: list[NamespaceWrite] = []
+    for minute in range(2):
+        bucket = bucket_for(DurationCode.PT1M, start + timedelta(minutes=minute))
+        rows = await candle_repository.read_closed_range(instrument_id, bucket.start, bucket.end)
+        write = build_candle_namespace(
+            NamespaceBuildContext(
+                instrument_id=instrument_id,
+                bucket=bucket,
+                feature_schema_version=1,
+                source_cutoff=bucket.end,
+                active_start=start,
+                active_end=active_end,
+                gap_ids=(),
+                source_exhausted=True,
+                applicable=True,
+            ),
+            rows,
+        )
+        minute_writes.append(write)
+        async with connection.transaction():
+            if minute == 0:
+                await repository.replace_trades_namespace(
+                    connection,
+                    _trade_write(instrument_id, bucket),
+                    required_namespaces=frozenset({"trades", "candles"}),
+                )
+            await repository.replace_namespace(
+                connection,
+                write,
+                required_namespaces=(
+                    frozenset({"trades", "candles"}) if minute == 0 else frozenset({"candles"})
+                ),
+            )
+
+    replacement = candle(0, "103", received_hours=3)
+    assert await CandleBatchWriter().write(connection, [replacement]) == 1
+    first_bucket = minute_writes[0].bucket
+    replacement_write = build_candle_namespace(
+        NamespaceBuildContext(
+            instrument_id=instrument_id,
+            bucket=first_bucket,
+            feature_schema_version=1,
+            source_cutoff=first_bucket.end,
+            active_start=start,
+            active_end=active_end,
+            gap_ids=(),
+            source_exhausted=True,
+            applicable=True,
+        ),
+        await candle_repository.read_closed_range(
+            instrument_id, first_bucket.start, first_bucket.end
+        ),
+    )
+    async with connection.transaction():
+        await repository.replace_namespace(
+            connection,
+            replacement_write,
+            required_namespaces=frozenset({"trades", "candles"}),
+        )
+    minute_writes[0] = replacement_write
+
+    minute_row = await connection.fetchrow(
+        "SELECT features::text,coverage::text,source_cutoff,computed_at "
+        "FROM market_statistics WHERE instrument_id=$1 AND duration_code='PT1M' "
+        "AND start_time=$2",
+        instrument_id,
+        start,
+    )
+    minute_features = json.loads(minute_row["features"])
+    assert set(minute_features) == {"trades", "candles"}
+    assert minute_features["trades"]["close"] == "100"
+    assert minute_features["candles"]["close"] == "103"
+    assert minute_row["source_cutoff"] == replacement.close_time
+    assert minute_row["source_cutoff"] != minute_row["computed_at"]
+
+    async def write_parent(
+        parent: Bucket,
+        child_duration: DurationCode,
+    ) -> NamespaceWrite:
+        children = await repository.load_namespace_children(
+            connection,
+            namespace="candles",
+            instrument_id=instrument_id,
+            child_duration=child_duration,
+            start=parent.start,
+            end=parent.end,
+            feature_schema_version=1,
+        )
+        features = fold_candle_children(item.features for item in children)
+        source_cutoff = max(item.source_cutoff for item in children)
+        write = NamespaceWrite(
+            instrument_id=instrument_id,
+            namespace="candles",
+            bucket=parent,
+            feature_schema_version=1,
+            source_cutoff=source_cutoff,
+            features=features,
+            coverage=NamespaceCoverage(
+                state=CoverageState.COMPLETE,
+                terminal=True,
+                expected_count=features.expected_candles,
+                observed_count=features.observed_candles,
+                raw_input_count=sum(item.coverage.raw_input_count for item in children),
+                gap_ids=(),
+                sources=("exchange_archive",),
+                native_resolutions_seconds=(60,),
+                field_availability=children[0].coverage.field_availability,
+                reason_codes=(),
+            ),
+        )
+        async with connection.transaction():
+            await repository.replace_namespace(
+                connection,
+                write,
+                required_namespaces=frozenset({"candles"}),
+            )
+        return write
+
+    hour = await write_parent(bucket_for(DurationCode.PT1H, start), DurationCode.PT1M)
+    day = await write_parent(bucket_for(DurationCode.P1D, start), DurationCode.PT1H)
+    long_parents = [
+        await write_parent(bucket_for(duration, start), DurationCode.P1D)
+        for duration in (DurationCode.P1W, DurationCode.P1M, DurationCode.P1Y)
+    ]
+
+    expected_features = fold_candle_children(item.features for item in minute_writes)
+    assert hour.features == expected_features
+    assert day.features == expected_features
+    assert all(item.features == expected_features for item in long_parents)
+    assert all(item.source_cutoff == raw[1].close_time for item in [hour, day, *long_parents])
