@@ -86,17 +86,20 @@ class OpenInterestPipeline:
         key = binding.requirement.stream_key
         checkpoint = await self._repository.get_checkpoint(key)
         earliest = frontier - self._historical_window
-        start = earliest if checkpoint is None else checkpoint.last_event_time
+        start = _backfill_start(checkpoint, earliest)
         reason: str | None = None
-        if checkpoint is not None and checkpoint.last_event_time < earliest:
+        exhausted = True
+        if start < earliest:
             reason = "provider_history_unavailable"
             await self._gap(
                 binding,
-                checkpoint.last_event_time,
+                start,
                 earliest,
                 reason,
             )
             start = earliest
+        if checkpoint is not None:
+            await self._record_progress(binding, checkpoint, backfill_cursor=start)
         try:
             async for record in source.fetch(
                 instrument_id=binding.instrument_id,
@@ -108,7 +111,11 @@ class OpenInterestPipeline:
             ):
                 sample = _require_oi(record, binding)
                 if sample.sample_time <= frontier:
-                    await self._persist(binding, sample, query_frontier=frontier)
+                    await self._persist(
+                        binding,
+                        sample,
+                        backfill_cursor=sample.sample_time,
+                    )
         except SourceContractError as error:
             await self._gap(binding, start, frontier, error.code)
             await progress(
@@ -135,10 +142,16 @@ class OpenInterestPipeline:
                 )
                 raise
             reason = error.code
+            exhausted = False
             await self._gap(binding, start, frontier, reason)
         checkpoint = await self._repository.get_checkpoint(key)
-        if checkpoint is not None:
-            await self._record_query_frontier(binding, checkpoint, frontier)
+        if checkpoint is not None and exhausted:
+            await self._record_progress(
+                binding,
+                checkpoint,
+                query_frontier=frontier,
+                backfill_cursor=frontier,
+            )
             checkpoint = await self._repository.get_checkpoint(key)
         hot = checkpoint is not None and checkpoint.last_event_time >= frontier - timedelta(
             seconds=60
@@ -151,6 +164,7 @@ class OpenInterestPipeline:
         sample: OpenInterestSample,
         *,
         query_frontier: datetime | None = None,
+        backfill_cursor: datetime | None = None,
     ) -> None:
         key = binding.requirement.stream_key
         async with self._locks.setdefault(key, asyncio.Lock()):
@@ -158,7 +172,11 @@ class OpenInterestPipeline:
             position = sample.sample_time
             if current is not None:
                 position = max(position, current.last_event_time)
-            payload = _query_payload(current, query_frontier)
+            payload = _progress_payload(
+                current,
+                query_frontier=query_frontier,
+                backfill_cursor=backfill_cursor,
+            )
             dirty_start = _floor_five_minutes(sample.sample_time)
             await self._uow.commit(
                 CanonicalBatch(
@@ -173,11 +191,13 @@ class OpenInterestPipeline:
                 self._writer,
             )
 
-    async def _record_query_frontier(
+    async def _record_progress(
         self,
         binding: StreamBinding,
         checkpoint: CheckpointToken,
-        frontier: datetime,
+        *,
+        query_frontier: datetime | None = None,
+        backfill_cursor: datetime | None = None,
     ) -> None:
         key = binding.requirement.stream_key
         async with self._locks.setdefault(key, asyncio.Lock()):
@@ -191,7 +211,11 @@ class OpenInterestPipeline:
                     CheckpointToken(
                         current.last_event_time,
                         current.last_native_sequence,
-                        _query_payload(current, frontier),
+                        _progress_payload(
+                            current,
+                            query_frontier=query_frontier,
+                            backfill_cursor=backfill_cursor,
+                        ),
                     ),
                 ),
                 self._writer,
@@ -237,22 +261,43 @@ def _floor_five_minutes(value: datetime) -> datetime:
     return epoch + timedelta(seconds=elapsed // 300 * 300)
 
 
-def _query_payload(
-    checkpoint: CheckpointToken | None, frontier: datetime | None
+def _backfill_start(checkpoint: CheckpointToken | None, default: datetime) -> datetime:
+    return _checkpoint_time(checkpoint, "source_backfill_cursor_v1") or default
+
+
+def _progress_payload(
+    checkpoint: CheckpointToken | None,
+    *,
+    query_frontier: datetime | None = None,
+    backfill_cursor: datetime | None = None,
 ) -> dict[str, object]:
-    if frontier is None:
-        return {}
-    if checkpoint is not None:
-        previous = checkpoint.checkpoint.get("source_query_frontier_v1")
-        if isinstance(previous, str):
-            try:
-                frontier = max(
-                    frontier,
-                    datetime.fromisoformat(previous.replace("Z", "+00:00")),
-                )
-            except (TypeError, ValueError):
-                raise SourceContractError("checkpoint_payload_invalid") from None
-    return {"source_query_frontier_v1": frontier.isoformat().replace("+00:00", "Z")}
+    payload: dict[str, object] = {}
+    for key, value in (
+        ("source_query_frontier_v1", query_frontier),
+        ("source_backfill_cursor_v1", backfill_cursor),
+    ):
+        if value is None:
+            continue
+        previous = _checkpoint_time(checkpoint, key)
+        if previous is not None:
+            value = max(previous, value)
+        payload[key] = value.isoformat().replace("+00:00", "Z")
+    return payload
+
+
+def _checkpoint_time(checkpoint: CheckpointToken | None, key: str) -> datetime | None:
+    if checkpoint is None or key not in checkpoint.checkpoint:
+        return None
+    value = checkpoint.checkpoint[key]
+    if not isinstance(value, str):
+        raise SourceContractError("checkpoint_payload_invalid")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise SourceContractError("checkpoint_payload_invalid") from None
+    if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
+        raise SourceContractError("checkpoint_payload_invalid")
+    return parsed
 
 
 def _progress(

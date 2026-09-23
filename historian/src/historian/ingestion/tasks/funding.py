@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from historian.domain.market import FeedType, FundingSettlement, MarketRecord
 from historian.domain.statistics import DurationCode, bucket_for
 from historian.exchanges.base import RecentSource
+from historian.exchanges.binance.polling import SuccessfulQuery
 from historian.exchanges.errors import SourceContractError, SourceUnavailable
 from historian.ingestion.base import StreamBinding
 from historian.repositories.checkpoints import CanonicalBatch, CheckpointToken, IngestionUnitOfWork
@@ -40,19 +41,33 @@ class FundingPipeline:
     async def consume_live(
         self,
         binding: StreamBinding,
-        events: AsyncIterator[MarketRecord],
+        events: AsyncIterator[MarketRecord | SuccessfulQuery],
         progress: ProgressSink,
     ) -> None:
         iterator = events.__aiter__()
         try:
             async for record in iterator:
+                if isinstance(record, SuccessfulQuery):
+                    checkpoint = await self._repository.get_checkpoint(
+                        binding.requirement.stream_key
+                    )
+                    if checkpoint is not None:
+                        await self._record_progress(
+                            binding,
+                            checkpoint,
+                            query_frontier=record.query_frontier,
+                        )
+                        checkpoint = await self._repository.get_checkpoint(
+                            binding.requirement.stream_key
+                        )
+                    await progress(
+                        binding.requirement.stream_key,
+                        _progress(checkpoint, record.query_frontier, True),
+                    )
+                    continue
                 settlement = _require_funding(record, binding)
                 try:
-                    await self._persist(
-                        binding,
-                        settlement,
-                        query_frontier=settlement.received_time,
-                    )
+                    await self._persist(binding, settlement)
                 except SourceContractError as error:
                     await self._gap(
                         binding,
@@ -61,14 +76,6 @@ class FundingPipeline:
                         error.code,
                     )
                     raise
-                await progress(
-                    binding.requirement.stream_key,
-                    _progress(
-                        await self._repository.get_checkpoint(binding.requirement.stream_key),
-                        settlement.received_time,
-                        True,
-                    ),
-                )
         finally:
             closer = getattr(iterator, "aclose", None)
             if closer is not None:
@@ -83,7 +90,9 @@ class FundingPipeline:
     ) -> None:
         key = binding.requirement.stream_key
         checkpoint = await self._repository.get_checkpoint(key)
-        start = frontier - self._recent_window if checkpoint is None else checkpoint.last_event_time
+        start = _backfill_start(checkpoint, frontier - self._recent_window)
+        if checkpoint is not None:
+            await self._record_progress(binding, checkpoint, backfill_cursor=start)
         try:
             async for record in source.fetch(
                 instrument_id=binding.instrument_id,
@@ -95,10 +104,19 @@ class FundingPipeline:
             ):
                 settlement = _require_funding(record, binding)
                 if settlement.funding_time <= frontier:
-                    await self._persist(binding, settlement, query_frontier=frontier)
+                    await self._persist(
+                        binding,
+                        settlement,
+                        backfill_cursor=settlement.funding_time,
+                    )
             checkpoint = await self._repository.get_checkpoint(key)
             if checkpoint is not None:
-                await self._record_query_frontier(binding, checkpoint, frontier)
+                await self._record_progress(
+                    binding,
+                    checkpoint,
+                    query_frontier=frontier,
+                    backfill_cursor=frontier,
+                )
                 checkpoint = await self._repository.get_checkpoint(key)
             await progress(key, _progress(checkpoint, frontier, True))
         except (SourceContractError, SourceUnavailable) as error:
@@ -119,7 +137,7 @@ class FundingPipeline:
         binding: StreamBinding,
         settlement: FundingSettlement,
         *,
-        query_frontier: datetime | None = None,
+        backfill_cursor: datetime | None = None,
     ) -> None:
         key = binding.requirement.stream_key
         async with self._locks.setdefault(key, asyncio.Lock()):
@@ -127,7 +145,7 @@ class FundingPipeline:
             position = settlement.funding_time
             if current is not None:
                 position = max(position, current.last_event_time)
-            payload = _query_payload(current, query_frontier)
+            payload = _progress_payload(current, backfill_cursor=backfill_cursor)
             dirty_start = bucket_for(DurationCode.PT1M, settlement.funding_time).start
             await self._uow.commit(
                 CanonicalBatch(
@@ -142,11 +160,13 @@ class FundingPipeline:
                 self._writer,
             )
 
-    async def _record_query_frontier(
+    async def _record_progress(
         self,
         binding: StreamBinding,
         checkpoint: CheckpointToken,
-        frontier: datetime,
+        *,
+        query_frontier: datetime | None = None,
+        backfill_cursor: datetime | None = None,
     ) -> None:
         key = binding.requirement.stream_key
         async with self._locks.setdefault(key, asyncio.Lock()):
@@ -160,7 +180,11 @@ class FundingPipeline:
                     CheckpointToken(
                         current.last_event_time,
                         current.last_native_sequence,
-                        _query_payload(current, frontier),
+                        _progress_payload(
+                            current,
+                            query_frontier=query_frontier,
+                            backfill_cursor=backfill_cursor,
+                        ),
                     ),
                 ),
                 self._writer,
@@ -199,22 +223,43 @@ def _require_funding(record: MarketRecord, binding: StreamBinding) -> FundingSet
     return record
 
 
-def _query_payload(
-    checkpoint: CheckpointToken | None, frontier: datetime | None
+def _backfill_start(checkpoint: CheckpointToken | None, default: datetime) -> datetime:
+    return _checkpoint_time(checkpoint, "source_backfill_cursor_v1") or default
+
+
+def _progress_payload(
+    checkpoint: CheckpointToken | None,
+    *,
+    query_frontier: datetime | None = None,
+    backfill_cursor: datetime | None = None,
 ) -> dict[str, object]:
-    if frontier is None:
-        return {}
-    if checkpoint is not None:
-        previous = checkpoint.checkpoint.get("source_query_frontier_v1")
-        if isinstance(previous, str):
-            try:
-                frontier = max(
-                    frontier,
-                    datetime.fromisoformat(previous.replace("Z", "+00:00")),
-                )
-            except (TypeError, ValueError):
-                raise SourceContractError("checkpoint_payload_invalid") from None
-    return {"source_query_frontier_v1": frontier.isoformat().replace("+00:00", "Z")}
+    payload: dict[str, object] = {}
+    for key, value in (
+        ("source_query_frontier_v1", query_frontier),
+        ("source_backfill_cursor_v1", backfill_cursor),
+    ):
+        if value is None:
+            continue
+        previous = _checkpoint_time(checkpoint, key)
+        if previous is not None:
+            value = max(previous, value)
+        payload[key] = value.isoformat().replace("+00:00", "Z")
+    return payload
+
+
+def _checkpoint_time(checkpoint: CheckpointToken | None, key: str) -> datetime | None:
+    if checkpoint is None or key not in checkpoint.checkpoint:
+        return None
+    value = checkpoint.checkpoint[key]
+    if not isinstance(value, str):
+        raise SourceContractError("checkpoint_payload_invalid")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise SourceContractError("checkpoint_payload_invalid") from None
+    if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
+        raise SourceContractError("checkpoint_payload_invalid")
+    return parsed
 
 
 def _progress(

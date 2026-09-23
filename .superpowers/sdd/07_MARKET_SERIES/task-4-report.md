@@ -53,3 +53,71 @@ Final verification:
 
 - Task 8 must register the two dedicated pipelines and `BinancePollingSource` exactly once; the preserved generic market-series candidate remains unaccepted.
 - Data-health rendering of terminal OI history coverage and readiness composition remains Task 8. Task 4 exposes the stable progress reason and durable query frontier needed by that integration.
+
+## Review fix round 1
+
+Fixed the five findings against reviewed HEAD `19c3b6d`:
+
+- Added durable inclusive `source_backfill_cursor_v1` state. Funding and OI now default an absent cursor to the full 31-day/30-day backfill boundary instead of reusing a live event identity checkpoint, and live polling preserves the cursor while catch-up is active.
+- Added explicit `SuccessfulQuery` polling progress. A successful funding query now emits a frontier even when it returns no settlements; raw funding rows do not stand in for successful query completion.
+- Catch-up row commits now preserve the prior `source_query_frontier_v1`, save only the yielded backfill cursor, and advance the full query frontier only after normal iterator exhaustion. OI terminal-unavailable handling after a partial yield also leaves the query frontier at its prior value.
+- Equal-priority OI replays with equal economics and a newer `received_time` now refresh the authority receipt timestamp, preventing an older later correction from winning.
+- The atomic ingestion unit of work now appends a requested dirty range only when a non-empty observation batch changes at least one row. Explicit empty-batch dirty markers retain their existing behavior.
+
+No Task 5-8 candidate, runtime, Compose, or statistics implementation file was edited for this fix round.
+
+### RED regression evidence
+
+The initial focused PostgreSQL run failed all eight new probes for the reviewed behaviors:
+
+```text
+pytest tests/integration/test_funding_oi_pipeline.py \
+  -k 'equal_economics_refreshes or live_first or empty_funding_poll or failed_catchup or noop_catchup or losing_catchup' -q
+8 failed, 9 deselected in 8.91s
+```
+
+After tightening the exhaustion rule to include OI's terminal history-unavailable branch, that dedicated probe also failed before the branch fix:
+
+```text
+pytest tests/integration/test_funding_oi_pipeline.py -k 'oi_non_exhausted_catchup' -q
+1 failed, 16 deselected in 1.51s
+```
+
+The first broad candle regression then exposed the required empty-batch exception to the dirty-range gate:
+
+```text
+pytest tests/integration/test_candle_pipeline.py -q
+1 failed, 11 passed in 8.30s
+```
+
+The failure was `test_uow_stale_incoming_dirty_payload_cannot_truncate_locked_range`; the gate was narrowed so only non-empty zero-change observation batches suppress dirty ranges.
+
+### Final verification commands and output
+
+Commands ran from `historian/` with `TEST_DATABASE_URL` pointing at the existing `historian-phase7-test-db` container on `127.0.0.1:55437`. `UV_PROJECT_ENVIRONMENT` selected the existing project virtual environment and `--no-sync` avoided mutating the worktree-local environment.
+
+```powershell
+uv run --no-sync pytest tests/unit/exchanges/binance/test_rest.py tests/unit/exchanges/binance/test_normalize.py tests/unit/test_series_precedence.py tests/integration/test_funding_oi_pipeline.py -q
+# 92 passed in 9.49s
+
+uv run --no-sync pytest tests/unit -q
+# 333 passed in 5.22s
+
+uv run --no-sync pytest tests/integration/test_ingestion_foundation.py -q
+# 42 passed in 15.17s
+
+uv run --no-sync pytest tests/integration/test_candle_pipeline.py -q
+# 12 passed in 8.17s
+
+uv run --no-sync pytest tests/integration/test_trade_pipeline.py -q
+# 21 passed in 30.66s
+
+uv run --no-sync ruff check .
+# All checks passed!
+
+uv run --no-sync ruff format --check src/historian/exchanges/binance/polling.py src/historian/ingestion/tasks/funding.py src/historian/ingestion/tasks/open_interest.py src/historian/repositories/checkpoints.py src/historian/repositories/open_interest.py tests/integration/test_funding_oi_pipeline.py
+# 6 files already formatted
+
+uv run --no-sync mypy src
+# Success: no issues found in 74 source files
+```

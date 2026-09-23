@@ -51,7 +51,7 @@ def _choose(old: OpenInterestSample | None, new: OpenInterestSample) -> OpenInte
     if new.source_priority > old.source_priority:
         return new
     if _economic(old) == _economic(new):
-        return None
+        return new if new.received_time > old.received_time else None
     if new.received_time < old.received_time:
         return None
     if new.received_time == old.received_time:

@@ -19,9 +19,9 @@ from historian.domain.market import (
     OpenInterestSample,
 )
 from historian.exchanges.binance.models import BinanceFundingPayload
-from historian.exchanges.binance.polling import BinancePollingSource
+from historian.exchanges.binance.polling import BinancePollingSource, SuccessfulQuery
 from historian.exchanges.binance.rest import BinanceRestClient
-from historian.exchanges.errors import SourceContractError
+from historian.exchanges.errors import SourceContractError, SourceUnavailable
 from historian.ingestion.base import StreamBinding
 from historian.ingestion.tasks.funding import FundingPipeline
 from historian.ingestion.tasks.open_interest import OpenInterestPipeline
@@ -60,10 +60,17 @@ async def sparse_db():
         await connection.close()
 
 
-def funding(instrument_id: int, *, received: datetime, rate: str = "0.0001", mark=None):
+def funding(
+    instrument_id: int,
+    *,
+    received: datetime,
+    rate: str = "0.0001",
+    mark=None,
+    event_time: datetime = datetime(2026, 1, 1, tzinfo=UTC),
+):
     return FundingSettlement(
         instrument_id,
-        datetime(2026, 1, 1, tzinfo=UTC),
+        event_time,
         Decimal(rate),
         None if mark is None else Decimal(mark),
         None,
@@ -80,11 +87,12 @@ def oi(
     value: str = "100",
     source: str = "current_poll",
     resolution: int = 60,
+    sample_time: datetime = datetime(2026, 1, 1, 0, 2, tzinfo=UTC),
 ):
     return OpenInterestSample(
         instrument_id,
         resolution,
-        datetime(2026, 1, 1, 0, 2, tzinfo=UTC),
+        sample_time,
         Decimal(value),
         None,
         source,
@@ -143,6 +151,37 @@ async def test_oi_equal_priority_uses_received_time_and_exact_tie_conflicts(spar
             connection, [oi(instrument_id, received=now + timedelta(seconds=1), value="120")]
         )
     assert await connection.fetchval("SELECT open_interest FROM open_interest") == Decimal("110")
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_oi_equal_economics_refreshes_authority_receipt_time(sparse_db):
+    connection, instrument_id = sparse_db
+    writer = OpenInterestBatchWriter()
+    received = datetime(2026, 1, 2, tzinfo=UTC)
+    assert await writer.write(connection, [oi(instrument_id, received=received)]) == 1
+    assert (
+        await writer.write(
+            connection,
+            [oi(instrument_id, received=received + timedelta(seconds=2))],
+        )
+        == 1
+    )
+    assert (
+        await writer.write(
+            connection,
+            [
+                oi(
+                    instrument_id,
+                    received=received + timedelta(seconds=1),
+                    value="90",
+                )
+            ],
+        )
+        == 0
+    )
+    row = await connection.fetchrow("SELECT open_interest,received_time FROM open_interest")
+    assert tuple(row.values()) == (Decimal("100"), received + timedelta(seconds=2))
 
 
 @pytest.mark.database
@@ -229,6 +268,7 @@ async def test_sparse_pipelines_commit_raw_dirty_and_checkpoint_atomically(spars
 
     async def funding_events():
         yield funding(instrument_id, received=now)
+        yield SuccessfulQuery(now)
 
     async def oi_events():
         yield oi(instrument_id, received=now)
@@ -254,6 +294,370 @@ async def test_sparse_pipelines_commit_raw_dirty_and_checkpoint_atomically(spars
         {"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:05:00Z"}
     ]
     assert oi_checkpoint["source_query_frontier_v1"] == "2026-01-01T00:02:00Z"
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_funding_live_first_keeps_full_backfill_start(sparse_db):
+    connection, instrument_id = sparse_db
+    pool = Pool(connection)
+    pipeline = FundingPipeline(
+        ingestion_uow=IngestionUnitOfWork(pool),
+        writer=FundingBatchWriter(),
+        repository=FundingRepository(pool),
+        gaps=GapRepository(pool),
+    )
+    key = "binance:usd_m_perpetual:BTC/USDT:funding"
+    binding = StreamBinding(
+        StreamRequirement(key, "binance", True, 600, 30, 300),
+        instrument_id,
+        MarketType.USD_M_PERPETUAL,
+        "BTC/USDT",
+        FeedType.FUNDING,
+    )
+    frontier = datetime(2026, 2, 1, tzinfo=UTC)
+
+    async def live():
+        yield funding(
+            instrument_id,
+            received=frontier,
+            event_time=frontier,
+        )
+
+    class EmptySource:
+        start = None
+
+        async def fetch(self, **kwargs):
+            self.start = kwargs["start"]
+            if False:
+                yield None
+
+    source = EmptySource()
+    await pipeline.consume_live(binding, live(), _ignore_progress)
+    await pipeline.catch_up(binding, frontier, source, _ignore_progress)
+
+    assert source.start == frontier - timedelta(days=31)
+    checkpoint = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key=$1", key
+        )
+    )
+    assert checkpoint["source_backfill_cursor_v1"] == "2026-02-01T00:00:00Z"
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_oi_live_first_keeps_full_backfill_start(sparse_db):
+    connection, instrument_id = sparse_db
+    pool = Pool(connection)
+    pipeline = OpenInterestPipeline(
+        ingestion_uow=IngestionUnitOfWork(pool),
+        writer=OpenInterestBatchWriter(),
+        repository=OpenInterestRepository(pool),
+        gaps=GapRepository(pool),
+    )
+    key = "binance:usd_m_perpetual:BTC/USDT:open_interest"
+    binding = StreamBinding(
+        StreamRequirement(key, "binance", True, 120, 30, 60),
+        instrument_id,
+        MarketType.USD_M_PERPETUAL,
+        "BTC/USDT",
+        FeedType.OPEN_INTEREST,
+    )
+    frontier = datetime(2026, 2, 1, tzinfo=UTC)
+
+    async def live():
+        yield oi(
+            instrument_id,
+            received=frontier,
+            sample_time=frontier,
+        )
+
+    class EmptySource:
+        start = None
+
+        async def fetch(self, **kwargs):
+            self.start = kwargs["start"]
+            if False:
+                yield None
+
+    source = EmptySource()
+    await pipeline.consume_live(binding, live(), _ignore_progress)
+    await pipeline.catch_up(binding, frontier, source, _ignore_progress)
+
+    assert source.start == frontier - timedelta(days=30)
+    checkpoint = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key=$1", key
+        )
+    )
+    assert checkpoint["source_backfill_cursor_v1"] == "2026-02-01T00:00:00Z"
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_empty_funding_poll_advances_successful_query_frontier(sparse_db):
+    connection, instrument_id = sparse_db
+    pool = Pool(connection)
+    pipeline = FundingPipeline(
+        ingestion_uow=IngestionUnitOfWork(pool),
+        writer=FundingBatchWriter(),
+        repository=FundingRepository(pool),
+        gaps=GapRepository(pool),
+    )
+    key = "binance:usd_m_perpetual:BTC/USDT:funding"
+    binding = StreamBinding(
+        StreamRequirement(key, "binance", True, 600, 30, 300),
+        instrument_id,
+        MarketType.USD_M_PERPETUAL,
+        "BTC/USDT",
+        FeedType.FUNDING,
+    )
+    previous = datetime(2026, 1, 31, 23, 55, tzinfo=UTC)
+    fresh = datetime(2026, 2, 1, tzinfo=UTC)
+
+    async def initial():
+        yield funding(instrument_id, received=previous)
+
+    class EmptyFundingClient:
+        market_type = MarketType.USD_M_PERPETUAL
+
+        async def iter_funding_payloads(self, **_kwargs):
+            if False:
+                yield None
+
+    sleeping = asyncio.Event()
+
+    async def sleeper(_seconds: float) -> None:
+        await sleeping.wait()
+
+    source = BinancePollingSource(
+        {MarketType.USD_M_PERPETUAL: EmptyFundingClient()},
+        clock=lambda: fresh,
+        sleeper=sleeper,
+    )
+    await pipeline.consume_live(binding, initial(), _ignore_progress)
+    iterator = source.events(binding, 300)
+    query_progress = await asyncio.wait_for(anext(iterator), timeout=0.1)
+    await iterator.aclose()
+
+    assert not isinstance(query_progress, FundingSettlement)
+    assert query_progress.query_frontier == fresh
+
+    async def successful_query():
+        yield query_progress
+
+    await pipeline.consume_live(binding, successful_query(), _ignore_progress)
+    checkpoint = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key=$1", key
+        )
+    )
+    assert checkpoint["source_query_frontier_v1"] == "2026-02-01T00:00:00Z"
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_funding_failed_catchup_preserves_query_frontier_and_saves_cursor(sparse_db):
+    connection, instrument_id = sparse_db
+    pool = Pool(connection)
+    pipeline = FundingPipeline(
+        ingestion_uow=IngestionUnitOfWork(pool),
+        writer=FundingBatchWriter(),
+        repository=FundingRepository(pool),
+        gaps=GapRepository(pool),
+    )
+    key = "binance:usd_m_perpetual:BTC/USDT:funding"
+    binding = StreamBinding(
+        StreamRequirement(key, "binance", True, 600, 30, 300),
+        instrument_id,
+        MarketType.USD_M_PERPETUAL,
+        "BTC/USDT",
+        FeedType.FUNDING,
+    )
+    previous = datetime(2026, 1, 31, tzinfo=UTC)
+    frontier = datetime(2026, 2, 1, tzinfo=UTC)
+    yielded = frontier - timedelta(days=30)
+
+    async def live():
+        yield funding(instrument_id, received=previous, event_time=previous)
+        yield SuccessfulQuery(previous)
+
+    class FailingSource:
+        async def fetch(self, **_kwargs):
+            yield funding(instrument_id, received=frontier, event_time=yielded)
+            raise SourceUnavailable("provider_unavailable")
+
+    await pipeline.consume_live(binding, live(), _ignore_progress)
+    with pytest.raises(SourceUnavailable, match="^provider_unavailable$"):
+        await pipeline.catch_up(binding, frontier, FailingSource(), _ignore_progress)
+
+    checkpoint = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key=$1", key
+        )
+    )
+    assert checkpoint["source_query_frontier_v1"] == "2026-01-31T00:00:00Z"
+    assert checkpoint["source_backfill_cursor_v1"] == "2026-01-02T00:00:00Z"
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_oi_non_exhausted_catchup_preserves_query_frontier_and_saves_cursor(sparse_db):
+    connection, instrument_id = sparse_db
+    pool = Pool(connection)
+    pipeline = OpenInterestPipeline(
+        ingestion_uow=IngestionUnitOfWork(pool),
+        writer=OpenInterestBatchWriter(),
+        repository=OpenInterestRepository(pool),
+        gaps=GapRepository(pool),
+    )
+    key = "binance:usd_m_perpetual:BTC/USDT:open_interest"
+    binding = StreamBinding(
+        StreamRequirement(key, "binance", True, 120, 30, 60),
+        instrument_id,
+        MarketType.USD_M_PERPETUAL,
+        "BTC/USDT",
+        FeedType.OPEN_INTEREST,
+    )
+    previous = datetime(2026, 1, 31, tzinfo=UTC)
+    frontier = datetime(2026, 2, 1, tzinfo=UTC)
+    yielded = frontier - timedelta(days=29)
+
+    async def live():
+        yield oi(instrument_id, received=previous, sample_time=previous)
+
+    class FailingSource:
+        async def fetch(self, **_kwargs):
+            yield oi(
+                instrument_id,
+                received=frontier,
+                source="historical_rest",
+                resolution=300,
+                sample_time=yielded,
+            )
+            raise SourceUnavailable("provider_history_unavailable")
+
+    await pipeline.consume_live(binding, live(), _ignore_progress)
+    await pipeline.catch_up(binding, frontier, FailingSource(), _ignore_progress)
+
+    checkpoint = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key=$1", key
+        )
+    )
+    assert checkpoint["source_query_frontier_v1"] == "2026-01-31T00:00:00Z"
+    assert checkpoint["source_backfill_cursor_v1"] == "2026-01-03T00:00:00Z"
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_funding_noop_catchup_advances_checkpoint_without_dirtying(sparse_db):
+    connection, instrument_id = sparse_db
+    pool = Pool(connection)
+    pipeline = FundingPipeline(
+        ingestion_uow=IngestionUnitOfWork(pool),
+        writer=FundingBatchWriter(),
+        repository=FundingRepository(pool),
+        gaps=GapRepository(pool),
+    )
+    key = "binance:usd_m_perpetual:BTC/USDT:funding"
+    binding = StreamBinding(
+        StreamRequirement(key, "binance", True, 600, 30, 300),
+        instrument_id,
+        MarketType.USD_M_PERPETUAL,
+        "BTC/USDT",
+        FeedType.FUNDING,
+    )
+    event_time = datetime(2026, 1, 31, tzinfo=UTC)
+    frontier = datetime(2026, 2, 1, tzinfo=UTC)
+    row = funding(instrument_id, received=event_time, event_time=event_time)
+
+    async def initial():
+        yield row
+
+    class ReplaySource:
+        async def fetch(self, **_kwargs):
+            yield row
+
+    await pipeline.consume_live(binding, initial(), _ignore_progress)
+    await connection.execute(
+        "UPDATE collector_checkpoints SET checkpoint=checkpoint - 'statistics_dirty_v1' "
+        "WHERE stream_key=$1",
+        key,
+    )
+    await pipeline.catch_up(binding, frontier, ReplaySource(), _ignore_progress)
+
+    checkpoint = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key=$1", key
+        )
+    )
+    assert checkpoint["source_query_frontier_v1"] == "2026-02-01T00:00:00Z"
+    assert "statistics_dirty_v1" not in checkpoint
+    assert await connection.fetchval("SELECT count(*) FROM funding_rates") == 1
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_oi_losing_catchup_advances_checkpoint_without_dirtying(sparse_db):
+    connection, instrument_id = sparse_db
+    pool = Pool(connection)
+    pipeline = OpenInterestPipeline(
+        ingestion_uow=IngestionUnitOfWork(pool),
+        writer=OpenInterestBatchWriter(),
+        repository=OpenInterestRepository(pool),
+        gaps=GapRepository(pool),
+    )
+    key = "binance:usd_m_perpetual:BTC/USDT:open_interest"
+    binding = StreamBinding(
+        StreamRequirement(key, "binance", True, 120, 30, 60),
+        instrument_id,
+        MarketType.USD_M_PERPETUAL,
+        "BTC/USDT",
+        FeedType.OPEN_INTEREST,
+    )
+    sample_time = datetime(2026, 1, 31, tzinfo=UTC)
+    received = datetime(2026, 2, 1, tzinfo=UTC)
+    frontier = datetime(2026, 2, 2, tzinfo=UTC)
+    authoritative = oi(
+        instrument_id,
+        received=received,
+        source="historical_rest",
+        resolution=300,
+        sample_time=sample_time,
+    )
+
+    async def initial():
+        yield authoritative
+
+    class LosingSource:
+        async def fetch(self, **_kwargs):
+            yield oi(
+                instrument_id,
+                received=received - timedelta(seconds=1),
+                value="90",
+                source="historical_rest",
+                resolution=300,
+                sample_time=sample_time,
+            )
+
+    await pipeline.consume_live(binding, initial(), _ignore_progress)
+    await connection.execute(
+        "UPDATE collector_checkpoints SET checkpoint=checkpoint - 'statistics_dirty_v1' "
+        "WHERE stream_key=$1",
+        key,
+    )
+    await pipeline.catch_up(binding, frontier, LosingSource(), _ignore_progress)
+
+    checkpoint = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key=$1", key
+        )
+    )
+    assert checkpoint["source_query_frontier_v1"] == "2026-02-02T00:00:00Z"
+    assert "statistics_dirty_v1" not in checkpoint
+    assert await connection.fetchval("SELECT open_interest FROM open_interest") == Decimal("100")
 
 
 @pytest.mark.asyncio
@@ -348,6 +752,10 @@ async def test_funding_poll_emits_each_settlement_only_once():
     iterator = source.events(binding, 300)
     first = await anext(iterator)
     assert isinstance(first, FundingSettlement)
+    query_progress = await anext(iterator)
+    assert query_progress == SuccessfulQuery(clock_value)
+    next_query_progress = await anext(iterator)
+    assert next_query_progress == SuccessfulQuery(clock_value)
     pending = asyncio.create_task(anext(iterator))
     await asyncio.sleep(0)
     assert not pending.done()
@@ -443,6 +851,17 @@ async def test_oi_hot_sample_completes_catchup_with_old_history_unavailable(spar
     old = datetime(2025, 12, 1, tzinfo=UTC)
     frontier = datetime(2026, 2, 1, tzinfo=UTC)
     await pipeline.consume_live(binding, live_at(old), _ignore_progress)
+    checkpoint = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key=$1", key
+        )
+    )
+    checkpoint["source_backfill_cursor_v1"] = old.isoformat().replace("+00:00", "Z")
+    await connection.execute(
+        "UPDATE collector_checkpoints SET checkpoint=$2::jsonb WHERE stream_key=$1",
+        key,
+        json.dumps(checkpoint),
+    )
 
     class Source:
         started = asyncio.Event()

@@ -162,7 +162,11 @@ class IngestionUnitOfWork:
                         if key != DIRTY_KEY
                     }
                 )
-                if batch.dirty_start is not None and batch.dirty_end is not None:
+                if (
+                    (not batch.records or inserted > 0)
+                    and batch.dirty_start is not None
+                    and batch.dirty_end is not None
+                ):
                     from historian.statistics.dirty import add_dirty_range
 
                     checkpoint = add_dirty_range(checkpoint, batch.dirty_start, batch.dirty_end)

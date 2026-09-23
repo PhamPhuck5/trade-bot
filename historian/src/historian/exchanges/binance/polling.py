@@ -26,6 +26,11 @@ class PollFrontier:
     latest_event_time: datetime | None
 
 
+@dataclass(frozen=True, slots=True)
+class SuccessfulQuery:
+    query_frontier: datetime
+
+
 class BinancePollingSource:
     def __init__(
         self,
@@ -71,7 +76,7 @@ class BinancePollingSource:
 
     async def events(
         self, binding: StreamBinding, poll_seconds: int
-    ) -> AsyncIterator[MarketRecord]:
+    ) -> AsyncIterator[MarketRecord | SuccessfulQuery]:
         if isinstance(poll_seconds, bool) or poll_seconds <= 0:
             raise SourceContractError("invalid_poll_seconds")
         client = self._client(binding)
@@ -108,6 +113,7 @@ class BinancePollingSource:
                             self._funding_seen[key] = record.funding_time
                             last_seen = record.funding_time
                             yield record
+                    yield SuccessfulQuery(now)
                 else:
                     raise SourceContractError("unsupported_polling_feed")
             except asyncio.CancelledError:
