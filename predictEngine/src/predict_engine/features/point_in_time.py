@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime
+
+from predict_engine.data.contracts import (
+    AggTradeRecord,
+    CandleRecord,
+    CoverageState,
+    DataGap,
+    DataKind,
+    FundingRecord,
+    InputSource,
+    InstrumentKey,
+    MarketDataBatch,
+    MarketRecord,
+    MarketStatisticsRecord,
+    OpenInterestRecord,
+    UtcDateTime,
+)
+from predict_engine.data.errors import SourceContractError
+from predict_engine.data.sources.base import series_key
+
+
+@dataclass(frozen=True, slots=True)
+class StoredRecord:
+    instrument: InstrumentKey
+    input_source: InputSource
+    batch_coverage: CoverageState
+    record: MarketRecord
+
+
+def record_time(record: MarketRecord) -> datetime:
+    if isinstance(record, AggTradeRecord):
+        return record.event_time
+    if isinstance(record, CandleRecord):
+        return record.open_time
+    if isinstance(record, FundingRecord):
+        return record.funding_time
+    if isinstance(record, OpenInterestRecord):
+        return record.sample_time
+    if isinstance(record, MarketStatisticsRecord):
+        return record.start_time
+    raise TypeError("unsupported_market_record")
+
+
+def available_at(stored: StoredRecord) -> datetime:
+    record = stored.record
+    if isinstance(record, AggTradeRecord):
+        return record.received_time or record.event_time
+    if isinstance(record, CandleRecord):
+        return max(record.close_time, record.received_time)
+    if isinstance(record, FundingRecord | OpenInterestRecord):
+        return record.received_time
+    if isinstance(record, MarketStatisticsRecord):
+        return max(record.end_time, record.source_cutoff)
+    raise TypeError("unsupported_market_record")
+
+
+def _key(instrument: InstrumentKey, kind: DataKind) -> tuple[str, str, str, DataKind]:
+    return instrument.exchange, instrument.market_type, instrument.symbol, kind
+
+
+class PointInTimeView:
+    def __init__(self) -> None:
+        self._records: dict[
+            tuple[str, str, str, DataKind], list[StoredRecord]
+        ] = defaultdict(list)
+        self._identities: set[tuple[object, ...]] = set()
+        self._gaps: dict[
+            tuple[str, str, str, DataKind], list[DataGap]
+        ] = defaultdict(list)
+
+    def ingest(self, batch: MarketDataBatch) -> None:
+        key = _key(batch.instrument, batch.data_type)
+        for record in batch.records:
+            if isinstance(record, CandleRecord) and not record.is_closed:
+                continue
+            identity = (*key, *series_key(record))
+            if identity in self._identities:
+                raise SourceContractError("duplicate_feature_input")
+            self._identities.add(identity)
+            self._records[key].append(
+                StoredRecord(
+                    batch.instrument,
+                    batch.input_source,
+                    batch.coverage,
+                    record,
+                )
+            )
+        self._records[key].sort(key=lambda item: series_key(item.record))
+        self._gaps[key].extend(batch.gaps)
+        self._gaps[key].sort(key=lambda gap: (gap.start, gap.end, gap.reason))
+
+    def records_as_of(
+        self,
+        instrument: InstrumentKey,
+        kind: DataKind,
+        as_of: UtcDateTime,
+    ) -> tuple[StoredRecord, ...]:
+        return tuple(
+            item
+            for item in self._records.get(_key(instrument, kind), ())
+            if record_time(item.record) <= as_of and available_at(item) <= as_of
+        )
+
+    def gaps_overlapping(
+        self,
+        instrument: InstrumentKey,
+        start: UtcDateTime,
+        end: UtcDateTime,
+        kinds: frozenset[DataKind] | None = None,
+    ) -> tuple[DataGap, ...]:
+        selected_kinds = frozenset(DataKind) if kinds is None else kinds
+        return tuple(
+            gap
+            for kind in selected_kinds
+            for gap in self._gaps.get(_key(instrument, kind), ())
+            if gap.start < end and gap.end > start
+        )
