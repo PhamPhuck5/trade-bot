@@ -48,3 +48,26 @@ Payload phải chứa `data_type`, `instrument`, `rows`, `coverage`, `gaps`, `so
 - Không có direct database query.
 - Không có downloader.
 - Không có feature engineering hoặc prediction trong Phase 1.
+
+## Point-in-time features
+
+`FeaturePipeline` dùng chung cho training và live. Caller ingest các `MarketDataBatch` vào
+`PointInTimeView`, sau đó yêu cầu feature row tại một UTC `as_of`.
+
+```python
+from predict_engine.features import FeaturePipeline, PointInTimeView
+
+view = PointInTimeView()
+for batch in batches:
+    view.ingest(batch)
+
+row = FeaturePipeline().build(view, instrument, as_of)
+```
+
+Mỗi feature có value, missing mask, age, coverage và source quality. Missing value là `NaN`,
+không phải zero. `market_v1` đọc trực tiếp trade statistics chuẩn hóa từ Historian khi có final
+`PT1M market_statistics`; raw archive aggTrade được reduce theo cùng semantics.
+Quality tier gồm `FULL`, `DEGRADED`, `MINIMAL`, `UNAVAILABLE`; `FULL` chỉ đi với
+`gap_profile=none`. Thiếu trade activity, funding, OI hoặc context cap row ở `DEGRADED` nhưng
+không chặn việc tạo feature row; thiếu/stale price anchor mới tạo `UNAVAILABLE`. `gap_profile`
+được derive deterministic từ coverage/gap metadata và là contract đầu vào cho fallback routing.
