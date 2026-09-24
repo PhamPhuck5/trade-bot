@@ -71,3 +71,26 @@ Quality tier gồm `FULL`, `DEGRADED`, `MINIMAL`, `UNAVAILABLE`; `FULL` chỉ đ
 `gap_profile=none`. Thiếu trade activity, funding, OI hoặc context cap row ở `DEGRADED` nhưng
 không chặn việc tạo feature row; thiếu/stale price anchor mới tạo `UNAVAILABLE`. `gap_profile`
 được derive deterministic từ coverage/gap metadata và là contract đầu vào cho fallback routing.
+
+## Multi-horizon labels và dataset
+
+Phase 3 nhận `FeatureVariant` point-in-time và closed `MinuteBar` outcome do caller cung cấp.
+Nó không tự gọi Historian. Mặc định mỗi base example sinh target cho horizon 5m, 15m,
+60m; mọi original/natural/simulated variant của cùng base dùng lại target đó.
+
+```python
+labels = LabelConfig(horizons_minutes=(5, 15, 60))
+costs = CostModelConfig()
+result = DatasetBuilder(labels, costs).build(feature_variants, outcome_series)
+artifact = DatasetWriter().write(result, output_root, labels, costs, lineage)
+```
+
+Execution proxy mặc định dùng VWAP của minute bar bắt đầu tại decision time và VWAP của bar
+bắt đầu tại `decision_time + horizon`. Outcome thiếu hoặc không liên tục bị ghi vào
+`omissions.jsonl` cho mọi variant của base example; không forward-fill label. Gap simulation
+chỉ được thay input tại/trước decision time và có stable scenario ID. Dataset directory được
+đặt theo content-derived ID, chứa `dataset.parquet`, `manifest.json` và `omissions.jsonl`, và
+không bị overwrite.
+
+`research_cost_v1` giả định 10 bps round-trip cộng 5 bps safety margin chỉ để nghiên cứu.
+Không diễn giải assumption này thành cost hoặc profitability production.
