@@ -56,6 +56,19 @@ def test_feature_row_preserves_nan_and_explicit_missing_mask() -> None:
         FeatureRow(
             **(row.model_dump() | {"quality_tier": FeatureQualityTier.FULL})
         )
+    with pytest.raises(
+        ValidationError,
+        match="full_quality_requires_complete_features",
+    ):
+        FeatureRow(
+            **(
+                row.model_dump()
+                | {
+                    "quality_tier": FeatureQualityTier.FULL,
+                    "gap_profile": GapProfile.NONE,
+                }
+            )
+        )
 
 
 def test_fragment_requires_matching_keys() -> None:

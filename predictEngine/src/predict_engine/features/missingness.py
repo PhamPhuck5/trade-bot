@@ -2,7 +2,7 @@ from collections.abc import Iterable
 
 from pydantic import Field
 
-from predict_engine.data import CoverageState, DataGap, DataKind, MarketDataBatch
+from predict_engine.data import DataGap, DataKind, MarketDataBatch
 from predict_engine.data.contracts import FrozenModel, UtcDateTime
 from predict_engine.features.contracts import GapProfile
 from predict_engine.features.point_in_time import record_time
@@ -47,9 +47,6 @@ def apply_missingness(
             batch.model_copy(
                 update={
                     "records": kept,
-                    "coverage": (
-                        CoverageState.PARTIAL if kept else CoverageState.MISSING
-                    ),
                     "gaps": (*batch.gaps, gap),
                 }
             )

@@ -59,7 +59,7 @@ def test_scenario_removes_only_selected_records_and_adds_gap() -> None:
     output = apply_missingness((batch,), scenario)[0]
 
     assert [row.native_aggregate_id for row in output.records] == [0, 2]
-    assert output.coverage is CoverageState.PARTIAL
+    assert output.coverage is CoverageState.COMPLETE
     assert output.gaps[-1].reason == "simulated:one_minute_gap"
 
 
@@ -104,3 +104,32 @@ def test_scenario_can_drop_optional_family_without_removing_price_anchor() -> No
     assert row.quality_tier is not FeatureQualityTier.UNAVAILABLE
     assert isnan(row.values["funding_rate"])
     assert row.missing["funding_rate"] is True
+
+
+def test_scenario_does_not_reduce_coverage_before_its_interval() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    batch = MarketDataBatch(
+        input_source=InputSource.HISTORIAN_SERVICE,
+        data_type=DataKind.AGG_TRADE,
+        instrument=BTC,
+        records=tuple(trade(start + timedelta(minutes=i, seconds=1), i) for i in range(61)),
+        coverage=CoverageState.COMPLETE,
+    )
+    scenario = MissingnessScenario(
+        scenario_id="last_minute_gap",
+        expected_gap_profile=GapProfile.PARTIAL_CORE_WINDOW,
+        start=start + timedelta(minutes=60),
+        end=start + timedelta(minutes=61),
+        data_types=frozenset({DataKind.AGG_TRADE}),
+    )
+    original_view = PointInTimeView()
+    original_view.ingest(batch)
+    simulated_view = PointInTimeView()
+    simulated_view.ingest(apply_missingness((batch,), scenario)[0])
+    as_of = start + timedelta(minutes=31)
+
+    original = FeaturePipeline().build(original_view, BTC, as_of)
+    simulated = FeaturePipeline().build(simulated_view, BTC, as_of)
+
+    assert simulated.values["return_1m"] == original.values["return_1m"]
+    assert simulated.feature_coverage["return_1m"] == 1.0

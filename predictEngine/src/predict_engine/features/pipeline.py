@@ -8,7 +8,7 @@ from predict_engine.features.contracts import (
     FeatureSourceQuality,
 )
 from predict_engine.features.core import build_core_fragments
-from predict_engine.features.minute_bars import MinuteBarBuilder
+from predict_engine.features.minute_bars import MinuteBarBuilder, completed_minute_end
 from predict_engine.features.point_in_time import PointInTimeView
 from predict_engine.features.quality import (
     CORE_FAMILIES,
@@ -48,7 +48,9 @@ class FeaturePipeline:
         )
         anchor = bars[-1] if bars else None
         anchor_age = None if anchor is None else (as_of - anchor.end).total_seconds()
-        start = as_of - timedelta(minutes=self.config.maximum_lookback_minutes)
+        start = completed_minute_end(as_of) - timedelta(
+            minutes=self.config.maximum_lookback_minutes
+        )
         core_data_kinds = frozenset(
             {DataKind.AGG_TRADE, DataKind.CANDLE, DataKind.MARKET_STATISTICS}
         )
@@ -56,7 +58,13 @@ class FeaturePipeline:
             view.gaps_overlapping(instrument, start, as_of, core_data_kinds)
         )
         family_coverage = {
-            fragment.family: min(fragment.coverage.values(), default=0.0)
+            fragment.family: min(
+                (
+                    0.0 if fragment.missing[name] else feature_coverage
+                    for name, feature_coverage in fragment.coverage.items()
+                ),
+                default=0.0,
+            )
             for fragment in fragments
         }
         gap_profile = classify_gap_profile(

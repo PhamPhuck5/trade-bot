@@ -15,6 +15,7 @@ from predict_engine.data import (
     MarketType,
 )
 from predict_engine.features.contracts import (
+    FeatureFamily,
     FeatureQualityTier,
     FeatureSetConfig,
     GapProfile,
@@ -195,3 +196,16 @@ def test_pipeline_returns_minimal_row_when_core_gap_exists_but_anchor_is_fresh()
     assert row.anchor_time == as_of
     assert isnan(row.values["return_60m"])
     assert row.missing["return_60m"] is True
+
+
+def test_missing_core_baseline_reduces_family_coverage_and_quality() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    as_of = start + timedelta(minutes=61)
+    view = PointInTimeView()
+    view.ingest(trade_batch(start + timedelta(minutes=1), 60))
+
+    row = FeaturePipeline().build(view, BTC, as_of)
+
+    assert row.missing["return_60m"] is True
+    assert row.family_coverage[FeatureFamily.RETURN] == 0.0
+    assert row.quality_tier is FeatureQualityTier.MINIMAL

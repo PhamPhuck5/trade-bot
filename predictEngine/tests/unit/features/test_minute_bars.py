@@ -253,3 +253,72 @@ def test_provisional_statistics_is_not_used_as_final_bar() -> None:
     ingest(view, DataKind.MARKET_STATISTICS, (row,))
 
     assert MinuteBarBuilder().build(view, BTC, start + timedelta(minutes=1), 1) == ()
+
+
+def test_empty_final_statistics_uses_candle_fallback_without_fabricating_price() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    original = statistics(start, "101")
+    empty = original.model_copy(
+        update={
+            "features": {
+                "trades": {
+                    **original.features["trades"],
+                    "open": None,
+                    "high": None,
+                    "low": None,
+                    "close": None,
+                    "vwap": None,
+                    "base_volume": "0",
+                    "quote_volume": "0",
+                    "taker_buy_base_volume": "0",
+                    "taker_sell_base_volume": "0",
+                    "aggregate_event_count": 0,
+                    "underlying_trade_count": 0,
+                }
+            }
+        }
+    )
+    view = PointInTimeView()
+    ingest(view, DataKind.CANDLE, (candle(start, "99"),))
+    ingest(view, DataKind.MARKET_STATISTICS, (empty,))
+
+    bar = MinuteBarBuilder().build(view, BTC, start + timedelta(minutes=1), 1)[0]
+
+    assert bar.source == "candle"
+    assert bar.close == Decimal("99")
+
+
+def test_empty_final_statistics_without_price_source_returns_no_bar() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    original = statistics(start, "101")
+    empty = original.model_copy(
+        update={
+            "features": {
+                "trades": {
+                    **original.features["trades"],
+                    "open": None,
+                    "high": None,
+                    "low": None,
+                    "close": None,
+                }
+            }
+        }
+    )
+    view = PointInTimeView()
+    ingest(view, DataKind.MARKET_STATISTICS, (empty,))
+
+    assert MinuteBarBuilder().build(view, BTC, start + timedelta(minutes=1), 1) == ()
+
+
+def test_native_candle_close_is_normalized_to_canonical_minute_end() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    native = candle(start, "101").model_copy(
+        update={"close_time": start + timedelta(seconds=59, milliseconds=999)}
+    )
+    view = PointInTimeView()
+    ingest(view, DataKind.CANDLE, (native,))
+
+    bar = MinuteBarBuilder().build(view, BTC, start + timedelta(minutes=1), 1)[0]
+
+    assert bar.start == start
+    assert bar.end == start + timedelta(minutes=1)

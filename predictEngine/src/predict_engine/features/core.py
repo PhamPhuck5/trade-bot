@@ -10,7 +10,7 @@ from predict_engine.features.contracts import (
     FeatureSetConfig,
     FeatureSourceQuality,
 )
-from predict_engine.features.minute_bars import MinuteBar
+from predict_engine.features.minute_bars import MinuteBar, completed_minute_end
 
 
 def _fragment(
@@ -72,13 +72,14 @@ def _returns(
     as_of: datetime,
     config: FeatureSetConfig,
 ) -> FeatureFragment:
-    latest = _bar_at_or_before(bars, as_of)
+    window_end = completed_minute_end(as_of)
+    latest = _bar_at_or_before(bars, window_end)
     items: dict[str, tuple[float | None, float | None, float]] = {}
     for window in config.return_windows_minutes:
         name = f"return_{window}m"
-        start = as_of - timedelta(minutes=window)
+        start = window_end - timedelta(minutes=window)
         prior = _bar_at_or_before(bars, start)
-        coverage = _observed_coverage(bars, start, as_of)
+        coverage = _observed_coverage(bars, start, window_end)
         value = None
         if latest is not None and prior is not None and coverage == 1.0:
             value = log(float(latest.close / prior.close))
@@ -93,17 +94,20 @@ def _volatility(
     config: FeatureSetConfig,
 ) -> FeatureFragment:
     items: dict[str, tuple[float | None, float | None, float]] = {}
-    latest = _bar_at_or_before(bars, as_of)
+    window_end = completed_minute_end(as_of)
+    latest = _bar_at_or_before(bars, window_end)
     for window in config.volatility_windows_minutes:
         name = f"vol_{window}m"
-        start = as_of - timedelta(minutes=window)
-        selected = [bar for bar in bars if start <= bar.start and bar.end <= as_of]
+        start = window_end - timedelta(minutes=window)
+        selected = [
+            bar for bar in bars if start <= bar.start and bar.end <= window_end
+        ]
         returns = [
             log(float(current.close / previous.close))
             for previous, current in zip(selected, selected[1:], strict=False)
             if previous.end == current.start
         ]
-        coverage = _observed_coverage(bars, start, as_of)
+        coverage = _observed_coverage(bars, start, window_end)
         value = pstdev(returns) if len(returns) >= 2 else None
         age = None if latest is None else (as_of - latest.end).total_seconds()
         items[name] = value, age, coverage
@@ -125,7 +129,8 @@ def _range(bars: tuple[MinuteBar, ...], as_of: datetime) -> FeatureFragment:
 
 
 def _liquidity(bars: tuple[MinuteBar, ...], as_of: datetime) -> FeatureFragment:
-    latest = _bar_at_or_before(bars, as_of)
+    window_end = completed_minute_end(as_of)
+    latest = _bar_at_or_before(bars, window_end)
     if latest is None:
         return _fragment(
             FeatureFamily.LIQUIDITY,
@@ -136,8 +141,10 @@ def _liquidity(bars: tuple[MinuteBar, ...], as_of: datetime) -> FeatureFragment:
             },
         )
     age = (as_of - latest.end).total_seconds()
-    start = as_of - timedelta(minutes=5)
-    selected = [bar for bar in bars if start <= bar.start and bar.end <= as_of]
+    start = window_end - timedelta(minutes=5)
+    selected = [
+        bar for bar in bars if start <= bar.start and bar.end <= window_end
+    ]
     mean_volume = (
         None
         if not selected
@@ -166,7 +173,11 @@ def _liquidity(bars: tuple[MinuteBar, ...], as_of: datetime) -> FeatureFragment:
                 age,
                 0.0 if latest.quote_volume is None else latest.coverage_ratio,
             ),
-            "volume_ratio_5m": (ratio, age, _observed_coverage(bars, start, as_of)),
+            "volume_ratio_5m": (
+                ratio,
+                age,
+                _observed_coverage(bars, start, window_end),
+            ),
             "vwap_distance_1m": (
                 vwap_distance,
                 age,
@@ -181,16 +192,17 @@ def _flow(
     as_of: datetime,
     config: FeatureSetConfig,
 ) -> FeatureFragment:
-    latest = _bar_at_or_before(bars, as_of)
+    window_end = completed_minute_end(as_of)
+    latest = _bar_at_or_before(bars, window_end)
     age = None if latest is None else (as_of - latest.end).total_seconds()
     items: dict[str, tuple[float | None, float | None, float]] = {}
     for window in config.imbalance_windows_minutes:
-        start = as_of - timedelta(minutes=window)
+        start = window_end - timedelta(minutes=window)
         selected = [
             bar
             for bar in bars
             if start <= bar.start
-            and bar.end <= as_of
+            and bar.end <= window_end
             and bar.taker_buy_base_volume is not None
             and bar.taker_sell_base_volume is not None
         ]
@@ -202,7 +214,7 @@ def _flow(
         )
         total = buy + sell
         value = None if not selected else (0.0 if total == 0 else (buy - sell) / total)
-        expected = max(1, int((as_of - start).total_seconds() // 60))
+        expected = max(1, int((window_end - start).total_seconds() // 60))
         coverage = min(
             1.0,
             sum(bar.coverage_ratio for bar in selected) / expected,

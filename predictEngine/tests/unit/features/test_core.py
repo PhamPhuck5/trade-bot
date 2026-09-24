@@ -92,3 +92,25 @@ def test_gap_masks_windowed_return_but_observed_zero_flow_stays_zero() -> None:
     assert returns.coverage["return_5m"] < 1.0
     assert flow.values["imbalance_1m"] == 0.0
     assert flow.missing["imbalance_1m"] is False
+
+
+@pytest.mark.parametrize("offset_seconds", [1, 30])
+def test_windows_use_last_closed_minute_when_as_of_is_not_aligned(
+    offset_seconds: int,
+) -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    bars = tuple(
+        bar(start + timedelta(minutes=index), str(100 + index))
+        for index in range(3)
+    )
+
+    fragments = by_family(
+        bars,
+        start + timedelta(minutes=3, seconds=offset_seconds),
+    )
+
+    assert fragments[FeatureFamily.RETURN].values["return_1m"] == pytest.approx(
+        log(102 / 101)
+    )
+    assert fragments[FeatureFamily.FLOW].missing["imbalance_1m"] is False
+    assert fragments[FeatureFamily.FLOW].coverage["imbalance_1m"] == 1.0

@@ -165,6 +165,8 @@ class FeatureRow(FrozenModel):
         if self.quality_tier is FeatureQualityTier.FULL:
             if self.gap_profile is not GapProfile.NONE:
                 raise ValueError("full_quality_requires_no_gap_profile")
+            if any(self.missing.values()):
+                raise ValueError("full_quality_requires_complete_features")
         elif (
             self.quality_tier
             in {FeatureQualityTier.DEGRADED, FeatureQualityTier.MINIMAL}

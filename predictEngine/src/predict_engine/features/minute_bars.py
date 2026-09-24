@@ -54,6 +54,11 @@ def _minute(value: datetime) -> datetime:
     return value.astimezone(UTC).replace(second=0, microsecond=0)
 
 
+def completed_minute_end(as_of: datetime) -> datetime:
+    """Return the latest canonical minute boundary complete at ``as_of``."""
+    return _minute(as_of)
+
+
 def _coverage(state: CoverageState) -> float:
     return {
         CoverageState.COMPLETE: 1.0,
@@ -221,13 +226,17 @@ class MinuteBarBuilder:
             row = cast(CandleRecord, stored.record)
             if row.interval_seconds != 60 or not start <= row.open_time < as_of:
                 continue
+            bucket = _minute(row.open_time)
+            canonical_end = bucket + timedelta(minutes=1)
+            if canonical_end > as_of:
+                continue
             sell = None
             if row.taker_buy_base_volume is not None:
                 sell = row.base_volume - row.taker_buy_base_volume
-            target[row.open_time].append(
+            target[bucket].append(
                 MinuteBar(
-                    start=row.open_time,
-                    end=row.close_time,
+                    start=bucket,
+                    end=canonical_end,
                     open=row.open,
                     high=row.high,
                     low=row.low,
@@ -284,25 +293,42 @@ class MinuteBarBuilder:
                 complete = False
             if state == "provisional" or not terminal:
                 continue
+            open_price = _decimal(values, "open")
+            high_price = _decimal(values, "high")
+            low_price = _decimal(values, "low")
+            close_price = _decimal(values, "close")
+            base_volume = _decimal(values, "base_volume")
+            if (
+                open_price is None
+                or high_price is None
+                or low_price is None
+                or close_price is None
+                or base_volume is None
+            ):
+                continue
+            bucket = _minute(row.start_time)
+            canonical_end = bucket + timedelta(minutes=1)
+            if canonical_end > as_of:
+                continue
             quality = (
                 FeatureSourceQuality.VERIFIED
                 if state == "verified" and complete
                 else FeatureSourceQuality.OBSERVED
             )
-            target[row.start_time].append(
+            target[bucket].append(
                 MinuteBar(
-                    start=row.start_time,
-                    end=row.end_time,
-                    open=Decimal(str(values["open"])),
-                    high=Decimal(str(values["high"])),
-                    low=Decimal(str(values["low"])),
-                    close=Decimal(str(values["close"])),
+                    start=bucket,
+                    end=canonical_end,
+                    open=open_price,
+                    high=high_price,
+                    low=low_price,
+                    close=close_price,
                     vwap=(
                         Decimal(str(values["vwap"]))
                         if values.get("vwap") is not None
                         else None
                     ),
-                    base_volume=Decimal(str(values["base_volume"])),
+                    base_volume=base_volume,
                     quote_volume=(
                         Decimal(str(values["quote_volume"]))
                         if values.get("quote_volume") is not None

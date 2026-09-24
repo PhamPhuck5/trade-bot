@@ -15,7 +15,7 @@ from predict_engine.features.contracts import (
     FeatureSetConfig,
     FeatureSourceQuality,
 )
-from predict_engine.features.minute_bars import MinuteBarBuilder
+from predict_engine.features.minute_bars import MinuteBarBuilder, completed_minute_end
 from predict_engine.features.point_in_time import PointInTimeView, StoredRecord
 
 
@@ -175,13 +175,14 @@ def build_market_context_fragment(
     windows: tuple[int, ...],
 ) -> FeatureFragment:
     items: dict[str, tuple[float | None, float | None, float]] = {}
+    window_end = completed_minute_end(as_of)
     for symbol in symbols:
         instrument = target.model_copy(update={"symbol": symbol})
         bars = minute_builder.build(view, instrument, as_of, max(windows) + 1)
         latest = bars[-1] if bars else None
         for window in windows:
             name = f"ctx_{symbol}_return_{window}m"
-            cutoff = as_of - timedelta(minutes=window)
+            cutoff = window_end - timedelta(minutes=window)
             prior = next(
                 (bar for bar in reversed(bars) if bar.end <= cutoff),
                 None,
@@ -194,7 +195,9 @@ def build_market_context_fragment(
             if latest is not None and prior is not None:
                 value = log(float(latest.close / prior.close))
                 observed = [
-                    bar for bar in bars if cutoff <= bar.start and bar.end <= as_of
+                    bar
+                    for bar in bars
+                    if cutoff <= bar.start and bar.end <= window_end
                 ]
                 coverage = min(
                     1.0,
