@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import csv
 import io
-import posixpath
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from itertools import chain
 from pathlib import Path
+from stat import S_IFLNK, S_IFMT
 from typing import Annotated
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile, ZipFile, ZipInfo
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
@@ -66,6 +66,8 @@ class ArchiveFileSource:
                 records = []
         if records:
             yield self._batch(source_input, records)
+        elif previous is None:
+            yield self._batch(source_input, records)
 
     def _batch(self, spec: ArchiveSpec, records: list[AggTradeRecord]) -> MarketDataBatch:
         return MarketDataBatch(
@@ -79,7 +81,7 @@ class ArchiveFileSource:
             records=tuple(records),
             coverage=spec.coverage,
             gaps=spec.gaps,
-            source_cutoff=records[-1].event_time,
+            source_cutoff=records[-1].event_time if records else None,
             next_cursor=None,
         )
 
@@ -90,11 +92,13 @@ class ArchiveFileSource:
         expected_csv = expected_zip[:-4] + ".csv"
         try:
             with ZipFile(spec.path) as container:
-                members = [item for item in container.infolist() if not item.is_dir()]
-                if any(item.external_attr & 0xF000 == 0xA000 for item in members):
+                archive_members = container.infolist()
+                if any(
+                    _is_symlink(item) or not _safe_path(item.filename)
+                    for item in archive_members
+                ):
                     raise SourceContractError("archive_members_invalid")
-                if any(not _safe_path(item.filename) for item in members):
-                    raise SourceContractError("archive_members_invalid")
+                members = [item for item in archive_members if not item.is_dir()]
                 csv_members = [item for item in members if item.filename.lower().endswith(".csv")]
                 if len(csv_members) != 1 or csv_members[0].filename != expected_csv:
                     raise SourceContractError("archive_members_invalid")
@@ -130,12 +134,21 @@ class ArchiveFileSource:
 
 
 def _safe_path(name: str) -> bool:
-    return (
-        bool(name)
-        and not name.startswith("/")
-        and posixpath.normpath(name) == name
-        and "\\" not in name
-    )
+    if not name or name.startswith("/") or "\\" in name:
+        return False
+    if len(name) >= 2 and name[0].isalpha() and name[1] == ":":
+        return False
+    return ".." not in name.removesuffix("/").split("/")
+
+
+def _is_symlink(member: ZipInfo) -> bool:
+    return S_IFMT(member.external_attr >> 16) == S_IFLNK
+
+
+def _exact_product(left: Decimal, right: Decimal) -> Decimal:
+    with localcontext() as context:
+        context.prec = len(left.as_tuple().digits) + len(right.as_tuple().digits)
+        return left * right
 
 
 def _parse_row(row: list[str], spec: ArchiveSpec) -> AggTradeRecord:
@@ -154,7 +167,7 @@ def _parse_row(row: list[str], spec: ArchiveSpec) -> AggTradeRecord:
         last_native_trade_id=int(values[4]) if values[4] else None,
         price=price,
         quantity=quantity,
-        quote_quantity=price * quantity,
+        quote_quantity=_exact_product(price, quantity),
         buyer_is_maker=_bool(values[6]),
         native_source="binance_agg_trade_archive",
         received_time=None,

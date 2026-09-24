@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -12,6 +14,7 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    PlainSerializer,
     model_validator,
 )
 
@@ -31,11 +34,59 @@ def _market_decimal(value: object) -> Decimal:
     if isinstance(value, Decimal):
         return value
     if isinstance(value, (str, int)):
-        return Decimal(str(value))
+        try:
+            return Decimal(str(value))
+        except InvalidOperation:
+            raise ValueError("market_decimal_invalid") from None
     raise ValueError("market_decimal_invalid")
 
 
 MarketDecimal = Annotated[Decimal, BeforeValidator(_market_decimal)]
+
+type FrozenJsonValue = (
+    str
+    | int
+    | float
+    | bool
+    | None
+    | tuple[FrozenJsonValue, ...]
+    | Mapping[str, FrozenJsonValue]
+)
+
+
+def _freeze_json(value: JsonValue) -> FrozenJsonValue:
+    if isinstance(value, dict):
+        return MappingProxyType({key: _freeze_json(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(_freeze_json(item) for item in value)
+    return value
+
+
+def _freeze_json_object(
+    value: Mapping[str, JsonValue],
+) -> Mapping[str, FrozenJsonValue]:
+    return MappingProxyType({key: _freeze_json(item) for key, item in value.items()})
+
+
+def _thaw_json(value: FrozenJsonValue) -> JsonValue:
+    if isinstance(value, Mapping):
+        return {key: _thaw_json(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_thaw_json(item) for item in value]
+    return value
+
+
+def _thaw_json_object(
+    value: Mapping[str, FrozenJsonValue],
+) -> dict[str, JsonValue]:
+    return {key: _thaw_json(item) for key, item in value.items()}
+
+
+FrozenJsonObject = Annotated[
+    Mapping[str, JsonValue],
+    AfterValidator(_freeze_json_object),
+    PlainSerializer(_thaw_json_object, return_type=dict[str, JsonValue]),
+]
 
 
 class FrozenModel(BaseModel):
@@ -146,8 +197,8 @@ class MarketStatisticsRecord(FrozenModel):
     source_cutoff: UtcDateTime
     computed_at: UtcDateTime
     is_final: bool
-    features: dict[str, JsonValue]
-    native_coverage: dict[str, JsonValue]
+    features: FrozenJsonObject
+    native_coverage: FrozenJsonObject
 
 
 MarketRecord = Annotated[

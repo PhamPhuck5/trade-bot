@@ -141,6 +141,28 @@ def test_missing_coverage_with_no_rows_is_still_a_valid_batch() -> None:
     assert batch.gaps[0].reason == "known_ingestion_gap"
 
 
+def test_malformed_decimal_uses_stable_historian_error() -> None:
+    payload = envelope(
+        "funding",
+        [
+            {
+                "funding_time": "2026-01-01T00:00:00Z",
+                "funding_rate": "not-a-decimal",
+                "mark_price": "100",
+                "index_price": None,
+                "funding_interval_minutes": 480,
+                "source": "funding_rate_rest",
+                "received_time": "2026-01-01T00:00:01Z",
+            }
+        ],
+    )
+
+    with pytest.raises(SourceContractError) as caught:
+        list(HistorianServiceSource().iter_batches(payload))
+
+    assert caught.value.code == "historian_payload_invalid"
+
+
 @pytest.mark.parametrize(
     ("data_type", "row", "expected_time_field"),
     [

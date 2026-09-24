@@ -12,6 +12,7 @@ from predict_engine.data.contracts import (
     InputSource,
     InstrumentKey,
     MarketDataBatch,
+    MarketStatisticsRecord,
     MarketType,
 )
 from predict_engine.data.errors import SourceContractError
@@ -79,6 +80,47 @@ def test_contract_rejects_naive_datetime_and_float_price() -> None:
             native_source="historian_websocket",
             received_time=None,
         )
+
+
+def test_contract_rejects_malformed_decimal_as_validation_error() -> None:
+    with pytest.raises(ValidationError):
+        AggTradeRecord(
+            event_time=datetime(2026, 1, 1, tzinfo=UTC),
+            native_aggregate_id=1,
+            first_native_trade_id=1,
+            last_native_trade_id=1,
+            price="not-a-decimal",
+            quantity=Decimal("2"),
+            quote_quantity=Decimal("200.50"),
+            buyer_is_maker=True,
+            native_source="historian_websocket",
+            received_time=None,
+        )
+
+
+def test_market_statistics_json_is_deeply_immutable_and_round_trips() -> None:
+    instant = datetime(2026, 1, 1, tzinfo=UTC)
+    record = MarketStatisticsRecord(
+        duration_code="PT1M",
+        start_time=instant,
+        end_time=datetime(2026, 1, 1, 0, 1, tzinfo=UTC),
+        feature_schema_version=1,
+        source_cutoff=instant,
+        computed_at=instant,
+        is_final=True,
+        features={"trades": {"vwap": "100.5", "levels": [1, 2]}},
+        native_coverage={"trades": {"state": "verified"}},
+    )
+
+    with pytest.raises(TypeError):
+        record.features["new"] = True
+    with pytest.raises(TypeError):
+        record.features["trades"]["vwap"] = "101"
+    with pytest.raises(TypeError):
+        record.features["trades"]["levels"][0] = 3
+
+    restored = MarketStatisticsRecord.model_validate_json(record.model_dump_json())
+    assert restored == record
 
 
 def test_ordering_rejects_duplicate_or_older_record() -> None:
