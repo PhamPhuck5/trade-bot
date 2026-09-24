@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from typing import Protocol, TypeGuard
 
 from historian.domain.market import FundingSettlement, InstrumentSnapshot
@@ -18,6 +18,8 @@ from historian.domain.statistics import (
 )
 from historian.exchanges.errors import SourceContractError
 from historian.statistics.candles import NamespaceBuildContext
+
+_FUNDING_MEAN_CONTEXT = Context(prec=30, rounding=ROUND_HALF_EVEN)
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +88,7 @@ class FundingAccumulator:
 
     def __init__(self) -> None:
         self._count = 0
-        self._sum = Decimal(0)
+        self._sum = _ExactDecimalTotal()
         self._first: tuple[datetime, Decimal] | None = None
         self._last: tuple[datetime, Decimal] | None = None
         self._minimum: Decimal | None = None
@@ -111,7 +113,7 @@ class FundingAccumulator:
         self._minimum = _minimum(self._minimum, item.funding_rate)
         self._maximum = _maximum(self._maximum, item.funding_rate)
         self._count += 1
-        self._sum += item.funding_rate
+        self._sum.add(item.funding_rate)
         self._update_asof(item.funding_time, item.funding_rate, observed=True)
 
     def merge(self, child: FundingFeatures) -> None:
@@ -128,7 +130,7 @@ class FundingAccumulator:
             self._minimum = _minimum(self._minimum, child.min_rate)
             self._maximum = _maximum(self._maximum, child.max_rate)
             self._count += child.count
-            self._sum += child.sum_rate
+            self._sum.add(child.sum_rate)
         if child.last_time_asof_end is not None:
             assert child.last_rate_asof_end is not None
             self._update_asof(
@@ -145,6 +147,7 @@ class FundingAccumulator:
             raise SourceContractError("funding_asof_not_strictly_before_end")
         asof_time = None if self._asof is None else self._asof[0]
         asof_rate = None if self._asof is None else self._asof[1]
+        sum_rate = self._sum.value()
         return FundingFeatures(
             count=self._count,
             first_rate=None if self._first is None else self._first[1],
@@ -153,8 +156,8 @@ class FundingAccumulator:
             last_time=None if self._last is None else self._last[0],
             min_rate=self._minimum,
             max_rate=self._maximum,
-            mean_rate=None if self._count == 0 else self._sum / self._count,
-            sum_rate=self._sum,
+            mean_rate=None if self._count == 0 else _funding_mean(sum_rate, self._count),
+            sum_rate=sum_rate,
             last_rate_asof_end=asof_rate,
             last_time_asof_end=asof_time,
             age_seconds=(
@@ -178,6 +181,52 @@ class FundingAccumulator:
             if rate != self._asof[1]:
                 raise SourceContractError("funding_time_conflict")
             self._asof = (at, rate, observed or self._asof[2])
+
+
+class _ExactDecimalTotal:
+    """Accumulate finite decimals as an integer coefficient without context rounding."""
+
+    def __init__(self) -> None:
+        self._coefficient = 0
+        self._exponent = 0
+
+    def add(self, value: Decimal) -> None:
+        decimal_tuple = value.as_tuple()
+        exponent = decimal_tuple.exponent
+        if not isinstance(exponent, int):
+            raise ValueError("funding_total_must_be_finite")
+        coefficient = 0
+        for digit in decimal_tuple.digits:
+            coefficient = coefficient * 10 + digit
+        if decimal_tuple.sign:
+            coefficient = -coefficient
+        if coefficient == 0:
+            return
+        if self._coefficient == 0:
+            self._coefficient = coefficient
+            self._exponent = exponent
+            self._compact()
+            return
+        common_exponent = min(self._exponent, exponent)
+        self._coefficient = self._coefficient * 10 ** (
+            self._exponent - common_exponent
+        ) + coefficient * 10 ** (exponent - common_exponent)
+        self._exponent = common_exponent
+        self._compact()
+
+    def value(self) -> Decimal:
+        if self._coefficient == 0:
+            return Decimal(0)
+        digits = tuple(int(digit) for digit in str(abs(self._coefficient)))
+        return Decimal((int(self._coefficient < 0), digits, self._exponent))
+
+    def _compact(self) -> None:
+        if self._coefficient == 0:
+            self._exponent = 0
+            return
+        while self._coefficient % 10 == 0:
+            self._coefficient //= 10
+            self._exponent += 1
 
 
 def build_funding_namespace(
@@ -280,10 +329,10 @@ def _funding_coverage_state(
     range_closed: bool,
     source_exhausted: bool,
 ) -> tuple[CoverageState, bool, tuple[str, ...]]:
-    if not schedule.known:
-        if source_exhausted or range_closed:
-            return CoverageState.SPARSE, True, (schedule.reason_code or "schedule_unknown",)
+    if not range_closed:
         return CoverageState.PROVISIONAL, False, ("source_range_open",)
+    if not schedule.known:
+        return CoverageState.SPARSE, True, (schedule.reason_code or "schedule_unknown",)
     if missing:
         if source_exhausted:
             return (
@@ -291,15 +340,11 @@ def _funding_coverage_state(
                 True,
                 ("authoritative_source_exhausted", "missing_expected_settlements"),
             )
-        if range_closed:
-            return (
-                CoverageState.PARTIAL,
-                False,
-                ("missing_expected_settlements", "repairable_gap"),
-            )
-        return CoverageState.PROVISIONAL, False, ("source_range_open",)
-    if not range_closed:
-        return CoverageState.PROVISIONAL, False, ("source_range_open",)
+        return (
+            CoverageState.PARTIAL,
+            False,
+            ("missing_expected_settlements", "repairable_gap"),
+        )
     return CoverageState.COMPLETE, True, ()
 
 
@@ -416,7 +461,7 @@ def _validate_child(child: FundingFeatures) -> None:
             raise ValueError("invalid_funding_child")
     elif any(item is None for item in observed_fields):
         raise ValueError("invalid_funding_child")
-    elif child.mean_rate != child.sum_rate / child.count:
+    elif child.mean_rate != _funding_mean(child.sum_rate, child.count):
         raise ValueError("invalid_funding_child")
     if (child.last_rate_asof_end is None) != (child.last_time_asof_end is None):
         raise ValueError("invalid_funding_child")
@@ -456,6 +501,13 @@ def _maximum(current: Decimal | None, candidate: Decimal | None) -> Decimal | No
     if candidate is None:
         return current
     return candidate if current is None else max(current, candidate)
+
+
+def _funding_mean(total: Decimal, count: int) -> Decimal:
+    """Round a possibly repeating mean to the source NUMERIC(30,18) precision."""
+
+    with localcontext(_FUNDING_MEAN_CONTEXT) as context:
+        return context.divide(total, Decimal(count))
 
 
 def _valid_interval(value: object) -> TypeGuard[int]:

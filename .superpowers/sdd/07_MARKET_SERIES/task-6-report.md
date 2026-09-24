@@ -90,3 +90,51 @@ mypy src
 - The Task 8 coordinator must represent an enabled-market feed-disabled decision with an explicit
   unknown `FundingSchedule` reason of `feed_disabled`; spot remains represented by
   `NamespaceBuildContext.applicable=False`.
+
+## Review fix round 1
+
+Addressed two P1 findings:
+
+- Open bucket precedence now wins over source exhaustion. Both an unknown schedule and a known
+  future missing settlement remain `provisional`/nonterminal until the explicit source frontier
+  closes the active bucket range. Exhaustion only selects terminal `sparse`/`missing` after closure.
+- Funding sums now use an exact integer-coefficient accumulator rather than ambient-context
+  `Decimal` addition. Direct and child-fold reductions are associative for every input order,
+  preserve the complete `NUMERIC(30,18)` value
+  `123456789012.123456789012345678`, and retain a `1E-29` residual after `0.1 + -0.1`.
+  Funding means use an explicit 30-significant-digit, half-even context, making their canonical
+  Decimal serialization independent of caller precision and rounding settings.
+
+Observed RED before the fixes:
+
+```text
+pytest tests/unit/test_sparse_statistics.py -k open_funding_bucket -q
+# 2 failed: open unknown was sparse/terminal; open known-missing was missing/terminal
+
+pytest tests/unit/test_sparse_statistics.py \
+  -k "numeric_30_18 or associative_and_context" -q
+# 2 failed: the 30-digit rate rounded at digit 28 and reductions differed by order/context
+```
+
+Fresh verification after the fixes:
+
+```text
+pytest tests/unit/test_sparse_statistics.py tests/integration/test_market_statistics.py \
+  -k funding -q
+# 25 passed, 7 deselected
+
+pytest tests/unit/test_sparse_statistics.py tests/unit/test_statistics_coverage.py \
+  tests/unit/test_candle_statistics.py tests/integration/test_market_statistics.py \
+  tests/integration/test_funding_oi_pipeline.py -q
+# 104 passed
+
+ruff format --check src/historian/statistics/sparse.py \
+  tests/unit/test_sparse_statistics.py tests/integration/test_market_statistics.py
+# 3 files already formatted
+
+ruff check .
+# All checks passed!
+
+mypy src
+# Success: no issues found in 76 source files
+```

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, ROUND_UP, Decimal, localcontext
 from itertools import permutations
 from types import SimpleNamespace
 
@@ -197,6 +197,59 @@ def test_funding_accumulator_computes_exact_order_independent_statistics() -> No
     assert result.availability is AsOfAvailability.OBSERVED
 
 
+def test_funding_sum_preserves_full_numeric_30_18_precision() -> None:
+    rate = Decimal("123456789012.123456789012345678")
+    accumulator = FundingAccumulator()
+    accumulator.add(_settlement(10, str(rate)))
+
+    result = accumulator.finish(START + timedelta(hours=1))
+
+    assert result.sum_rate == rate
+    assert result.mean_rate == rate
+
+
+def test_funding_sum_and_mean_are_associative_and_context_independent() -> None:
+    rows = (
+        _settlement(5, "0.1"),
+        _settlement(10, "-0.1"),
+        _settlement(15, "1E-29"),
+    )
+    end = START + timedelta(hours=1)
+    expected_sum = Decimal("1E-29")
+    expected_mean = Decimal("3.33333333333333333333333333333E-30")
+    results = []
+
+    contexts = ((7, ROUND_DOWN), (50, ROUND_UP))
+    for index, order in enumerate(permutations(rows)):
+        precision, rounding = contexts[index % len(contexts)]
+        with localcontext() as context:
+            context.prec = precision
+            context.rounding = rounding
+            direct = FundingAccumulator()
+            for row in order:
+                direct.add(row)
+            results.append(direct.finish(end))
+
+    children = []
+    for row in rows:
+        child = FundingAccumulator()
+        child.add(row)
+        children.append(child.finish(row.funding_time + timedelta(minutes=1)))
+    for index, order in enumerate(permutations(children)):
+        precision, rounding = contexts[index % len(contexts)]
+        with localcontext() as context:
+            context.prec = precision
+            context.rounding = rounding
+            folded = FundingAccumulator()
+            for child in order:
+                folded.merge(child)
+            results.append(folded.finish(end))
+
+    assert all(result == results[0] for result in results)
+    assert results[0].sum_rate == expected_sum
+    assert results[0].mean_rate == expected_mean
+
+
 def test_funding_asof_carry_is_strictly_pre_end_and_never_increments_count() -> None:
     prior = _settlement(-30, "0.002")
     accumulator = FundingAccumulator()
@@ -342,6 +395,31 @@ def test_build_funding_namespace_coverage_states(
     assert write.coverage.expected_count == expected_count
     assert write.coverage.reason_codes == reasons
     assert write.source_cutoff == context.source_cutoff
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        FundingSchedule((), False, "schedule_unknown"),
+        FundingSchedule((START + timedelta(minutes=40),), True, None),
+    ],
+)
+def test_open_funding_bucket_stays_provisional_when_history_is_exhausted(
+    schedule: FundingSchedule,
+) -> None:
+    write = build_funding_namespace(
+        _context(
+            source_cutoff=START + timedelta(minutes=30),
+            source_exhausted=True,
+        ),
+        (),
+        None,
+        schedule,
+    )
+
+    assert write.coverage.state is CoverageState.PROVISIONAL
+    assert write.coverage.terminal is False
+    assert write.coverage.reason_codes == ("source_range_open",)
 
 
 def test_build_funding_namespace_counts_real_anchor_as_expected_observation() -> None:
