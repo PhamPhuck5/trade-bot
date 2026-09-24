@@ -1,0 +1,105 @@
+from datetime import datetime, timedelta
+
+from predict_engine.data import DataKind, InstrumentKey
+from predict_engine.features.context import build_context_fragments
+from predict_engine.features.contracts import (
+    FeatureRow,
+    FeatureSetConfig,
+    FeatureSourceQuality,
+)
+from predict_engine.features.core import build_core_fragments
+from predict_engine.features.minute_bars import MinuteBarBuilder
+from predict_engine.features.point_in_time import PointInTimeView
+from predict_engine.features.quality import (
+    CORE_FAMILIES,
+    classify_gap_profile,
+    classify_quality,
+)
+from predict_engine.features.trade_activity import build_trade_activity_fragment
+
+
+class FeaturePipeline:
+    def __init__(self, config: FeatureSetConfig | None = None) -> None:
+        self.config = config or FeatureSetConfig()
+        self.minute_builder = MinuteBarBuilder()
+
+    def build(
+        self,
+        view: PointInTimeView,
+        instrument: InstrumentKey,
+        as_of: datetime,
+    ) -> FeatureRow:
+        bars = self.minute_builder.build(
+            view,
+            instrument,
+            as_of,
+            self.config.maximum_lookback_minutes + 1,
+        )
+        fragments = (
+            *build_core_fragments(bars, as_of, self.config),
+            build_trade_activity_fragment(bars, as_of),
+        )
+        fragments += build_context_fragments(
+            view,
+            self.minute_builder,
+            instrument,
+            as_of,
+            self.config,
+        )
+        anchor = bars[-1] if bars else None
+        anchor_age = None if anchor is None else (as_of - anchor.end).total_seconds()
+        start = as_of - timedelta(minutes=self.config.maximum_lookback_minutes)
+        core_data_kinds = frozenset(
+            {DataKind.AGG_TRADE, DataKind.CANDLE, DataKind.MARKET_STATISTICS}
+        )
+        has_gap = bool(
+            view.gaps_overlapping(instrument, start, as_of, core_data_kinds)
+        )
+        family_coverage = {
+            fragment.family: min(fragment.coverage.values(), default=0.0)
+            for fragment in fragments
+        }
+        gap_profile = classify_gap_profile(
+            family_coverage=family_coverage,
+            has_core_gap=has_gap,
+            anchor_age_seconds=anchor_age,
+            config=self.config,
+        )
+        tier, reasons = classify_quality(
+            anchor_age_seconds=anchor_age,
+            core_family_coverage={
+                family: family_coverage.get(family, 0.0) for family in CORE_FAMILIES
+            },
+            has_core_gap=has_gap,
+            gap_profile=gap_profile,
+            config=self.config,
+        )
+        values: dict[str, float] = {}
+        missing: dict[str, bool] = {}
+        ages: dict[str, float | None] = {}
+        coverage: dict[str, float] = {}
+        source_quality: dict[str, FeatureSourceQuality] = {}
+        for fragment in fragments:
+            overlap = set(values).intersection(fragment.values)
+            if overlap:
+                raise ValueError(f"duplicate_feature_names:{sorted(overlap)}")
+            values.update(fragment.values)
+            missing.update(fragment.missing)
+            ages.update(fragment.ages_seconds)
+            coverage.update(fragment.coverage)
+            source_quality.update(fragment.source_quality)
+        return FeatureRow(
+            instrument=instrument,
+            as_of=as_of,
+            feature_set_version=self.config.version,
+            values=dict(sorted(values.items())),
+            missing=dict(sorted(missing.items())),
+            ages_seconds=dict(sorted(ages.items())),
+            feature_coverage=dict(sorted(coverage.items())),
+            feature_source_quality=dict(sorted(source_quality.items())),
+            family_coverage=family_coverage,
+            quality_tier=tier,
+            gap_profile=gap_profile,
+            quality_reasons=reasons,
+            anchor_time=None if anchor is None else anchor.end,
+        )
