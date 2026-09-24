@@ -4,6 +4,7 @@ import json
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -12,7 +13,12 @@ import asyncpg
 import pytest
 
 from historian.db.migrations import MigrationRunner
-from historian.domain.market import Candle
+from historian.domain.market import (
+    Candle,
+    FundingSettlement,
+    InstrumentSnapshot,
+    MarketType,
+)
 from historian.domain.statistics import (
     AsOfAvailability,
     Bucket,
@@ -22,6 +28,7 @@ from historian.domain.statistics import (
     FundingFeatures,
     NamespaceCoverage,
     NamespaceWrite,
+    OpenInterestFeatures,
     TradeCoverage,
     TradeFeatures,
     TradeNamespaceWrite,
@@ -32,11 +39,18 @@ from historian.repositories.checkpoints import (
     CheckpointError,
     CheckpointRepository,
 )
+from historian.repositories.funding import FundingBatchWriter, FundingRepository
+from historian.repositories.instruments import MetadataRepository
 from historian.repositories.statistics import StatisticsRepository
 from historian.statistics.candles import (
     NamespaceBuildContext,
     build_candle_namespace,
     fold_candle_children,
+)
+from historian.statistics.sparse import (
+    FundingSchedule,
+    FundingScheduleResolver,
+    build_funding_namespace,
 )
 
 
@@ -348,6 +362,183 @@ async def test_checkpoint_load_rejects_malformed_dirty_payload(
 
     with pytest.raises(CheckpointError, match="^checkpoint_statistics_dirty_invalid$"):
         await CheckpointRepository().load_for_update(connection, "bad-stream")
+
+
+@pytest.mark.database
+async def test_funding_schedule_resolver_uses_persisted_metadata_at_each_projected_point(
+    market_statistics_db: tuple[asyncpg.Connection, int],
+) -> None:
+    connection, _ = market_statistics_db
+    pool = _SingleConnectionPool(connection)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    snapshot = InstrumentSnapshot(
+        exchange="binance",
+        market_type=MarketType.USD_M_PERPETUAL,
+        symbol="ETH/USDT:USDT",
+        exchange_symbol="ETHUSDT",
+        base_asset="ETH",
+        quote_asset="USDT",
+        margin_asset="USDT",
+        contract_type="PERPETUAL",
+        contract_size=None,
+        status="TRADING",
+        price_precision=2,
+        quantity_precision=3,
+        tick_size=Decimal("0.01"),
+        step_size=Decimal("0.001"),
+        min_qty=Decimal("0.001"),
+        max_qty=None,
+        min_notional=Decimal("5"),
+        funding_interval_minutes=480,
+        onboard_time=start,
+        delivery_time=None,
+        metadata={},
+    )
+    metadata = MetadataRepository(pool)
+    applied = await metadata.apply(snapshot, start)
+    await metadata.apply(
+        replace(snapshot, funding_interval_minutes=240),
+        start + timedelta(hours=9),
+    )
+    anchor = FundingSettlement(
+        instrument_id=applied.instrument_id,
+        funding_time=start,
+        funding_rate=Decimal("0.0001"),
+        mark_price=None,
+        index_price=None,
+        funding_interval_minutes=480,
+        source="funding_rate_rest",
+        received_time=start + timedelta(minutes=1),
+    )
+    await FundingBatchWriter().write(connection, [anchor])
+
+    schedule = await FundingScheduleResolver(
+        FundingRepository(pool),
+        metadata,
+    ).resolve(applied.instrument_id, start, start + timedelta(days=1))
+
+    assert schedule.expected_times == (
+        start + timedelta(hours=8),
+        start + timedelta(hours=16),
+        start + timedelta(hours=20),
+    )
+
+
+@pytest.mark.database
+async def test_funding_retry_replaces_only_funding_and_keeps_decimal_strings(
+    market_statistics_db: tuple[asyncpg.Connection, int],
+) -> None:
+    connection, instrument_id = market_statistics_db
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    bucket = Bucket(DurationCode.PT1M, start, start + timedelta(minutes=1))
+    context = NamespaceBuildContext(
+        instrument_id=instrument_id,
+        bucket=bucket,
+        feature_schema_version=1,
+        source_cutoff=bucket.end,
+        active_start=start,
+        active_end=None,
+        gap_ids=(),
+        source_exhausted=False,
+        applicable=True,
+    )
+
+    def funding(rate: str) -> NamespaceWrite:
+        row = FundingSettlement(
+            instrument_id=instrument_id,
+            funding_time=start + timedelta(seconds=10),
+            funding_rate=Decimal(rate),
+            mark_price=None,
+            index_price=None,
+            funding_interval_minutes=60,
+            source="funding_rate_rest",
+            received_time=start + timedelta(minutes=1),
+        )
+        return build_funding_namespace(
+            context,
+            (row,),
+            None,
+            FundingSchedule((row.funding_time,), True, None),
+        )
+
+    candles = NamespaceWrite(
+        instrument_id=instrument_id,
+        namespace="candles",
+        bucket=bucket,
+        feature_schema_version=1,
+        source_cutoff=bucket.end,
+        features=CandleFeatures(
+            Decimal("1"),
+            Decimal("1"),
+            Decimal("1"),
+            Decimal("1"),
+            Decimal("1"),
+            Decimal("1"),
+            1,
+            Decimal("1"),
+            Decimal("1"),
+            1,
+            1,
+        ),
+        coverage=_coverage(),
+    )
+    open_interest = NamespaceWrite(
+        instrument_id=instrument_id,
+        namespace="open_interest",
+        bucket=bucket,
+        feature_schema_version=1,
+        source_cutoff=bucket.end,
+        features=OpenInterestFeatures(
+            count=1,
+            first_value=Decimal("10"),
+            first_time=start + timedelta(seconds=5),
+            last_value=Decimal("10"),
+            last_time=start + timedelta(seconds=5),
+            min_value=Decimal("10"),
+            max_value=Decimal("10"),
+            mean_value=Decimal("10"),
+            absolute_change=Decimal("0"),
+            relative_change=Decimal("0"),
+            last_value_asof_end=Decimal("10"),
+            last_time_asof_end=start + timedelta(seconds=5),
+            age_seconds=55,
+            availability=AsOfAvailability.OBSERVED,
+        ),
+        coverage=_coverage(),
+    )
+    repository = StatisticsRepository()
+    required = frozenset({"trades", "candles", "funding", "open_interest"})
+    async with connection.transaction():
+        await repository.replace_trades_namespace(
+            connection,
+            _trade_write(instrument_id, bucket),
+            required_namespaces=required,
+        )
+        await repository.replace_namespace(connection, candles, required_namespaces=required)
+        await repository.replace_namespace(connection, open_interest, required_namespaces=required)
+        await repository.replace_namespace(
+            connection, funding("0.1000000000000000001"), required_namespaces=required
+        )
+        await repository.replace_namespace(
+            connection, funding("0.0000000000000000002"), required_namespaces=required
+        )
+
+    row = await connection.fetchrow(
+        "SELECT features::text,coverage::text,is_final FROM market_statistics "
+        "WHERE instrument_id=$1 AND duration_code='PT1M' AND start_time=$2",
+        instrument_id,
+        start,
+    )
+    assert row is not None
+    features = json.loads(row["features"])
+    coverage = json.loads(row["coverage"])
+    assert set(features) == {"trades", "candles", "funding", "open_interest"}
+    assert set(coverage) == {"trades", "candles", "funding", "open_interest"}
+    assert features["trades"]["close"] == "100"
+    assert features["candles"]["close"] == "1"
+    assert features["open_interest"]["last_value"] == "10"
+    assert features["funding"]["sum_rate"] == "0.0000000000000000002"
+    assert row["is_final"] is True
 
 
 @pytest.mark.database
