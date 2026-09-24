@@ -8,7 +8,11 @@ from predict_engine.features.contracts import (
     FeatureRow,
     GapProfile,
 )
-from predict_engine.labels.contracts import TargetBundle
+from predict_engine.labels.contracts import (
+    CostModelConfig,
+    LabelConfig,
+    TargetBundle,
+)
 
 
 class FeatureVariantKind(StrEnum):
@@ -59,3 +63,5 @@ class OmittedExample(FrozenModel):
 class DatasetBuildResult(FrozenModel):
     examples: tuple[DatasetExample, ...]
     omissions: tuple[OmittedExample, ...]
+    label_config: LabelConfig
+    cost_config: CostModelConfig

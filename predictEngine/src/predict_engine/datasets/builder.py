@@ -137,6 +137,8 @@ class DatasetBuilder:
         return DatasetBuildResult(
             examples=tuple(examples),
             omissions=tuple(omissions),
+            label_config=self.labels,
+            cost_config=self.costs,
         )
 
     @staticmethod

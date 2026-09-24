@@ -184,6 +184,10 @@ class DatasetWriter:
     ) -> DatasetArtifact:
         if not result.examples:
             raise DatasetArtifactError("dataset_has_no_examples")
+        if result.label_config != labels:
+            raise DatasetArtifactError("dataset_label_config_mismatch")
+        if result.cost_config != costs:
+            raise DatasetArtifactError("dataset_cost_config_mismatch")
         feature_versions = {
             item.feature.feature_set_version for item in result.examples
         }

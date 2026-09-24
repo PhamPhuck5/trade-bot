@@ -38,6 +38,12 @@ def materialize_fold(
     window: FoldWindow,
     labels: LabelConfig,
 ) -> FoldAssignment:
+    if any(
+        row.targets.horizon_minutes not in labels.horizons_minutes
+        or row.targets.proxy != labels.execution_proxy
+        for row in examples
+    ):
+        raise ValueError("dataset_label_config_mismatch")
     lookahead = labels.effective_lookahead_minutes
     if window.validation_start - window.train_end < timedelta(minutes=lookahead):
         raise ValueError("fold_gap_shorter_than_effective_lookahead")
@@ -50,12 +56,14 @@ def materialize_fold(
         row
         for row in train_candidates
         if row.feature.as_of + timedelta(minutes=lookahead) <= window.train_end
+        and row.targets.label_end_time <= window.train_end
     )
     validation = tuple(
         row
         for row in examples
         if window.validation_start <= row.feature.as_of < window.validation_end
         and row.feature.as_of + timedelta(minutes=lookahead) <= window.validation_end
+        and row.targets.label_end_time <= window.validation_end
     )
     if {row.base_example_id for row in train}.intersection(
         row.base_example_id for row in validation

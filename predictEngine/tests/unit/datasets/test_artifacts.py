@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 
@@ -92,6 +92,11 @@ def test_writer_publishes_parquet_manifest_and_null_for_missing_nan(
     assert table.column("m__return_1m").to_pylist() == [True]
     assert table.column("sq__return_1m").to_pylist() == ["missing"]
     assert table.column("gap_profile").to_pylist() == ["partial_core_window"]
+    assert table.column("decision_time").to_pylist() == [start]
+    assert table.column("anchor_time").to_pylist() == [start]
+    assert table.column("label_end_time").to_pylist() == [
+        start + timedelta(minutes=6)
+    ]
     assert artifact.manifest.scenario_ids == ("core_gap_v1",)
     assert pa.types.is_floating(table.schema.field("f__return_1m").type)
 
@@ -152,3 +157,43 @@ def test_artifacts_are_immutable_and_identity_inputs_change_dataset_id(
         DatasetLineage(source_snapshot_id="fixture-v2", code_revision="abc123"),
     )
     assert changed_source.manifest.dataset_id != first.manifest.dataset_id
+
+
+def test_writer_rejects_label_config_that_did_not_build_the_targets(
+    tmp_path: Path,
+) -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    built_labels = LabelConfig(horizons_minutes=(60,))
+    costs = CostModelConfig()
+    result = build_fixture(start, built_labels, costs)
+
+    with pytest.raises(DatasetArtifactError, match="dataset_label_config_mismatch"):
+        DatasetWriter().write(
+            result,
+            tmp_path,
+            LabelConfig(
+                version="label_close_v2",
+                horizons_minutes=(5,),
+                execution_proxy=ExecutionProxy.NEXT_MINUTE_CLOSE_V1,
+            ),
+            costs,
+            DatasetLineage(source_snapshot_id="fixture-v1", code_revision="abc123"),
+        )
+
+
+def test_writer_rejects_cost_config_that_did_not_build_the_targets(
+    tmp_path: Path,
+) -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    labels = LabelConfig(horizons_minutes=(5,))
+    built_costs = CostModelConfig()
+    result = build_fixture(start, labels, built_costs)
+
+    with pytest.raises(DatasetArtifactError, match="dataset_cost_config_mismatch"):
+        DatasetWriter().write(
+            result,
+            tmp_path,
+            labels,
+            CostModelConfig(version="research_cost_v2"),
+            DatasetLineage(source_snapshot_id="fixture-v1", code_revision="abc123"),
+        )
