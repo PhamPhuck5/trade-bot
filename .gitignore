@@ -14,7 +14,9 @@ historian/document/
 !.env.example
 
 # Python environments and bytecode
+.python/
 .venv/
+.uv-cache/
 venv/
 __pycache__/
 *.py[cod]
