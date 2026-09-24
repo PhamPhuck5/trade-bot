@@ -201,10 +201,7 @@ def test_coverage_encoding_rejects_integer_terminal_flag() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("offset_seconds", [-1, 61])
-async def test_generic_write_rejects_source_cutoff_outside_bucket_before_sql(
-    offset_seconds: int,
-) -> None:
+async def test_generic_write_still_rejects_non_utc_source_cutoff_before_sql() -> None:
     start = datetime(2026, 1, 1, tzinfo=UTC)
     bucket = Bucket(DurationCode.PT1M, start, start + timedelta(minutes=1))
     write = NamespaceWrite(
@@ -212,7 +209,7 @@ async def test_generic_write_rejects_source_cutoff_outside_bucket_before_sql(
         namespace="candles",
         bucket=bucket,
         feature_schema_version=1,
-        source_cutoff=start + timedelta(seconds=offset_seconds),
+        source_cutoff=start.replace(tzinfo=None),
         features=CandleFeatures(
             open=Decimal("1"),
             high=Decimal("1"),
@@ -229,7 +226,7 @@ async def test_generic_write_rejects_source_cutoff_outside_bucket_before_sql(
         coverage=_coverage(),
     )
 
-    with pytest.raises(ValueError, match="^source_cutoff_outside_bucket$"):
+    with pytest.raises(ValueError, match="^timestamp_must_be_utc$"):
         await StatisticsRepository().replace_namespace(
             None,  # type: ignore[arg-type]
             write,

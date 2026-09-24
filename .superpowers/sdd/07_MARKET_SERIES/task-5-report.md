@@ -95,3 +95,55 @@ mypy src
   must reconcile an observation-free authoritative decision frontier outside the bucket before it
   can persist such an unavailable namespace. Task 5 does not clamp or replace that frontier with
   wall-clock time.
+
+## Review fix: observation-free source frontiers outside the bucket
+
+This fix resolves and supersedes the Task 1 validation concern recorded above.
+
+Removed the bucket-bound check only from generic namespace validation. Generic candle, funding,
+and open-interest writes still require UTC timestamps and aligned buckets. The separate Phase 6
+trade namespace validator still requires its source cutoff to fall within the bucket. The Task 5
+candle builder remains unchanged and does not clamp an explicit authoritative frontier.
+
+Replaced the obsolete generic rejection regression with coverage that retains the UTC validation,
+and added database regressions for an empty terminal candle namespace whose authoritative frontier
+is respectively before and after its bucket. Both cases assert the builder emits
+`unavailable / instrument_not_active`, preserves the exact frontier, and persists that frontier in
+both the row and namespace coverage document.
+
+Observed RED before the repository fix:
+
+```text
+pytest tests/integration/test_market_statistics.py \
+  -k empty_inactive_candle_namespace_persists_frontier_outside_bucket -q
+# 2 failed: both raised ValueError("source_cutoff_outside_bucket") before persistence
+```
+
+Fresh verification after the fix:
+
+```text
+pytest tests/unit/test_statistics_coverage.py \
+  -k generic_write_still_rejects_non_utc_source_cutoff -q
+# 1 passed, 31 deselected
+
+pytest tests/integration/test_market_statistics.py \
+  -k empty_inactive_candle_namespace_persists_frontier_outside_bucket -q
+# 2 passed, 5 deselected
+
+pytest tests/unit/test_candle_statistics.py tests/unit/test_statistics_coverage.py \
+  tests/integration/test_market_statistics.py -q
+# 62 passed
+
+pytest tests/integration/test_trade_pipeline.py -k statistics -q
+# 4 passed, 17 deselected
+
+ruff format --check src/historian/repositories/statistics.py \
+  tests/unit/test_statistics_coverage.py tests/integration/test_market_statistics.py
+# 3 files already formatted
+
+ruff check .
+# All checks passed!
+
+mypy src
+# Success: no issues found in 75 source files
+```

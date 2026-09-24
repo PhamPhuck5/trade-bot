@@ -560,8 +560,6 @@ def _validate_namespace_write(write: NamespaceWrite, required_namespaces: frozen
     _require_utc(write.source_cutoff)
     if bucket_for(write.bucket.duration, write.bucket.start) != write.bucket:
         raise ValueError("bucket_must_be_aligned")
-    if not write.bucket.start <= write.source_cutoff <= write.bucket.end:
-        raise ValueError("source_cutoff_outside_bucket")
     expected_type = {
         "candles": CandleFeatures,
         "funding": FundingFeatures,

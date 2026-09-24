@@ -215,6 +215,79 @@ async def test_generic_namespace_replacement_preserves_siblings_and_max_cutoff(
 
 
 @pytest.mark.database
+@pytest.mark.parametrize("frontier_side", ["before", "after"])
+async def test_empty_inactive_candle_namespace_persists_frontier_outside_bucket(
+    market_statistics_db: tuple[asyncpg.Connection, int],
+    frontier_side: str,
+) -> None:
+    connection, instrument_id = market_statistics_db
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    bucket = Bucket(DurationCode.PT1M, start, start + timedelta(minutes=1))
+    source_cutoff = (
+        bucket.start - timedelta(days=1)
+        if frontier_side == "before"
+        else bucket.end + timedelta(days=1)
+    )
+    write = build_candle_namespace(
+        NamespaceBuildContext(
+            instrument_id=instrument_id,
+            bucket=bucket,
+            feature_schema_version=1,
+            source_cutoff=source_cutoff,
+            active_start=bucket.end,
+            active_end=None,
+            gap_ids=(),
+            source_exhausted=True,
+            applicable=True,
+        ),
+        [],
+    )
+
+    assert write.source_cutoff == source_cutoff
+    assert write.coverage.state is CoverageState.UNAVAILABLE
+    assert write.coverage.reason_codes == ("instrument_not_active",)
+
+    async with connection.transaction():
+        await StatisticsRepository().replace_namespace(
+            connection,
+            write,
+            required_namespaces=frozenset({"candles"}),
+        )
+
+    row = await connection.fetchrow(
+        "SELECT source_cutoff,coverage::text FROM market_statistics "
+        "WHERE instrument_id=$1 AND duration_code='PT1M' AND start_time=$2",
+        instrument_id,
+        start,
+    )
+    assert row is not None
+    assert row["source_cutoff"] == source_cutoff
+    assert json.loads(row["coverage"])["candles"] == {
+        "expected_count": 0,
+        "field_availability": {
+            "base_volume": False,
+            "close": False,
+            "high": False,
+            "low": False,
+            "open": False,
+            "quote_volume": False,
+            "taker_buy_base_volume": False,
+            "taker_buy_quote_volume": False,
+            "trade_count": False,
+        },
+        "gap_ids": [],
+        "native_resolutions_seconds": [],
+        "observed_count": 0,
+        "raw_input_count": 0,
+        "reason_codes": ["instrument_not_active"],
+        "source_cutoff": source_cutoff.isoformat().replace("+00:00", "Z"),
+        "sources": [],
+        "state": "unavailable",
+        "terminal": True,
+    }
+
+
+@pytest.mark.database
 async def test_checkpoint_payload_replace_is_null_safe_and_position_guarded(
     market_statistics_db: tuple[asyncpg.Connection, int],
 ) -> None:
