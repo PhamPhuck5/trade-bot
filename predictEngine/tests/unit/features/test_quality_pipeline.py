@@ -245,3 +245,41 @@ def test_gap_from_unused_input_source_does_not_mark_core_features_gapped() -> No
 
     assert "core_gap_present" not in row.quality_reasons
     assert row.feature_coverage["range_1m"] == 1.0
+
+
+def test_explicit_gap_for_absent_minute_remains_core_gap_evidence() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    as_of = start + timedelta(minutes=61)
+    gap = DataGap(
+        start=start + timedelta(minutes=20),
+        end=start + timedelta(minutes=21),
+        reason="missing_trade_minute",
+    )
+    complete = trade_batch(start, 61)
+    records = tuple(
+        record
+        for record in complete.records
+        if record.event_time != start + timedelta(minutes=20, seconds=1)
+    )
+    view = PointInTimeView()
+    view.ingest(
+        complete.model_copy(
+            update={
+                "records": records,
+                "coverage": CoverageState.PARTIAL,
+                "gaps": (gap,),
+            }
+        )
+    )
+    config = FeatureSetConfig(
+        return_windows_minutes=(1,),
+        volatility_windows_minutes=(60,),
+        imbalance_windows_minutes=(1,),
+        oi_change_windows_minutes=(5,),
+        context_return_windows_minutes=(5,),
+    )
+
+    row = FeaturePipeline(config).build(view, BTC, as_of)
+
+    assert row.feature_coverage["vol_60m"] == pytest.approx(59 / 60)
+    assert "core_gap_present" in row.quality_reasons

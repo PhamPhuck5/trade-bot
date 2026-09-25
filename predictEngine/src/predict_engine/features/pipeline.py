@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 
-from predict_engine.data import InstrumentKey
+from predict_engine.data import DataGap, DataKind, InstrumentKey
 from predict_engine.features.context import build_context_fragments
 from predict_engine.features.contracts import (
     FeatureRow,
@@ -8,7 +8,11 @@ from predict_engine.features.contracts import (
     FeatureSourceQuality,
 )
 from predict_engine.features.core import build_core_fragments
-from predict_engine.features.minute_bars import MinuteBarBuilder, completed_minute_end
+from predict_engine.features.minute_bars import (
+    MinuteBar,
+    MinuteBarBuilder,
+    completed_minute_end,
+)
 from predict_engine.features.point_in_time import PointInTimeView
 from predict_engine.features.quality import (
     CORE_FAMILIES,
@@ -16,6 +20,28 @@ from predict_engine.features.quality import (
     classify_quality,
 )
 from predict_engine.features.trade_activity import build_trade_activity_fragment
+
+CORE_DATA_KINDS = frozenset(
+    {DataKind.AGG_TRADE, DataKind.CANDLE, DataKind.MARKET_STATISTICS}
+)
+
+
+def _gap_has_uncovered_minute(
+    gap: DataGap,
+    bars: tuple[MinuteBar, ...],
+    start: datetime,
+    end: datetime,
+) -> bool:
+    cursor = completed_minute_end(max(gap.start, start))
+    gap_end = min(gap.end, end)
+    complete_minutes = {
+        bar.start for bar in bars if bar.coverage_ratio == 1.0
+    }
+    while cursor < gap_end:
+        if cursor not in complete_minutes:
+            return True
+        cursor += timedelta(minutes=1)
+    return False
 
 
 class FeaturePipeline:
@@ -58,6 +84,18 @@ class FeaturePipeline:
             and bar.coverage_ratio < 1.0
             for bar in bars
         )
+        if not has_gap:
+            known_gaps = view.gaps_overlapping(
+                instrument,
+                start,
+                window_end,
+                CORE_DATA_KINDS,
+                as_of=as_of,
+            )
+            has_gap = any(
+                _gap_has_uncovered_minute(gap, bars, start, window_end)
+                for gap in known_gaps
+            )
         family_coverage = {
             fragment.family: min(
                 (
