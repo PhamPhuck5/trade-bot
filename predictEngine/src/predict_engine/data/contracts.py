@@ -133,6 +133,12 @@ class DataGap(FrozenModel):
     reason: str = Field(min_length=1)
     gap_id: str | None = None
 
+    @model_validator(mode="after")
+    def start_precedes_end(self) -> DataGap:
+        if self.start >= self.end:
+            raise ValueError("gap_start_must_precede_end")
+        return self
+
 
 class AggTradeRecord(FrozenModel):
     kind: Literal[DataKind.AGG_TRADE] = DataKind.AGG_TRADE
@@ -146,6 +152,16 @@ class AggTradeRecord(FrozenModel):
     buyer_is_maker: bool
     native_source: str = Field(min_length=1)
     received_time: UtcDateTime | None
+
+    @model_validator(mode="after")
+    def trade_id_range_is_ordered(self) -> AggTradeRecord:
+        if (
+            self.first_native_trade_id is not None
+            and self.last_native_trade_id is not None
+            and self.first_native_trade_id > self.last_native_trade_id
+        ):
+            raise ValueError("first_trade_id_must_not_exceed_last")
+        return self
 
 
 class CandleRecord(FrozenModel):
@@ -165,6 +181,27 @@ class CandleRecord(FrozenModel):
     is_closed: bool
     native_source: str = Field(min_length=1)
     received_time: UtcDateTime
+
+    @model_validator(mode="after")
+    def values_are_consistent(self) -> CandleRecord:
+        if self.open_time >= self.close_time:
+            raise ValueError("candle_open_must_precede_close")
+        if self.high < max(self.open, self.close, self.low):
+            raise ValueError("candle_high_below_price_envelope")
+        if self.low > min(self.open, self.close, self.high):
+            raise ValueError("candle_low_above_price_envelope")
+        if (
+            self.taker_buy_base_volume is not None
+            and self.taker_buy_base_volume > self.base_volume
+        ):
+            raise ValueError("taker_buy_base_exceeds_volume")
+        if (
+            self.taker_buy_quote_volume is not None
+            and self.quote_volume is not None
+            and self.taker_buy_quote_volume > self.quote_volume
+        ):
+            raise ValueError("taker_buy_quote_exceeds_volume")
+        return self
 
 
 class FundingRecord(FrozenModel):
@@ -199,6 +236,14 @@ class MarketStatisticsRecord(FrozenModel):
     is_final: bool
     features: FrozenJsonObject
     native_coverage: FrozenJsonObject
+
+    @model_validator(mode="after")
+    def timeline_is_consistent(self) -> MarketStatisticsRecord:
+        if self.start_time >= self.end_time:
+            raise ValueError("statistics_start_must_precede_end")
+        if self.source_cutoff > self.computed_at:
+            raise ValueError("source_cutoff_must_not_exceed_computed_at")
+        return self
 
 
 MarketRecord = Annotated[
