@@ -64,6 +64,7 @@ def test_writer_publishes_parquet_manifest_and_null_for_missing_nan(
         variant_id="sim:core_gap_v1",
         kind=FeatureVariantKind.SIMULATED_GAP,
         missingness_scenario_id="core_gap_v1",
+        expected_gap_profile=GapProfile.PARTIAL_CORE_WINDOW,
     )
     result = DatasetBuilder(labels, costs).build(
         (variant,),

@@ -27,6 +27,45 @@ def test_original_variant_requires_full_row_without_gap() -> None:
         )
 
 
+def test_simulated_variant_requires_expected_gap_profile() -> None:
+    decision = datetime(2026, 1, 1, tzinfo=UTC)
+
+    with pytest.raises(
+        ValidationError,
+        match="simulated_variant_expected_gap_profile_required",
+    ):
+        FeatureVariant(
+            feature=feature_row(
+                decision,
+                FeatureQualityTier.DEGRADED,
+                GapProfile.MISSING_FUNDING,
+            ),
+            variant_id="sim:funding_outage_v1",
+            kind=FeatureVariantKind.SIMULATED_GAP,
+            missingness_scenario_id="funding_outage_v1",
+        )
+
+
+def test_simulated_variant_rejects_unexpected_gap_profile() -> None:
+    decision = datetime(2026, 1, 1, tzinfo=UTC)
+
+    with pytest.raises(
+        ValidationError,
+        match="simulated_variant_gap_profile_mismatch",
+    ):
+        FeatureVariant(
+            feature=feature_row(
+                decision,
+                FeatureQualityTier.DEGRADED,
+                GapProfile.MISSING_FUNDING,
+            ),
+            variant_id="sim:core_gap_v1",
+            kind=FeatureVariantKind.SIMULATED_GAP,
+            missingness_scenario_id="core_gap_v1",
+            expected_gap_profile=GapProfile.PARTIAL_CORE_WINDOW,
+        )
+
+
 def test_builder_emits_one_example_per_configured_horizon() -> None:
     decision = datetime(2026, 1, 1, tzinfo=UTC)
     config = LabelConfig(horizons_minutes=(2, 4))
@@ -126,6 +165,7 @@ def test_original_and_simulated_gap_reuse_identical_strict_label() -> None:
         variant_id="sim:funding_outage_v1",
         kind=FeatureVariantKind.SIMULATED_GAP,
         missingness_scenario_id="funding_outage_v1",
+        expected_gap_profile=GapProfile.MISSING_FUNDING,
     )
 
     result = DatasetBuilder(

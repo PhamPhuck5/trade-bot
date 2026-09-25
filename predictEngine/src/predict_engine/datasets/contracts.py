@@ -26,12 +26,19 @@ class FeatureVariant(FrozenModel):
     variant_id: str = Field(min_length=1)
     kind: FeatureVariantKind
     missingness_scenario_id: str | None = None
+    expected_gap_profile: GapProfile | None = None
 
     @model_validator(mode="after")
     def validate_scenario_lineage(self) -> "FeatureVariant":
         simulated = self.kind is FeatureVariantKind.SIMULATED_GAP
         if simulated != (self.missingness_scenario_id is not None):
             raise ValueError("simulated_variant_scenario_lineage_invalid")
+        if simulated and self.expected_gap_profile is None:
+            raise ValueError("simulated_variant_expected_gap_profile_required")
+        if not simulated and self.expected_gap_profile is not None:
+            raise ValueError("expected_gap_profile_only_valid_for_simulation")
+        if simulated and self.feature.gap_profile is not self.expected_gap_profile:
+            raise ValueError("simulated_variant_gap_profile_mismatch")
         original = self.kind is FeatureVariantKind.ORIGINAL
         pristine = (
             self.feature.quality_tier is FeatureQualityTier.FULL
