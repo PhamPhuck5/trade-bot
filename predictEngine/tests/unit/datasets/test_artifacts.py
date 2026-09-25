@@ -99,6 +99,9 @@ def test_writer_publishes_parquet_manifest_and_null_for_missing_nan(
         start + timedelta(minutes=6)
     ]
     assert artifact.manifest.scenario_ids == ("core_gap_v1",)
+    assert artifact.manifest.joint_distribution_counts == {
+        "horizon=5;quality=degraded;gap=partial_core_window;variant=simulated_gap": 1
+    }
     assert pa.types.is_floating(table.schema.field("f__return_1m").type)
 
 

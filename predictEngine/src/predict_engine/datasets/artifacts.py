@@ -36,7 +36,7 @@ class DatasetLineage(FrozenModel):
 
 
 class DatasetManifest(FrozenModel):
-    schema_version: int = 2
+    schema_version: int = 3
     dataset_id: str
     source_snapshot_id: str
     code_revision: str
@@ -52,6 +52,7 @@ class DatasetManifest(FrozenModel):
     omitted_count: int
     variant_kind_counts: dict[str, int]
     gap_profile_counts: dict[str, int]
+    joint_distribution_counts: dict[str, int]
     scenario_ids: tuple[str, ...]
     instruments: tuple[str, ...]
     decision_start: UtcDateTime
@@ -264,6 +265,21 @@ class DatasetWriter:
                     sorted(
                         Counter(
                             str(item.feature.gap_profile)
+                            for item in result.examples
+                        ).items()
+                    )
+                ),
+                joint_distribution_counts=dict(
+                    sorted(
+                        Counter(
+                            ";".join(
+                                (
+                                    f"horizon={item.targets.horizon_minutes}",
+                                    f"quality={item.feature.quality_tier}",
+                                    f"gap={item.feature.gap_profile}",
+                                    f"variant={item.variant_kind}",
+                                )
+                            )
                             for item in result.examples
                         ).items()
                     )
