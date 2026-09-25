@@ -81,9 +81,21 @@ def _source_quality(state: CoverageState) -> FeatureSourceQuality:
     return FeatureSourceQuality.OBSERVED
 
 
-def _record_coverage(stored: StoredRecord, start: datetime, end: datetime) -> float:
+def _record_coverage(
+    stored: StoredRecord,
+    start: datetime,
+    end: datetime,
+    as_of: datetime,
+) -> float:
     if stored.batch_coverage is CoverageState.PARTIAL and stored.batch_gaps:
-        if not any(gap.start < end and gap.end > start for gap in stored.batch_gaps):
+        all_gaps_known = all(
+            max(gap.end, stored.batch_source_cutoff or gap.end) <= as_of
+            for gap in stored.batch_gaps
+        )
+        overlaps = any(
+            gap.start < end and gap.end > start for gap in stored.batch_gaps
+        )
+        if all_gaps_known and not overlaps:
             return 1.0
     return _coverage(stored.batch_coverage)
 
@@ -228,7 +240,7 @@ class MinuteBarBuilder:
                     max_notional=max(notionals),
                     mean_notional=quote / count,
                     coverage_ratio=min(
-                        _record_coverage(row, bucket, end) for row in rows
+                        _record_coverage(row, bucket, end, as_of) for row in rows
                     ),
                     source_quality=_source_quality(batch_state),
                     source="agg_trade",
@@ -277,7 +289,12 @@ class MinuteBarBuilder:
                     min_notional=None,
                     max_notional=None,
                     mean_notional=None,
-                    coverage_ratio=_record_coverage(stored, bucket, canonical_end),
+                    coverage_ratio=_record_coverage(
+                        stored,
+                        bucket,
+                        canonical_end,
+                        as_of,
+                    ),
                     source_quality=_source_quality(stored.batch_coverage),
                     source="candle",
                 )

@@ -28,6 +28,7 @@ class StoredRecord:
     instrument: InstrumentKey
     input_source: InputSource
     batch_coverage: CoverageState
+    batch_source_cutoff: UtcDateTime | None
     batch_gaps: tuple[DataGap, ...]
     record: MarketRecord
 
@@ -93,6 +94,7 @@ class PointInTimeView:
                     batch.instrument,
                     batch.input_source,
                     batch.coverage,
+                    batch.source_cutoff,
                     batch.gaps,
                     record,
                 )

@@ -30,6 +30,7 @@ def ingest(
     *,
     coverage: CoverageState = CoverageState.COMPLETE,
     gaps: tuple[DataGap, ...] = (),
+    source_cutoff: datetime | None = None,
 ) -> None:
     view.ingest(
         MarketDataBatch(
@@ -39,6 +40,7 @@ def ingest(
             records=tuple(records),
             coverage=coverage,
             gaps=gaps,
+            source_cutoff=source_cutoff,
         )
     )
 
@@ -233,6 +235,40 @@ def test_precise_gap_does_not_degrade_observed_minutes_outside_it() -> None:
     bars = MinuteBarBuilder().build(view, BTC, start + timedelta(minutes=3), 3)
 
     assert [bar.coverage_ratio for bar in bars] == [1.0, 1.0]
+
+
+def test_future_gap_does_not_promote_partial_coverage_before_it_is_known() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    gap = DataGap(
+        start=start + timedelta(minutes=1),
+        end=start + timedelta(minutes=2),
+        reason="late_gap_audit",
+    )
+    view = PointInTimeView()
+    ingest(
+        view,
+        DataKind.CANDLE,
+        (candle(start, "100"),),
+        coverage=CoverageState.PARTIAL,
+        gaps=(gap,),
+        source_cutoff=start + timedelta(minutes=3),
+    )
+
+    before_cutoff = MinuteBarBuilder().build(
+        view,
+        BTC,
+        start + timedelta(minutes=1),
+        1,
+    )[0]
+    after_cutoff = MinuteBarBuilder().build(
+        view,
+        BTC,
+        start + timedelta(minutes=3),
+        3,
+    )[0]
+
+    assert before_cutoff.coverage_ratio == 0.5
+    assert after_cutoff.coverage_ratio == 1.0
 
 
 def test_partial_trade_minute_is_not_exposed_as_closed_bar() -> None:
