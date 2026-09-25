@@ -81,7 +81,13 @@ def _returns(
         prior = _bar_at_or_before(bars, start)
         coverage = _observed_coverage(bars, start, window_end)
         value = None
-        if latest is not None and prior is not None and coverage == 1.0:
+        if (
+            latest is not None
+            and latest.end == window_end
+            and prior is not None
+            and prior.end == start
+            and coverage == 1.0
+        ):
             value = log(float(latest.close / prior.close))
         age = None if latest is None else (as_of - latest.end).total_seconds()
         items[name] = value, age, coverage

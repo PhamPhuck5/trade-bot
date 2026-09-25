@@ -94,6 +94,19 @@ def test_gap_masks_windowed_return_but_observed_zero_flow_stays_zero() -> None:
     assert flow.missing["imbalance_1m"] is False
 
 
+def test_return_does_not_extend_horizon_to_an_older_anchor() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    bars = (bar(start, "99"),) + tuple(
+        bar(start + timedelta(minutes=index), str(100 + index))
+        for index in range(2, 7)
+    )
+
+    returns = by_family(bars, start + timedelta(minutes=7))[FeatureFamily.RETURN]
+
+    assert returns.missing["return_5m"] is True
+    assert isnan(returns.values["return_5m"])
+
+
 @pytest.mark.parametrize("offset_seconds", [1, 30])
 def test_windows_use_last_closed_minute_when_as_of_is_not_aligned(
     offset_seconds: int,
