@@ -507,6 +507,7 @@ async def test_funding_retry_replaces_only_funding_and_keeps_decimal_strings(
             last_time_asof_end=start + timedelta(seconds=5),
             age_seconds=55,
             availability=AsOfAvailability.OBSERVED,
+            sum_value=Decimal("10"),
         ),
         coverage=_coverage(),
     )

@@ -14,10 +14,11 @@ from historian.domain.statistics import (
     Bucket,
     CoverageState,
     DurationCode,
+    OpenInterestFeatures,
 )
 from historian.exchanges.errors import SourceContractError
 from historian.statistics.candles import NamespaceBuildContext
-from historian.statistics.coverage import encode_feature_value
+from historian.statistics.coverage import decode_feature_value, encode_feature_value
 from historian.statistics.sparse import (
     FundingAccumulator,
     FundingSchedule,
@@ -604,6 +605,20 @@ def test_open_interest_selector_rejects_equal_full_key_with_different_value() ->
         select_oi_slots((conflict, original), START, START + timedelta(minutes=5))
 
 
+def test_open_interest_selector_detects_shadowed_equal_key_conflict() -> None:
+    lower = _oi(timedelta(minutes=1, milliseconds=125), "100")
+    conflict = replace(lower, open_interest=Decimal("101"))
+    higher = _oi(
+        timedelta(minutes=2, milliseconds=250),
+        "999",
+        resolution_seconds=300,
+    )
+
+    for rows in ((higher, lower, conflict), (higher, conflict, lower)):
+        with pytest.raises(SourceContractError, match="^open_interest_slot_conflict$"):
+            select_oi_slots(rows, START, START + timedelta(minutes=5))
+
+
 @pytest.mark.parametrize(
     ("start", "end"),
     [
@@ -666,6 +681,37 @@ def test_open_interest_accumulator_is_order_independent_and_folds_selected_minut
     assert result.mean_value == Decimal("100.000000000000000002")
     assert result.absolute_change == Decimal("0.000000000000000001")
     assert result.relative_change == Decimal("9.99999999999999999990000000000E-21")
+
+
+def test_open_interest_multi_observation_children_fold_exact_sum() -> None:
+    rows = (
+        _oi(timedelta(minutes=1), "0"),
+        _oi(timedelta(minutes=2), "1"),
+        _oi(timedelta(minutes=3), "99999999999999999999.999999999999999999"),
+    )
+    end = START + timedelta(hours=1)
+    direct = OpenInterestAccumulator()
+    for row in rows:
+        direct.add(row)
+    expected = direct.finish(end)
+
+    first_child = OpenInterestAccumulator()
+    first_child.add(rows[0])
+    second_child = OpenInterestAccumulator()
+    for row in rows[1:]:
+        second_child.add(row)
+    persisted_child = decode_feature_value(
+        "open_interest",
+        encode_feature_value(second_child.finish(START + timedelta(minutes=4))),
+    )
+    assert isinstance(persisted_child, OpenInterestFeatures)
+    folded = OpenInterestAccumulator()
+    folded.merge(first_child.finish(START + timedelta(minutes=2)))
+    folded.merge(persisted_child)
+    actual = folded.finish(end)
+
+    assert actual == expected
+    assert actual.sum_value == Decimal("100000000000000000000.999999999999999999")
 
 
 def test_open_interest_accumulator_zero_first_value_has_no_relative_change() -> None:
@@ -822,6 +868,31 @@ def test_open_interest_expected_slots_use_complete_active_provider_bounds() -> N
     assert write.coverage.observed_count == 7
     assert write.coverage.state is CoverageState.PROVISIONAL
     assert write.coverage.terminal is False
+
+
+def test_open_interest_excludes_partial_active_edge_slots() -> None:
+    selected = tuple(
+        _oi(timedelta(minutes=minute, seconds=30), "100") for minute in (2, *range(5, 55, 5), 55)
+    )
+
+    write = build_open_interest_namespace(
+        _oi_context(
+            source_cutoff=START + timedelta(minutes=58),
+            active_start=START + timedelta(minutes=2),
+            active_end=START + timedelta(minutes=58),
+        ),
+        selected,
+        None,
+        raw_input_count=len(selected),
+    )
+
+    assert write.features.count == 10
+    assert write.coverage.expected_count == 10
+    assert write.coverage.observed_count == 10
+    assert write.coverage.state is CoverageState.COMPLETE
+    assert write.coverage.terminal is True
+    assert write.features.last_time_asof_end == START + timedelta(minutes=55, seconds=30)
+    assert write.features.availability is AsOfAvailability.OBSERVED
 
 
 def test_unsupported_old_open_interest_is_terminal_unavailable_without_zero() -> None:

@@ -155,6 +155,7 @@ class OpenInterestFeatures:
     last_time_asof_end: datetime | None
     age_seconds: int | None
     availability: AsOfAvailability
+    sum_value: Decimal = Decimal(0)
 
 
 FeatureValue = CandleFeatures | FundingFeatures | OpenInterestFeatures

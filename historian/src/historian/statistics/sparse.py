@@ -214,6 +214,9 @@ def select_oi_slots(
         raise ValueError("open_interest_range_must_be_slot_aligned")
 
     selected: dict[datetime, OpenInterestSample] = {}
+    values_by_full_key: dict[
+        tuple[datetime, int, datetime, datetime], tuple[Decimal, Decimal | None]
+    ] = {}
     instrument_id: int | None = None
     for item in rows:
         _validate_open_interest_sample(item)
@@ -224,6 +227,13 @@ def select_oi_slots(
         if not aligned_start <= item.sample_time < aligned_end:
             continue
         slot = _floor_oi_slot(item.sample_time)
+        full_key = (slot, *_open_interest_order_key(item))
+        economic_value = _open_interest_economic_value(item)
+        if full_key in values_by_full_key:
+            if values_by_full_key[full_key] != economic_value:
+                raise SourceContractError("open_interest_slot_conflict")
+        else:
+            values_by_full_key[full_key] = economic_value
         current = selected.get(slot)
         if current is None:
             selected[slot] = item
@@ -231,8 +241,6 @@ def select_oi_slots(
         current_key = _open_interest_order_key(current)
         candidate_key = _open_interest_order_key(item)
         if candidate_key == current_key:
-            if _open_interest_economic_value(item) != _open_interest_economic_value(current):
-                raise SourceContractError("open_interest_slot_conflict")
             continue
         if candidate_key > current_key:
             selected[slot] = item
@@ -294,7 +302,7 @@ class OpenInterestAccumulator:
             self._minimum = _minimum(self._minimum, child.min_value)
             self._maximum = _maximum(self._maximum, child.max_value)
             self._count += child.count
-            self._sum.add_scaled(child.mean_value, child.count)
+            self._sum.add(child.sum_value)
         if child.last_time_asof_end is not None:
             assert child.last_value_asof_end is not None
             self._update_asof(
@@ -346,6 +354,7 @@ class OpenInterestAccumulator:
                 if self._asof[2]
                 else AsOfAvailability.CARRIED
             ),
+            sum_value=total,
         )
 
     def _update_asof(self, at: datetime, value: Decimal, *, observed: bool) -> None:
@@ -376,18 +385,6 @@ class _ExactDecimalTotal:
         if decimal_tuple.sign:
             coefficient = -coefficient
         self._add_coefficient(coefficient, exponent)
-
-    def add_scaled(self, value: Decimal, multiplier: int) -> None:
-        decimal_tuple = value.as_tuple()
-        exponent = decimal_tuple.exponent
-        if not isinstance(exponent, int):
-            raise ValueError("statistics_total_must_be_finite")
-        coefficient = 0
-        for digit in decimal_tuple.digits:
-            coefficient = coefficient * 10 + digit
-        if decimal_tuple.sign:
-            coefficient = -coefficient
-        self._add_coefficient(coefficient * multiplier, exponent)
 
     def _add_coefficient(self, coefficient: int, exponent: int) -> None:
         if coefficient == 0:
@@ -559,11 +556,23 @@ def build_open_interest_namespace(
         expected_count = 0
         reasons = (unavailable_reason,)
     else:
-        selected = tuple(item for item in raw if active_start <= item.sample_time < active_end)
+        active_rows = tuple(item for item in raw if active_start <= item.sample_time < active_end)
+        if context.bucket.duration is DurationCode.PT1M:
+            selected = active_rows
+        else:
+            complete_start = _ceil_oi_slot(active_start)
+            complete_end = _floor_oi_slot(min(active_end, context.source_cutoff))
+            selected = tuple(
+                item
+                for item in raw
+                if complete_start <= _floor_oi_slot(item.sample_time) < complete_end
+            )
         accumulator = OpenInterestAccumulator()
         accumulator.seed_asof(prior)
         for item in selected:
             accumulator.add(item)
+        for item in active_rows:
+            accumulator._update_asof(item.sample_time, item.open_interest, observed=True)
         features = accumulator.finish(context.bucket.end)
         expected_count = _expected_open_interest_slots(
             context,
@@ -852,9 +861,19 @@ def _validate_open_interest_child(child: OpenInterestFeatures) -> None:
         child.absolute_change,
     )
     if child.count == 0:
-        if any(item is not None for item in (*observed_fields, child.relative_change)):
+        if (
+            any(item is not None for item in (*observed_fields, child.relative_change))
+            or child.sum_value != 0
+        ):
             raise ValueError("invalid_open_interest_child")
     elif any(item is None for item in observed_fields):
+        raise ValueError("invalid_open_interest_child")
+    elif (
+        not isinstance(child.sum_value, Decimal)
+        or not child.sum_value.is_finite()
+        or child.sum_value < 0
+        or child.mean_value != _oi_divide(child.sum_value, Decimal(child.count))
+    ):
         raise ValueError("invalid_open_interest_child")
     elif child.first_value == 0 and child.relative_change is not None:
         raise ValueError("invalid_open_interest_child")
@@ -970,6 +989,7 @@ def _unavailable_open_interest_features() -> OpenInterestFeatures:
         last_time_asof_end=None,
         age_seconds=None,
         availability=AsOfAvailability.UNAVAILABLE,
+        sum_value=Decimal(0),
     )
 
 
@@ -987,6 +1007,7 @@ def _open_interest_field_availability(features: OpenInterestFeatures) -> dict[st
         "mean_value": features.mean_value is not None,
         "min_value": features.min_value is not None,
         "relative_change": features.relative_change is not None,
+        "sum_value": features.count > 0,
     }
 
 

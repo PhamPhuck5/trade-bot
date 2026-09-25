@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import fields
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localcontext
 from enum import Enum
 from typing import Literal, cast
 
@@ -27,6 +27,7 @@ TERMINAL_STATES = frozenset(
         CoverageState.UNAVAILABLE,
     }
 )
+_OPEN_INTEREST_MEAN_CONTEXT = Context(prec=38, rounding=ROUND_HALF_EVEN)
 
 
 def validate_coverage(value: NamespaceCoverage) -> None:
@@ -175,6 +176,7 @@ def decode_feature_value(
                 last_time_asof_end=_optional_utc(value["last_time_asof_end"]),
                 age_seconds=_optional_int(value["age_seconds"]),
                 availability=AsOfAvailability(cast(str, value["availability"])),
+                sum_value=_decimal(value["sum_value"]),
             )
         else:
             raise ValueError("invalid_statistics_namespace")
@@ -262,7 +264,7 @@ def _validate_feature_value(value: FeatureValue) -> None:
         availability_required = True
     else:
         _validate_open_interest_features(value)
-        required_decimals = ()
+        required_decimals = (value.sum_value,)
         optional_decimals = (
             value.first_value,
             value.last_value,
@@ -295,6 +297,12 @@ def _validate_feature_value(value: FeatureValue) -> None:
 
 
 def _validate_open_interest_features(value: OpenInterestFeatures) -> None:
+    if (
+        not isinstance(value.sum_value, Decimal)
+        or not value.sum_value.is_finite()
+        or value.sum_value < 0
+    ):
+        raise ValueError("invalid_open_interest_features")
     observed_fields = (
         value.first_value,
         value.first_time,
@@ -306,9 +314,14 @@ def _validate_open_interest_features(value: OpenInterestFeatures) -> None:
         value.absolute_change,
     )
     if value.count == 0:
-        if any(item is not None for item in (*observed_fields, value.relative_change)):
+        if (
+            any(item is not None for item in (*observed_fields, value.relative_change))
+            or value.sum_value != 0
+        ):
             raise ValueError("invalid_open_interest_features")
     elif any(item is None for item in observed_fields):
+        raise ValueError("invalid_open_interest_features")
+    elif value.mean_value != _open_interest_mean(value.sum_value, value.count):
         raise ValueError("invalid_open_interest_features")
     elif value.first_value == 0 and value.relative_change is not None:
         raise ValueError("invalid_open_interest_features")
@@ -316,6 +329,11 @@ def _validate_open_interest_features(value: OpenInterestFeatures) -> None:
         raise ValueError("invalid_open_interest_features")
     if (value.last_value_asof_end is None) != (value.last_time_asof_end is None):
         raise ValueError("invalid_open_interest_features")
+
+
+def _open_interest_mean(total: Decimal, count: int) -> Decimal:
+    with localcontext(_OPEN_INTEREST_MEAN_CONTEXT) as context:
+        return context.divide(total, Decimal(count))
 
 
 def _validate_decimal_value(value: object, *, optional: bool) -> None:

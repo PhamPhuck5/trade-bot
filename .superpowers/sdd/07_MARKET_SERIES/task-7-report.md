@@ -87,3 +87,63 @@ mypy src
   protected generic market-series/runtime candidate.
 - The worktree-local generated environment remains unused; verification selected the existing main
   project environment with the worktree `src` on `PYTHONPATH`.
+
+## Review fix round 1
+
+Addressed the three accepted Task 7 findings while leaving production coordinator wiring to Task 8:
+
+- Added exact `sum_value` state to `OpenInterestFeatures` and its canonical codec. Accumulators now
+  merge the persisted exact child sum instead of reconstructing it from rounded `mean_value *
+  count`; the mean is rounded deterministically only when features are presented.
+- Slot selection now records every full ordering key in the requested slot range and rejects
+  differing economic values even when both conflicting rows are shadowed by a higher-priority
+  winner. Conflict detection is independent of input order.
+- Hourly and longer namespaces aggregate only slots fully enclosed by active/provider coverage.
+  Partial edge observations remain eligible for real as-of state but cannot inflate observed count
+  above the complete-slot expectation.
+
+The focused RED run failed all three new probes before implementation:
+
+```text
+pytest tests/unit/test_sparse_statistics.py \
+  -k "shadowed_equal_key_conflict or multi_observation_children_fold_exact_sum or \
+  excludes_partial_active_edge_slots" -q
+# 3 failed, 41 deselected
+```
+
+The failures were respectively: no conflict raised, direct/fold means differing in the final digit,
+and `observed_count=12` against `expected_count=10`. After the fixes:
+
+```text
+pytest tests/unit/test_sparse_statistics.py -q
+# 44 passed in 0.09s
+
+pytest tests/unit/test_sparse_statistics.py tests/integration/test_market_statistics.py \
+  -k open_interest -q
+# 22 passed, 32 deselected in 0.81s
+
+pytest tests/unit/test_sparse_statistics.py tests/unit/test_statistics_coverage.py \
+  tests/unit/test_candle_statistics.py tests/integration/test_market_statistics.py \
+  -k "not series_reconciler" -q
+# 108 passed, 1 deselected in 3.47s
+
+pytest tests/integration/test_funding_oi_pipeline.py -q
+# 17 passed in 5.02s
+
+pytest tests/integration/test_candle_pipeline.py -q
+# 12 passed in 4.69s
+
+pytest tests/integration/test_ingestion_foundation.py -q
+# 42 passed in 8.78s
+
+ruff format --check src/historian/domain/statistics.py \
+  src/historian/statistics/sparse.py src/historian/statistics/coverage.py \
+  tests/unit/test_sparse_statistics.py tests/integration/test_market_statistics.py
+# 5 files already formatted
+
+ruff check .
+# All checks passed!
+
+mypy src
+# Success: no issues found in 76 source files
+```
