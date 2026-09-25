@@ -32,6 +32,12 @@ class StoredRecord:
     record: MarketRecord
 
 
+@dataclass(frozen=True, slots=True)
+class StoredGap:
+    gap: DataGap
+    available_at: datetime
+
+
 def record_time(record: MarketRecord) -> datetime:
     if isinstance(record, AggTradeRecord):
         return record.event_time
@@ -70,7 +76,7 @@ class PointInTimeView:
         ] = defaultdict(list)
         self._identities: set[tuple[object, ...]] = set()
         self._gaps: dict[
-            tuple[str, str, str, DataKind], list[DataGap]
+            tuple[str, str, str, DataKind], list[StoredGap]
         ] = defaultdict(list)
 
     def ingest(self, batch: MarketDataBatch) -> None:
@@ -92,8 +98,16 @@ class PointInTimeView:
                 )
             )
         self._records[key].sort(key=lambda item: series_key(item.record))
-        self._gaps[key].extend(batch.gaps)
-        self._gaps[key].sort(key=lambda gap: (gap.start, gap.end, gap.reason))
+        self._gaps[key].extend(
+            StoredGap(
+                gap=gap,
+                available_at=max(gap.end, batch.source_cutoff or gap.end),
+            )
+            for gap in batch.gaps
+        )
+        self._gaps[key].sort(
+            key=lambda item: (item.gap.start, item.gap.end, item.gap.reason)
+        )
 
     def records_as_of(
         self,
@@ -113,11 +127,16 @@ class PointInTimeView:
         start: UtcDateTime,
         end: UtcDateTime,
         kinds: frozenset[DataKind] | None = None,
+        *,
+        as_of: UtcDateTime | None = None,
     ) -> tuple[DataGap, ...]:
         selected_kinds = frozenset(DataKind) if kinds is None else kinds
+        knowledge_time = end if as_of is None else as_of
         return tuple(
-            gap
+            stored.gap
             for kind in selected_kinds
-            for gap in self._gaps.get(_key(instrument, kind), ())
-            if gap.start < end and gap.end > start
+            for stored in self._gaps.get(_key(instrument, kind), ())
+            if stored.available_at <= knowledge_time
+            and stored.gap.start < end
+            and stored.gap.end > start
         )

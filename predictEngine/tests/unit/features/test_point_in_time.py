@@ -92,6 +92,36 @@ def test_open_candle_is_never_visible_and_gap_is_queryable() -> None:
     assert view.gaps_overlapping(BTC, start, start + timedelta(minutes=2)) == (gap,)
 
 
+def test_gap_is_not_visible_before_batch_source_cutoff() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    gap = DataGap(start=start, end=start + timedelta(minutes=1), reason="late_audit")
+    view = PointInTimeView()
+    view.ingest(
+        MarketDataBatch(
+            input_source=InputSource.HISTORIAN_SERVICE,
+            data_type=DataKind.CANDLE,
+            instrument=BTC,
+            records=(),
+            coverage=CoverageState.MISSING,
+            gaps=(gap,),
+            source_cutoff=start + timedelta(minutes=2),
+        )
+    )
+
+    assert view.gaps_overlapping(
+        BTC,
+        start,
+        start + timedelta(minutes=1),
+        as_of=start + timedelta(minutes=1),
+    ) == ()
+    assert view.gaps_overlapping(
+        BTC,
+        start,
+        start + timedelta(minutes=1),
+        as_of=start + timedelta(minutes=2),
+    ) == (gap,)
+
+
 def test_statistics_waits_for_source_cutoff() -> None:
     start = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
     row = MarketStatisticsRecord(

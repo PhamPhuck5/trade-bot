@@ -151,6 +151,7 @@ class MinuteBarBuilder:
                     option.start,
                     option.end,
                     frozenset({kind}),
+                    as_of=as_of,
                 )
                 if gaps:
                     option = option.model_copy(

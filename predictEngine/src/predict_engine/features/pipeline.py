@@ -55,7 +55,13 @@ class FeaturePipeline:
             {DataKind.AGG_TRADE, DataKind.CANDLE, DataKind.MARKET_STATISTICS}
         )
         has_gap = bool(
-            view.gaps_overlapping(instrument, start, as_of, core_data_kinds)
+            view.gaps_overlapping(
+                instrument,
+                start,
+                as_of,
+                core_data_kinds,
+                as_of=as_of,
+            )
         )
         family_coverage = {
             fragment.family: min(
