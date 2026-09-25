@@ -201,6 +201,40 @@ def test_known_gap_reduces_coverage_without_deleting_observation() -> None:
     assert bar.coverage_ratio <= 0.5
 
 
+def test_gap_only_degrades_candidate_from_the_same_data_kind() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    gap = DataGap(start=start, end=start + timedelta(minutes=1), reason="candle_gap")
+    view = PointInTimeView()
+    ingest(view, DataKind.CANDLE, (candle(start, "99"),), gaps=(gap,))
+    ingest(view, DataKind.MARKET_STATISTICS, (statistics(start, "101"),))
+
+    bar = MinuteBarBuilder().build(view, BTC, start + timedelta(minutes=1), 1)[0]
+
+    assert bar.source == "market_statistics"
+    assert bar.coverage_ratio == 1.0
+
+
+def test_precise_gap_does_not_degrade_observed_minutes_outside_it() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    gap = DataGap(
+        start=start + timedelta(minutes=1),
+        end=start + timedelta(minutes=2),
+        reason="missing_middle_minute",
+    )
+    view = PointInTimeView()
+    ingest(
+        view,
+        DataKind.CANDLE,
+        (candle(start, "100"), candle(start + timedelta(minutes=2), "102")),
+        coverage=CoverageState.PARTIAL,
+        gaps=(gap,),
+    )
+
+    bars = MinuteBarBuilder().build(view, BTC, start + timedelta(minutes=3), 3)
+
+    assert [bar.coverage_ratio for bar in bars] == [1.0, 1.0]
+
+
 def test_partial_trade_minute_is_not_exposed_as_closed_bar() -> None:
     start = datetime(2026, 1, 1, tzinfo=UTC)
     view = PointInTimeView()

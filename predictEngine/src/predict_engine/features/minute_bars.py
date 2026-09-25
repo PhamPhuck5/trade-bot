@@ -81,6 +81,13 @@ def _source_quality(state: CoverageState) -> FeatureSourceQuality:
     return FeatureSourceQuality.OBSERVED
 
 
+def _record_coverage(stored: StoredRecord, start: datetime, end: datetime) -> float:
+    if stored.batch_coverage is CoverageState.PARTIAL and stored.batch_gaps:
+        if not any(gap.start < end and gap.end > start for gap in stored.batch_gaps):
+            return 1.0
+    return _coverage(stored.batch_coverage)
+
+
 def _underlying_trade_count(trades: list[AggTradeRecord]) -> int | None:
     ranges = []
     for trade in trades:
@@ -122,10 +129,6 @@ class MinuteBarBuilder:
         self._add_statistics(candidates, view, instrument, start, as_of)
         self._add_trades(candidates, view, instrument, start, as_of)
         self._add_candles(candidates, view, instrument, start, as_of)
-        bar_kinds = frozenset(
-            {DataKind.AGG_TRADE, DataKind.CANDLE, DataKind.MARKET_STATISTICS}
-        )
-        gaps = view.gaps_overlapping(instrument, start, as_of, bar_kinds)
         selected: list[MinuteBar] = []
         priority = {"market_statistics": 3, "agg_trade": 2, "candle": 1}
         quality_rank = {
@@ -136,18 +139,32 @@ class MinuteBarBuilder:
             FeatureSourceQuality.VERIFIED: 4,
         }
         for options in candidates.values():
+            scoped_options = []
+            for option in options:
+                kind = {
+                    "market_statistics": DataKind.MARKET_STATISTICS,
+                    "agg_trade": DataKind.AGG_TRADE,
+                    "candle": DataKind.CANDLE,
+                }[option.source]
+                gaps = view.gaps_overlapping(
+                    instrument,
+                    option.start,
+                    option.end,
+                    frozenset({kind}),
+                )
+                if gaps:
+                    option = option.model_copy(
+                        update={"coverage_ratio": min(option.coverage_ratio, 0.5)}
+                    )
+                scoped_options.append(option)
             bar = max(
-                options,
+                scoped_options,
                 key=lambda item: (
                     item.coverage_ratio,
                     quality_rank[item.source_quality],
                     priority[item.source],
                 ),
             )
-            if any(gap.start < bar.end and gap.end > bar.start for gap in gaps):
-                bar = bar.model_copy(
-                    update={"coverage_ratio": min(bar.coverage_ratio, 0.5)}
-                )
             selected.append(bar)
         return tuple(sorted(selected, key=lambda item: item.start))
 
@@ -185,10 +202,11 @@ class MinuteBarBuilder:
                 (row.batch_coverage for row in rows),
                 key=_coverage,
             )
+            end = bucket + timedelta(minutes=1)
             target[bucket].append(
                 MinuteBar(
                     start=bucket,
-                    end=bucket + timedelta(minutes=1),
+                    end=end,
                     open=trades[0].price,
                     high=max(row.price for row in trades),
                     low=min(row.price for row in trades),
@@ -208,7 +226,9 @@ class MinuteBarBuilder:
                     min_notional=min(notionals),
                     max_notional=max(notionals),
                     mean_notional=quote / count,
-                    coverage_ratio=min(_coverage(row.batch_coverage) for row in rows),
+                    coverage_ratio=min(
+                        _record_coverage(row, bucket, end) for row in rows
+                    ),
                     source_quality=_source_quality(batch_state),
                     source="agg_trade",
                 )
@@ -256,7 +276,7 @@ class MinuteBarBuilder:
                     min_notional=None,
                     max_notional=None,
                     mean_notional=None,
-                    coverage_ratio=_coverage(stored.batch_coverage),
+                    coverage_ratio=_record_coverage(stored, bucket, canonical_end),
                     source_quality=_source_quality(stored.batch_coverage),
                     source="candle",
                 )
