@@ -41,6 +41,7 @@ def trade_batch(
     *,
     coverage: CoverageState = CoverageState.COMPLETE,
     gaps: tuple[DataGap, ...] = (),
+    input_source: InputSource = InputSource.HISTORIAN_SERVICE,
 ) -> MarketDataBatch:
     rows = []
     for index in range(count):
@@ -61,7 +62,7 @@ def trade_batch(
             )
         )
     return MarketDataBatch(
-        input_source=InputSource.HISTORIAN_SERVICE,
+        input_source=input_source,
         data_type=DataKind.AGG_TRADE,
         instrument=BTC,
         records=tuple(rows),
@@ -209,3 +210,38 @@ def test_missing_core_baseline_reduces_family_coverage_and_quality() -> None:
     assert row.missing["return_60m"] is True
     assert row.family_coverage[FeatureFamily.RETURN] == 0.0
     assert row.quality_tier is FeatureQualityTier.MINIMAL
+
+
+def test_gap_from_unused_input_source_does_not_mark_core_features_gapped() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    as_of = start + timedelta(minutes=61)
+    view = PointInTimeView()
+    view.ingest(
+        trade_batch(
+            start,
+            61,
+            input_source=InputSource.ARCHIVE_FILE,
+        )
+    )
+    view.ingest(
+        MarketDataBatch(
+            input_source=InputSource.HISTORIAN_SERVICE,
+            data_type=DataKind.AGG_TRADE,
+            instrument=BTC,
+            records=(),
+            coverage=CoverageState.MISSING,
+            gaps=(
+                DataGap(
+                    start=as_of - timedelta(minutes=1),
+                    end=as_of,
+                    reason="historian_ws_gap",
+                ),
+            ),
+            source_cutoff=as_of,
+        )
+    )
+
+    row = FeaturePipeline().build(view, BTC, as_of)
+
+    assert "core_gap_present" not in row.quality_reasons
+    assert row.feature_coverage["range_1m"] == 1.0

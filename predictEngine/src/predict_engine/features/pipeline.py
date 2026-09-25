@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 
-from predict_engine.data import DataKind, InstrumentKey
+from predict_engine.data import InstrumentKey
 from predict_engine.features.context import build_context_fragments
 from predict_engine.features.contracts import (
     FeatureRow,
@@ -48,20 +48,15 @@ class FeaturePipeline:
         )
         anchor = bars[-1] if bars else None
         anchor_age = None if anchor is None else (as_of - anchor.end).total_seconds()
-        start = completed_minute_end(as_of) - timedelta(
+        window_end = completed_minute_end(as_of)
+        start = window_end - timedelta(
             minutes=self.config.maximum_lookback_minutes
         )
-        core_data_kinds = frozenset(
-            {DataKind.AGG_TRADE, DataKind.CANDLE, DataKind.MARKET_STATISTICS}
-        )
-        has_gap = bool(
-            view.gaps_overlapping(
-                instrument,
-                start,
-                as_of,
-                core_data_kinds,
-                as_of=as_of,
-            )
+        has_gap = any(
+            start <= bar.start
+            and bar.end <= window_end
+            and bar.coverage_ratio < 1.0
+            for bar in bars
         )
         family_coverage = {
             fragment.family: min(

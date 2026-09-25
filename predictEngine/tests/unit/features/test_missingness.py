@@ -13,6 +13,7 @@ from predict_engine.data import (
     MarketType,
 )
 from predict_engine.features.contracts import FeatureQualityTier, GapProfile
+from predict_engine.features.minute_bars import MinuteBarBuilder
 from predict_engine.features.missingness import MissingnessScenario, apply_missingness
 from predict_engine.features.pipeline import FeaturePipeline
 from predict_engine.features.point_in_time import PointInTimeView
@@ -133,3 +134,38 @@ def test_scenario_does_not_reduce_coverage_before_its_interval() -> None:
 
     assert simulated.values["return_1m"] == original.values["return_1m"]
     assert simulated.feature_coverage["return_1m"] == 1.0
+
+
+def test_simulated_gap_is_visible_before_original_batch_cutoff() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    minute = start + timedelta(minutes=59)
+    batch = MarketDataBatch(
+        input_source=InputSource.HISTORIAN_SERVICE,
+        data_type=DataKind.AGG_TRADE,
+        instrument=BTC,
+        records=(
+            trade(minute + timedelta(seconds=1), 1),
+            trade(minute + timedelta(seconds=2), 2),
+        ),
+        coverage=CoverageState.COMPLETE,
+        source_cutoff=start + timedelta(minutes=70),
+    )
+    scenario = MissingnessScenario(
+        scenario_id="partial_minute_burst",
+        expected_gap_profile=GapProfile.PARTIAL_CORE_WINDOW,
+        start=minute + timedelta(seconds=1, milliseconds=500),
+        end=minute + timedelta(seconds=2, milliseconds=500),
+        data_types=frozenset({DataKind.AGG_TRADE}),
+    )
+    view = PointInTimeView()
+    view.ingest(apply_missingness((batch,), scenario)[0])
+
+    bar = MinuteBarBuilder().build(
+        view,
+        BTC,
+        start + timedelta(minutes=61),
+        3,
+    )[0]
+
+    assert bar.aggregate_event_count == 1
+    assert bar.coverage_ratio == 0.5

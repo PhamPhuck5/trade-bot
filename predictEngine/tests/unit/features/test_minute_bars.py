@@ -31,10 +31,11 @@ def ingest(
     coverage: CoverageState = CoverageState.COMPLETE,
     gaps: tuple[DataGap, ...] = (),
     source_cutoff: datetime | None = None,
+    input_source: InputSource = InputSource.HISTORIAN_SERVICE,
 ) -> None:
     view.ingest(
         MarketDataBatch(
-            input_source=InputSource.HISTORIAN_SERVICE,
+            input_source=input_source,
             data_type=kind,
             instrument=BTC,
             records=tuple(records),
@@ -213,6 +214,30 @@ def test_gap_only_degrades_candidate_from_the_same_data_kind() -> None:
     bar = MinuteBarBuilder().build(view, BTC, start + timedelta(minutes=1), 1)[0]
 
     assert bar.source == "market_statistics"
+    assert bar.coverage_ratio == 1.0
+
+
+def test_gap_only_degrades_candidate_from_the_same_input_source() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    gap = DataGap(start=start, end=start + timedelta(minutes=1), reason="ws_gap")
+    view = PointInTimeView()
+    ingest(
+        view,
+        DataKind.CANDLE,
+        (candle(start, "101"),),
+        input_source=InputSource.ARCHIVE_FILE,
+    )
+    ingest(
+        view,
+        DataKind.CANDLE,
+        (),
+        coverage=CoverageState.MISSING,
+        gaps=(gap,),
+        input_source=InputSource.HISTORIAN_SERVICE,
+    )
+
+    bar = MinuteBarBuilder().build(view, BTC, start + timedelta(minutes=1), 1)[0]
+
     assert bar.coverage_ratio == 1.0
 
 

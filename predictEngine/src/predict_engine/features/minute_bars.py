@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Literal, cast
@@ -14,13 +15,18 @@ from predict_engine.data.contracts import (
     CoverageState,
     DataKind,
     FrozenModel,
+    InputSource,
     InstrumentKey,
     MarketDecimal,
     MarketStatisticsRecord,
     UtcDateTime,
 )
 from predict_engine.features.contracts import FeatureSourceQuality
-from predict_engine.features.point_in_time import PointInTimeView, StoredRecord
+from predict_engine.features.point_in_time import (
+    PointInTimeView,
+    StoredRecord,
+    gap_available_at,
+)
 
 
 class MinuteBar(FrozenModel):
@@ -48,6 +54,12 @@ class MinuteBar(FrozenModel):
     coverage_ratio: float = Field(ge=0, le=1)
     source_quality: FeatureSourceQuality = FeatureSourceQuality.OBSERVED
     source: Literal["market_statistics", "agg_trade", "candle"]
+
+
+@dataclass(frozen=True, slots=True)
+class _BarCandidate:
+    bar: MinuteBar
+    input_source: InputSource
 
 
 def _minute(value: datetime) -> datetime:
@@ -89,12 +101,9 @@ def _record_coverage(
 ) -> float:
     if stored.batch_coverage is CoverageState.PARTIAL and stored.batch_gaps:
         all_gaps_known = all(
-            max(gap.end, stored.batch_source_cutoff or gap.end) <= as_of
-            for gap in stored.batch_gaps
+            gap_available_at(gap, stored.batch_source_cutoff) <= as_of for gap in stored.batch_gaps
         )
-        overlaps = any(
-            gap.start < end and gap.end > start for gap in stored.batch_gaps
-        )
+        overlaps = any(gap.start < end and gap.end > start for gap in stored.batch_gaps)
         if all_gaps_known and not overlaps:
             return 1.0
     return _coverage(stored.batch_coverage)
@@ -137,7 +146,7 @@ class MinuteBarBuilder:
         lookback_minutes: int,
     ) -> tuple[MinuteBar, ...]:
         start = _minute(as_of) - timedelta(minutes=lookback_minutes)
-        candidates: dict[datetime, list[MinuteBar]] = defaultdict(list)
+        candidates: dict[datetime, list[_BarCandidate]] = defaultdict(list)
         self._add_statistics(candidates, view, instrument, start, as_of)
         self._add_trades(candidates, view, instrument, start, as_of)
         self._add_candles(candidates, view, instrument, start, as_of)
@@ -152,7 +161,8 @@ class MinuteBarBuilder:
         }
         for options in candidates.values():
             scoped_options = []
-            for option in options:
+            for candidate in options:
+                option = candidate.bar
                 kind = {
                     "market_statistics": DataKind.MARKET_STATISTICS,
                     "agg_trade": DataKind.AGG_TRADE,
@@ -164,37 +174,38 @@ class MinuteBarBuilder:
                     option.end,
                     frozenset({kind}),
                     as_of=as_of,
+                    input_sources=frozenset({candidate.input_source}),
                 )
                 if gaps:
                     option = option.model_copy(
                         update={"coverage_ratio": min(option.coverage_ratio, 0.5)}
                     )
-                scoped_options.append(option)
+                scoped_options.append(_BarCandidate(option, candidate.input_source))
             bar = max(
                 scoped_options,
                 key=lambda item: (
-                    item.coverage_ratio,
-                    quality_rank[item.source_quality],
-                    priority[item.source],
+                    item.bar.coverage_ratio,
+                    quality_rank[item.bar.source_quality],
+                    priority[item.bar.source],
                 ),
-            )
+            ).bar
             selected.append(bar)
         return tuple(sorted(selected, key=lambda item: item.start))
 
     def _add_trades(
         self,
-        target: dict[datetime, list[MinuteBar]],
+        target: dict[datetime, list[_BarCandidate]],
         view: PointInTimeView,
         instrument: InstrumentKey,
         start: datetime,
         as_of: datetime,
     ) -> None:
-        grouped: dict[datetime, list[StoredRecord]] = defaultdict(list)
+        grouped: dict[tuple[datetime, InputSource], list[StoredRecord]] = defaultdict(list)
         for stored in view.records_as_of(instrument, DataKind.AGG_TRADE, as_of):
             record = cast(AggTradeRecord, stored.record)
             if start <= record.event_time < as_of:
-                grouped[_minute(record.event_time)].append(stored)
-        for bucket, rows in grouped.items():
+                grouped[(_minute(record.event_time), stored.input_source)].append(stored)
+        for (bucket, input_source), rows in grouped.items():
             if bucket + timedelta(minutes=1) > as_of:
                 continue
             trades = sorted(
@@ -217,39 +228,42 @@ class MinuteBarBuilder:
             )
             end = bucket + timedelta(minutes=1)
             target[bucket].append(
-                MinuteBar(
-                    start=bucket,
-                    end=end,
-                    open=trades[0].price,
-                    high=max(row.price for row in trades),
-                    low=min(row.price for row in trades),
-                    close=trades[-1].price,
-                    vwap=quote / base,
-                    base_volume=base,
-                    quote_volume=quote,
-                    taker_buy_base_volume=buy,
-                    taker_sell_base_volume=sell,
-                    aggregate_event_count=count,
-                    underlying_trade_count=_underlying_trade_count(trades),
-                    first_sequence=trades[0].native_aggregate_id,
-                    last_sequence=trades[-1].native_aggregate_id,
-                    min_quantity=min(quantities),
-                    max_quantity=max(quantities),
-                    mean_quantity=base / count,
-                    min_notional=min(notionals),
-                    max_notional=max(notionals),
-                    mean_notional=quote / count,
-                    coverage_ratio=min(
-                        _record_coverage(row, bucket, end, as_of) for row in rows
+                _BarCandidate(
+                    MinuteBar(
+                        start=bucket,
+                        end=end,
+                        open=trades[0].price,
+                        high=max(row.price for row in trades),
+                        low=min(row.price for row in trades),
+                        close=trades[-1].price,
+                        vwap=quote / base,
+                        base_volume=base,
+                        quote_volume=quote,
+                        taker_buy_base_volume=buy,
+                        taker_sell_base_volume=sell,
+                        aggregate_event_count=count,
+                        underlying_trade_count=_underlying_trade_count(trades),
+                        first_sequence=trades[0].native_aggregate_id,
+                        last_sequence=trades[-1].native_aggregate_id,
+                        min_quantity=min(quantities),
+                        max_quantity=max(quantities),
+                        mean_quantity=base / count,
+                        min_notional=min(notionals),
+                        max_notional=max(notionals),
+                        mean_notional=quote / count,
+                        coverage_ratio=min(
+                            _record_coverage(row, bucket, end, as_of) for row in rows
+                        ),
+                        source_quality=_source_quality(batch_state),
+                        source="agg_trade",
                     ),
-                    source_quality=_source_quality(batch_state),
-                    source="agg_trade",
+                    input_source,
                 )
             )
 
     def _add_candles(
         self,
-        target: dict[datetime, list[MinuteBar]],
+        target: dict[datetime, list[_BarCandidate]],
         view: PointInTimeView,
         instrument: InstrumentKey,
         start: datetime,
@@ -267,50 +281,51 @@ class MinuteBarBuilder:
             if row.taker_buy_base_volume is not None:
                 sell = row.base_volume - row.taker_buy_base_volume
             target[bucket].append(
-                MinuteBar(
-                    start=bucket,
-                    end=canonical_end,
-                    open=row.open,
-                    high=row.high,
-                    low=row.low,
-                    close=row.close,
-                    vwap=None,
-                    base_volume=row.base_volume,
-                    quote_volume=row.quote_volume,
-                    taker_buy_base_volume=row.taker_buy_base_volume,
-                    taker_sell_base_volume=sell,
-                    aggregate_event_count=None,
-                    underlying_trade_count=None,
-                    first_sequence=None,
-                    last_sequence=None,
-                    min_quantity=None,
-                    max_quantity=None,
-                    mean_quantity=None,
-                    min_notional=None,
-                    max_notional=None,
-                    mean_notional=None,
-                    coverage_ratio=_record_coverage(
-                        stored,
-                        bucket,
-                        canonical_end,
-                        as_of,
+                _BarCandidate(
+                    MinuteBar(
+                        start=bucket,
+                        end=canonical_end,
+                        open=row.open,
+                        high=row.high,
+                        low=row.low,
+                        close=row.close,
+                        vwap=None,
+                        base_volume=row.base_volume,
+                        quote_volume=row.quote_volume,
+                        taker_buy_base_volume=row.taker_buy_base_volume,
+                        taker_sell_base_volume=sell,
+                        aggregate_event_count=None,
+                        underlying_trade_count=None,
+                        first_sequence=None,
+                        last_sequence=None,
+                        min_quantity=None,
+                        max_quantity=None,
+                        mean_quantity=None,
+                        min_notional=None,
+                        max_notional=None,
+                        mean_notional=None,
+                        coverage_ratio=_record_coverage(
+                            stored,
+                            bucket,
+                            canonical_end,
+                            as_of,
+                        ),
+                        source_quality=_source_quality(stored.batch_coverage),
+                        source="candle",
                     ),
-                    source_quality=_source_quality(stored.batch_coverage),
-                    source="candle",
+                    stored.input_source,
                 )
             )
 
     def _add_statistics(
         self,
-        target: dict[datetime, list[MinuteBar]],
+        target: dict[datetime, list[_BarCandidate]],
         view: PointInTimeView,
         instrument: InstrumentKey,
         start: datetime,
         as_of: datetime,
     ) -> None:
-        for stored in view.records_as_of(
-            instrument, DataKind.MARKET_STATISTICS, as_of
-        ):
+        for stored in view.records_as_of(instrument, DataKind.MARKET_STATISTICS, as_of):
             row = cast(MarketStatisticsRecord, stored.record)
             if (
                 row.duration_code != "PT1M"
@@ -354,46 +369,47 @@ class MinuteBarBuilder:
                 else FeatureSourceQuality.OBSERVED
             )
             target[bucket].append(
-                MinuteBar(
-                    start=bucket,
-                    end=canonical_end,
-                    open=open_price,
-                    high=high_price,
-                    low=low_price,
-                    close=close_price,
-                    vwap=(
-                        Decimal(str(values["vwap"]))
-                        if values.get("vwap") is not None
-                        else None
+                _BarCandidate(
+                    MinuteBar(
+                        start=bucket,
+                        end=canonical_end,
+                        open=open_price,
+                        high=high_price,
+                        low=low_price,
+                        close=close_price,
+                        vwap=(
+                            Decimal(str(values["vwap"])) if values.get("vwap") is not None else None
+                        ),
+                        base_volume=base_volume,
+                        quote_volume=(
+                            Decimal(str(values["quote_volume"]))
+                            if values.get("quote_volume") is not None
+                            else None
+                        ),
+                        taker_buy_base_volume=(
+                            Decimal(str(values["taker_buy_base_volume"]))
+                            if values.get("taker_buy_base_volume") is not None
+                            else None
+                        ),
+                        taker_sell_base_volume=(
+                            Decimal(str(values["taker_sell_base_volume"]))
+                            if values.get("taker_sell_base_volume") is not None
+                            else None
+                        ),
+                        aggregate_event_count=_integer(values, "aggregate_event_count"),
+                        underlying_trade_count=_integer(values, "underlying_trade_count"),
+                        first_sequence=_integer(values, "first_sequence"),
+                        last_sequence=_integer(values, "last_sequence"),
+                        min_quantity=_decimal(values, "min_quantity"),
+                        max_quantity=_decimal(values, "max_quantity"),
+                        mean_quantity=_decimal(values, "mean_quantity"),
+                        min_notional=_decimal(values, "min_notional"),
+                        max_notional=_decimal(values, "max_notional"),
+                        mean_notional=_decimal(values, "mean_notional"),
+                        coverage_ratio=1.0 if complete else 0.5,
+                        source_quality=quality,
+                        source="market_statistics",
                     ),
-                    base_volume=base_volume,
-                    quote_volume=(
-                        Decimal(str(values["quote_volume"]))
-                        if values.get("quote_volume") is not None
-                        else None
-                    ),
-                    taker_buy_base_volume=(
-                        Decimal(str(values["taker_buy_base_volume"]))
-                        if values.get("taker_buy_base_volume") is not None
-                        else None
-                    ),
-                    taker_sell_base_volume=(
-                        Decimal(str(values["taker_sell_base_volume"]))
-                        if values.get("taker_sell_base_volume") is not None
-                        else None
-                    ),
-                    aggregate_event_count=_integer(values, "aggregate_event_count"),
-                    underlying_trade_count=_integer(values, "underlying_trade_count"),
-                    first_sequence=_integer(values, "first_sequence"),
-                    last_sequence=_integer(values, "last_sequence"),
-                    min_quantity=_decimal(values, "min_quantity"),
-                    max_quantity=_decimal(values, "max_quantity"),
-                    mean_quantity=_decimal(values, "mean_quantity"),
-                    min_notional=_decimal(values, "min_notional"),
-                    max_notional=_decimal(values, "max_notional"),
-                    mean_notional=_decimal(values, "mean_notional"),
-                    coverage_ratio=1.0 if complete else 0.5,
-                    source_quality=quality,
-                    source="market_statistics",
+                    stored.input_source,
                 )
             )

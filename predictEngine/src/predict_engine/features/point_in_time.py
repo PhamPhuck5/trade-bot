@@ -37,6 +37,16 @@ class StoredRecord:
 class StoredGap:
     gap: DataGap
     available_at: datetime
+    input_source: InputSource
+
+
+def gap_available_at(
+    gap: DataGap,
+    batch_source_cutoff: UtcDateTime | None,
+) -> datetime:
+    if gap.reason.startswith("simulated:"):
+        return gap.end
+    return max(gap.end, batch_source_cutoff or gap.end)
 
 
 def record_time(record: MarketRecord) -> datetime:
@@ -103,7 +113,8 @@ class PointInTimeView:
         self._gaps[key].extend(
             StoredGap(
                 gap=gap,
-                available_at=max(gap.end, batch.source_cutoff or gap.end),
+                available_at=gap_available_at(gap, batch.source_cutoff),
+                input_source=batch.input_source,
             )
             for gap in batch.gaps
         )
@@ -131,6 +142,7 @@ class PointInTimeView:
         kinds: frozenset[DataKind] | None = None,
         *,
         as_of: UtcDateTime | None = None,
+        input_sources: frozenset[InputSource] | None = None,
     ) -> tuple[DataGap, ...]:
         selected_kinds = frozenset(DataKind) if kinds is None else kinds
         knowledge_time = end if as_of is None else as_of
@@ -139,6 +151,7 @@ class PointInTimeView:
             for kind in selected_kinds
             for stored in self._gaps.get(_key(instrument, kind), ())
             if stored.available_at <= knowledge_time
+            and (input_sources is None or stored.input_source in input_sources)
             and stored.gap.start < end
             and stored.gap.end > start
         )
