@@ -147,3 +147,54 @@ ruff check .
 mypy src
 # Success: no issues found in 76 source files
 ```
+
+## Review fix round 2
+
+Closed the remaining partial-edge coverage gap:
+
+- Hourly and longer OI coverage now requires `source_cutoff >= active_end`, not merely the floor of
+  `active_end`, before becoming terminal. For active/provider coverage `[00:02,00:58)`, a cutoff at
+  `00:55` therefore remains provisional because a real edge observation can still arrive before
+  `00:58` and change as-of state.
+- Every active row used for `last_value_asof_end` now contributes its source and native resolution
+  to coverage provenance, even when its partial slot is excluded from aggregate count.
+- Aggregate cadence is unchanged: at cutoff `00:58`, the ten fully enclosed slots remain
+  `expected_count=observed_count=10`; a historical 300-second row at `00:55:30` changes only as-of
+  and adds `historical_rest`/`300` to provenance.
+
+Observed RED before implementation:
+
+```text
+pytest tests/unit/test_sparse_statistics.py \
+  -k "excludes_partial_active_edge_slots or partial_edge_range_waits_for_full_asof_frontier" -q
+# 2 failed, 43 deselected
+```
+
+The failures were a missing `historical_rest` source for the as-of edge row and an incorrectly
+terminal `complete` state at cutoff `00:55`. Final verification:
+
+```text
+pytest tests/unit/test_sparse_statistics.py tests/integration/test_market_statistics.py \
+  -k open_interest -q
+# 23 passed, 32 deselected in 0.78s
+
+pytest tests/unit/test_sparse_statistics.py tests/unit/test_statistics_coverage.py \
+  tests/unit/test_candle_statistics.py tests/integration/test_market_statistics.py \
+  -k "not series_reconciler" -q
+# 109 passed, 1 deselected in 3.21s
+
+pytest tests/integration/test_funding_oi_pipeline.py -q
+# 17 passed in 4.90s
+
+pytest tests/integration/test_candle_pipeline.py -q
+# 12 passed in 4.62s
+
+pytest tests/integration/test_ingestion_foundation.py -q
+# 42 passed in 8.87s
+
+ruff check .
+# All checks passed!
+
+mypy src
+# Success: no issues found in 76 source files
+```

@@ -546,6 +546,7 @@ def build_open_interest_namespace(
     active_end = min(context.bucket.end, context.active_end or context.bucket.end)
     active = active_start < active_end
     unavailable_reason = _open_interest_unavailable_reason(context, active)
+    provenance_rows: tuple[OpenInterestSample, ...] = ()
     expected_count: int | None
     reasons: tuple[str, ...]
     if unavailable_reason is not None:
@@ -557,6 +558,7 @@ def build_open_interest_namespace(
         reasons = (unavailable_reason,)
     else:
         active_rows = tuple(item for item in raw if active_start <= item.sample_time < active_end)
+        provenance_rows = active_rows
         if context.bucket.duration is DurationCode.PT1M:
             selected = active_rows
         else:
@@ -587,7 +589,9 @@ def build_open_interest_namespace(
             observed_count=features.count,
         )
 
-    included = () if unavailable_reason is not None else (*selected, *((prior,) if prior else ()))
+    included = (
+        () if unavailable_reason is not None else (*provenance_rows, *((prior,) if prior else ()))
+    )
     return NamespaceWrite(
         instrument_id=context.instrument_id,
         namespace="open_interest",
@@ -958,8 +962,7 @@ def _open_interest_coverage_state(
         return CoverageState.SPARSE, True, ("canonical_slot_winner_in_other_minute",)
 
     assert expected_count is not None
-    complete_active_end = _floor_oi_slot(active_end)
-    range_closed = context.source_cutoff >= complete_active_end
+    range_closed = context.source_cutoff >= active_end
     if not range_closed:
         return CoverageState.PROVISIONAL, False, ("source_range_open",)
     if context.gap_ids and observed_count < expected_count and not context.source_exhausted:

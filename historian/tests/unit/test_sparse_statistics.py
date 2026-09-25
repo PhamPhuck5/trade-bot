@@ -871,9 +871,15 @@ def test_open_interest_expected_slots_use_complete_active_provider_bounds() -> N
 
 
 def test_open_interest_excludes_partial_active_edge_slots() -> None:
-    selected = tuple(
-        _oi(timedelta(minutes=minute, seconds=30), "100") for minute in (2, *range(5, 55, 5), 55)
+    complete_slots = tuple(
+        _oi(timedelta(minutes=minute, seconds=30), "100") for minute in range(5, 55, 5)
     )
+    edge = _oi(
+        timedelta(minutes=55, seconds=30),
+        "125",
+        resolution_seconds=300,
+    )
+    selected = (_oi(timedelta(minutes=2, seconds=30), "90"), *complete_slots, edge)
 
     write = build_open_interest_namespace(
         _oi_context(
@@ -891,8 +897,35 @@ def test_open_interest_excludes_partial_active_edge_slots() -> None:
     assert write.coverage.observed_count == 10
     assert write.coverage.state is CoverageState.COMPLETE
     assert write.coverage.terminal is True
-    assert write.features.last_time_asof_end == START + timedelta(minutes=55, seconds=30)
+    assert write.features.last_time_asof_end == edge.sample_time
+    assert write.features.last_value_asof_end == Decimal("125")
     assert write.features.availability is AsOfAvailability.OBSERVED
+    assert write.coverage.sources == ("current_poll", "historical_rest")
+    assert write.coverage.native_resolutions_seconds == (60, 300)
+
+
+def test_open_interest_partial_edge_range_waits_for_full_asof_frontier() -> None:
+    complete_slots = tuple(
+        _oi(timedelta(minutes=minute, seconds=30), "100") for minute in range(5, 55, 5)
+    )
+
+    write = build_open_interest_namespace(
+        _oi_context(
+            source_cutoff=START + timedelta(minutes=55),
+            active_start=START + timedelta(minutes=2),
+            active_end=START + timedelta(minutes=58),
+        ),
+        complete_slots,
+        None,
+        raw_input_count=len(complete_slots),
+    )
+
+    assert write.features.count == 10
+    assert write.coverage.expected_count == 10
+    assert write.coverage.observed_count == 10
+    assert write.coverage.state is CoverageState.PROVISIONAL
+    assert write.coverage.terminal is False
+    assert write.coverage.reason_codes == ("source_range_open",)
 
 
 def test_unsupported_old_open_interest_is_terminal_unavailable_without_zero() -> None:
