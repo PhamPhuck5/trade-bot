@@ -261,6 +261,7 @@ def _validate_feature_value(value: FeatureValue) -> None:
         availability = value.availability
         availability_required = True
     else:
+        _validate_open_interest_features(value)
         required_decimals = ()
         optional_decimals = (
             value.first_value,
@@ -291,6 +292,30 @@ def _validate_feature_value(value: FeatureValue) -> None:
             _require_utc(timestamp)
     if availability_required and not isinstance(availability, AsOfAvailability):
         raise ValueError("invalid_statistics_feature_value")
+
+
+def _validate_open_interest_features(value: OpenInterestFeatures) -> None:
+    observed_fields = (
+        value.first_value,
+        value.first_time,
+        value.last_value,
+        value.last_time,
+        value.min_value,
+        value.max_value,
+        value.mean_value,
+        value.absolute_change,
+    )
+    if value.count == 0:
+        if any(item is not None for item in (*observed_fields, value.relative_change)):
+            raise ValueError("invalid_open_interest_features")
+    elif any(item is None for item in observed_fields):
+        raise ValueError("invalid_open_interest_features")
+    elif value.first_value == 0 and value.relative_change is not None:
+        raise ValueError("invalid_open_interest_features")
+    elif value.first_value != 0 and value.relative_change is None:
+        raise ValueError("invalid_open_interest_features")
+    if (value.last_value_asof_end is None) != (value.last_time_asof_end is None):
+        raise ValueError("invalid_open_interest_features")
 
 
 def _validate_decimal_value(value: object, *, optional: bool) -> None:

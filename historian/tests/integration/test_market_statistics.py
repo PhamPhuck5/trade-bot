@@ -18,6 +18,7 @@ from historian.domain.market import (
     FundingSettlement,
     InstrumentSnapshot,
     MarketType,
+    OpenInterestSample,
 )
 from historian.domain.statistics import (
     AsOfAvailability,
@@ -41,6 +42,7 @@ from historian.repositories.checkpoints import (
 )
 from historian.repositories.funding import FundingBatchWriter, FundingRepository
 from historian.repositories.instruments import MetadataRepository
+from historian.repositories.open_interest import OpenInterestBatchWriter, OpenInterestRepository
 from historian.repositories.statistics import StatisticsRepository
 from historian.statistics.candles import (
     NamespaceBuildContext,
@@ -51,6 +53,8 @@ from historian.statistics.sparse import (
     FundingSchedule,
     FundingScheduleResolver,
     build_funding_namespace,
+    build_open_interest_namespace,
+    select_oi_slots,
 )
 
 
@@ -539,6 +543,100 @@ async def test_funding_retry_replaces_only_funding_and_keeps_decimal_strings(
     assert features["open_interest"]["last_value"] == "10"
     assert features["funding"]["sum_rate"] == "0.0000000000000000002"
     assert row["is_final"] is True
+
+
+@pytest.mark.database
+async def test_open_interest_full_slot_recompute_replaces_winner_without_future_leak(
+    market_statistics_db: tuple[asyncpg.Connection, int],
+) -> None:
+    connection, instrument_id = market_statistics_db
+    pool = _SingleConnectionPool(connection)
+    repository = StatisticsRepository()
+    oi_repository = OpenInterestRepository(pool)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(minutes=5)
+
+    def sample(minute: int, value: str) -> OpenInterestSample:
+        sample_time = start + timedelta(minutes=minute, seconds=30)
+        return OpenInterestSample(
+            instrument_id=instrument_id,
+            resolution_seconds=60,
+            sample_time=sample_time,
+            open_interest=Decimal(value),
+            open_interest_value=None,
+            source="current_poll",
+            source_priority=10,
+            received_time=sample_time + timedelta(seconds=1),
+        )
+
+    async def recompute_slot() -> None:
+        raw = tuple(await oi_repository.read_range(instrument_id, start, end))
+        selected = select_oi_slots(raw, start, end)
+        for minute in range(5):
+            minute_start = start + timedelta(minutes=minute)
+            minute_end = minute_start + timedelta(minutes=1)
+            observed = tuple(
+                item for item in selected if minute_start <= item.sample_time < minute_end
+            )
+            prior = max(
+                (item for item in selected if item.sample_time < minute_start),
+                key=lambda item: item.sample_time,
+                default=None,
+            )
+            context = NamespaceBuildContext(
+                instrument_id=instrument_id,
+                bucket=Bucket(DurationCode.PT1M, minute_start, minute_end),
+                feature_schema_version=1,
+                source_cutoff=end,
+                active_start=start,
+                active_end=None,
+                gap_ids=(),
+                source_exhausted=False,
+                applicable=True,
+            )
+            write = build_open_interest_namespace(
+                context,
+                observed,
+                prior,
+                raw_input_count=sum(minute_start <= item.sample_time < minute_end for item in raw),
+            )
+            async with connection.transaction():
+                await repository.replace_namespace(
+                    connection,
+                    write,
+                    required_namespaces=frozenset({"open_interest"}),
+                )
+
+    initial_rows = (sample(0, "100"), sample(1, "101"), sample(2, "102"))
+    await OpenInterestBatchWriter().write(connection, initial_rows)
+    await recompute_slot()
+
+    initial = await connection.fetchrow(
+        "SELECT features FROM market_statistics WHERE instrument_id=$1 "
+        "AND duration_code='PT1M' AND start_time=$2",
+        instrument_id,
+        start + timedelta(minutes=2),
+    )
+    assert initial is not None
+    assert json.loads(initial["features"])["open_interest"]["last_value"] == "102"
+
+    replacement = sample(4, "104")
+    await OpenInterestBatchWriter().write(connection, [replacement])
+    await recompute_slot()
+
+    rows = await connection.fetch(
+        "SELECT start_time,features FROM market_statistics WHERE instrument_id=$1 "
+        "AND duration_code='PT1M' AND start_time >= $2 AND start_time < $3 "
+        "ORDER BY start_time",
+        instrument_id,
+        start,
+        end,
+    )
+    features = [json.loads(row["features"])["open_interest"] for row in rows]
+    assert [item["count"] for item in features] == [0, 0, 0, 0, 1]
+    assert features[2]["last_value"] is None
+    assert features[3]["last_value_asof_end"] is None
+    assert features[4]["last_value"] == "104"
 
 
 @pytest.mark.database

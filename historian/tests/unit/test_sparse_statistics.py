@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from historian.domain.market import FundingSettlement
+from historian.domain.market import FundingSettlement, OpenInterestSample
 from historian.domain.statistics import (
     AsOfAvailability,
     Bucket,
@@ -17,11 +17,15 @@ from historian.domain.statistics import (
 )
 from historian.exchanges.errors import SourceContractError
 from historian.statistics.candles import NamespaceBuildContext
+from historian.statistics.coverage import encode_feature_value
 from historian.statistics.sparse import (
     FundingAccumulator,
     FundingSchedule,
     FundingScheduleResolver,
+    OpenInterestAccumulator,
     build_funding_namespace,
+    build_open_interest_namespace,
+    select_oi_slots,
 )
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
@@ -96,6 +100,63 @@ def _context(
         bucket=bucket,
         feature_schema_version=1,
         source_cutoff=bucket.end if source_cutoff is None else source_cutoff,
+        active_start=active_start,
+        active_end=active_end,
+        gap_ids=gap_ids,
+        source_exhausted=source_exhausted,
+        applicable=applicable,
+    )
+
+
+def _oi(
+    offset: timedelta,
+    value: str = "100",
+    *,
+    resolution_seconds: int = 60,
+    source: str | None = None,
+    source_priority: int | None = None,
+    received_offset: timedelta = timedelta(seconds=1),
+    instrument_id: int = 7,
+) -> OpenInterestSample:
+    sample_time = START + offset
+    if source is None:
+        source = "historical_rest" if resolution_seconds == 300 else "current_poll"
+    if source_priority is None:
+        source_priority = 20 if source == "historical_rest" else 10
+    return OpenInterestSample(
+        instrument_id=instrument_id,
+        resolution_seconds=resolution_seconds,
+        sample_time=sample_time,
+        open_interest=Decimal(value),
+        open_interest_value=None,
+        source=source,
+        source_priority=source_priority,
+        received_time=sample_time + received_offset,
+    )
+
+
+def _oi_context(
+    *,
+    duration: DurationCode = DurationCode.PT1H,
+    start: datetime = START,
+    end: datetime | None = None,
+    source_cutoff: datetime | None = None,
+    active_start: datetime = START,
+    active_end: datetime | None = None,
+    gap_ids: tuple[str, ...] = (),
+    source_exhausted: bool = False,
+    applicable: bool = True,
+) -> NamespaceBuildContext:
+    if end is None:
+        end = start + (
+            timedelta(minutes=1) if duration is DurationCode.PT1M else timedelta(hours=1)
+        )
+    bucket = Bucket(duration, start, end)
+    return NamespaceBuildContext(
+        instrument_id=7,
+        bucket=bucket,
+        feature_schema_version=1,
+        source_cutoff=end if source_cutoff is None else source_cutoff,
         active_start=active_start,
         active_end=active_end,
         gap_ids=gap_ids,
@@ -491,3 +552,297 @@ def test_build_funding_namespace_rejects_wrong_instrument_and_out_of_bucket_rows
         )
     with pytest.raises(SourceContractError, match="^funding_out_of_bucket$"):
         build_funding_namespace(_context(), (_settlement(60),), None, schedule)
+
+
+def test_historical_open_interest_wins_global_slot_without_synthetic_value() -> None:
+    polls = tuple(
+        _oi(timedelta(minutes=minute, seconds=5), str(100 + minute)) for minute in range(5)
+    )
+    historical = _oi(
+        timedelta(minutes=2, seconds=30, milliseconds=125),
+        "999.5",
+        resolution_seconds=300,
+    )
+
+    selected = select_oi_slots((*polls, historical), START, START + timedelta(minutes=5))
+
+    assert selected == (historical,)
+    assert selected[0].sample_time == historical.sample_time
+    assert selected[0].open_interest == Decimal("999.5")
+
+
+def test_open_interest_selector_uses_full_ordering_key_and_is_input_order_independent() -> None:
+    earlier_receipt = _oi(
+        timedelta(minutes=4, seconds=10, milliseconds=100),
+        "104",
+        received_offset=timedelta(seconds=1),
+    )
+    later_receipt = replace(
+        earlier_receipt,
+        open_interest=Decimal("105"),
+        received_time=earlier_receipt.received_time + timedelta(milliseconds=1),
+    )
+    next_slot = _oi(timedelta(minutes=9, seconds=59, milliseconds=999), "110")
+    at_end = _oi(timedelta(minutes=10), "120")
+    rows = (at_end, next_slot, later_receipt, earlier_receipt)
+
+    assert select_oi_slots(rows, START, START + timedelta(minutes=10)) == (
+        later_receipt,
+        next_slot,
+    )
+    assert select_oi_slots(reversed(rows), START, START + timedelta(minutes=10)) == (
+        later_receipt,
+        next_slot,
+    )
+
+
+def test_open_interest_selector_rejects_equal_full_key_with_different_value() -> None:
+    original = _oi(timedelta(minutes=1, milliseconds=125), "100")
+    conflict = replace(original, open_interest=Decimal("101"))
+
+    with pytest.raises(SourceContractError, match="^open_interest_slot_conflict$"):
+        select_oi_slots((conflict, original), START, START + timedelta(minutes=5))
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        (START + timedelta(minutes=1), START + timedelta(minutes=5)),
+        (START, START + timedelta(minutes=6)),
+        (START.replace(tzinfo=None), START + timedelta(minutes=5)),
+    ],
+)
+def test_open_interest_selector_requires_utc_aligned_positive_ranges(
+    start: datetime, end: datetime
+) -> None:
+    with pytest.raises(ValueError):
+        select_oi_slots((), start, end)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        _oi(timedelta(seconds=1), resolution_seconds=120),
+        _oi(timedelta(seconds=1), source="historical_rest", source_priority=20),
+        replace(_oi(timedelta(seconds=1)), open_interest=Decimal("NaN")),
+    ],
+)
+def test_open_interest_selector_rejects_non_native_or_invalid_rows(
+    row: OpenInterestSample,
+) -> None:
+    with pytest.raises(SourceContractError, match="^open_interest_sample_invalid$"):
+        select_oi_slots((row,), START, START + timedelta(minutes=5))
+
+
+def test_open_interest_accumulator_is_order_independent_and_folds_selected_minutes() -> None:
+    rows = (
+        _oi(timedelta(minutes=1, milliseconds=125), "100.000000000000000001"),
+        _oi(timedelta(minutes=6, milliseconds=250), "100.000000000000000003"),
+        _oi(timedelta(minutes=11, milliseconds=375), "100.000000000000000002"),
+    )
+    end = START + timedelta(hours=1)
+    direct_results = []
+    for order in permutations(rows):
+        accumulator = OpenInterestAccumulator()
+        for row in order:
+            accumulator.add(row)
+        direct_results.append(accumulator.finish(end))
+
+    children = []
+    for row in rows:
+        child = OpenInterestAccumulator()
+        child.add(row)
+        children.append(child.finish(row.sample_time + timedelta(seconds=1)))
+    folded_results = []
+    for order in permutations(children):
+        accumulator = OpenInterestAccumulator()
+        for child in order:
+            accumulator.merge(child)
+        folded_results.append(accumulator.finish(end))
+
+    assert all(result == direct_results[0] for result in (*direct_results, *folded_results))
+    result = direct_results[0]
+    assert result.count == 3
+    assert result.mean_value == Decimal("100.000000000000000002")
+    assert result.absolute_change == Decimal("0.000000000000000001")
+    assert result.relative_change == Decimal("9.99999999999999999990000000000E-21")
+
+
+def test_open_interest_accumulator_zero_first_value_has_no_relative_change() -> None:
+    accumulator = OpenInterestAccumulator()
+    accumulator.add(_oi(timedelta(minutes=1), "0"))
+    accumulator.add(_oi(timedelta(minutes=6), "5"))
+
+    result = accumulator.finish(START + timedelta(hours=1))
+
+    assert result.absolute_change == Decimal("5")
+    assert result.relative_change is None
+
+
+def test_open_interest_feature_encoding_rejects_relative_when_first_value_is_zero() -> None:
+    accumulator = OpenInterestAccumulator()
+    accumulator.add(_oi(timedelta(minutes=1), "0"))
+    accumulator.add(_oi(timedelta(minutes=6), "5"))
+    features = accumulator.finish(START + timedelta(hours=1))
+
+    with pytest.raises(ValueError, match="^invalid_open_interest_features$"):
+        encode_feature_value(replace(features, relative_change=Decimal("0")))
+
+
+def test_open_interest_asof_preserves_real_milliseconds_and_floors_age_seconds() -> None:
+    prior = _oi(timedelta(milliseconds=-250), "90")
+    observed = _oi(timedelta(seconds=10, milliseconds=250), "100")
+    accumulator = OpenInterestAccumulator()
+    accumulator.seed_asof(prior)
+    accumulator.add(observed)
+
+    result = accumulator.finish(START + timedelta(minutes=1))
+
+    assert result.last_time_asof_end == observed.sample_time
+    assert result.last_value_asof_end == observed.open_interest
+    assert result.age_seconds == 49
+    assert result.availability is AsOfAvailability.OBSERVED
+
+
+def test_dense_current_polls_do_not_reweight_open_interest_mean() -> None:
+    historical_rows = tuple(
+        _oi(
+            timedelta(minutes=minute, milliseconds=125),
+            "100",
+            resolution_seconds=300,
+        )
+        for minute in range(0, 60, 5)
+    )
+    current_rows = tuple(
+        _oi(timedelta(minutes=minute, milliseconds=125), "100") for minute in range(60)
+    )
+    historical_selected = select_oi_slots(historical_rows, START, START + timedelta(hours=1))
+    current_selected = select_oi_slots(current_rows, START, START + timedelta(hours=1))
+
+    historical = build_open_interest_namespace(
+        _oi_context(),
+        historical_selected,
+        None,
+        raw_input_count=len(historical_rows),
+    )
+    current = build_open_interest_namespace(
+        _oi_context(),
+        current_selected,
+        None,
+        raw_input_count=len(current_rows),
+    )
+
+    assert historical.features.mean_value == current.features.mean_value == Decimal("100")
+    assert historical.features.count == current.features.count == 12
+    assert historical.coverage.expected_count == 12
+    assert current.coverage.raw_input_count == 60
+    assert current.coverage.observed_count == 12
+
+
+def test_closed_open_interest_slot_assigns_winner_only_to_actual_minute() -> None:
+    rows = tuple(
+        _oi(timedelta(minutes=minute, seconds=30), str(100 + minute)) for minute in range(5)
+    )
+    selected = select_oi_slots(rows, START, START + timedelta(minutes=5))
+    winner = selected[0]
+    writes = []
+    for minute in range(5):
+        minute_start = START + timedelta(minutes=minute)
+        in_minute = tuple(
+            item
+            for item in selected
+            if minute_start <= item.sample_time < minute_start + timedelta(minutes=1)
+        )
+        writes.append(
+            build_open_interest_namespace(
+                _oi_context(
+                    duration=DurationCode.PT1M,
+                    start=minute_start,
+                    source_cutoff=START + timedelta(minutes=5),
+                ),
+                in_minute,
+                None,
+                raw_input_count=sum(
+                    minute_start <= item.sample_time < minute_start + timedelta(minutes=1)
+                    for item in rows
+                ),
+            )
+        )
+
+    assert [write.features.count for write in writes] == [0, 0, 0, 0, 1]
+    assert all(write.coverage.expected_count is None for write in writes)
+    assert all(write.coverage.terminal for write in writes)
+    assert writes[4].features.last_time == winner.sample_time
+    assert writes[4].coverage.state is CoverageState.COMPLETE
+    assert all(write.coverage.state is CoverageState.SPARSE for write in writes[:4])
+    assert writes[0].features.last_value_asof_end is None
+
+
+def test_every_minute_in_current_open_interest_slot_is_provisional() -> None:
+    row = _oi(timedelta(minutes=2, seconds=30), "102")
+    writes = []
+    for minute in range(5):
+        minute_start = START + timedelta(minutes=minute)
+        selected = (row,) if minute == 2 else ()
+        writes.append(
+            build_open_interest_namespace(
+                _oi_context(
+                    duration=DurationCode.PT1M,
+                    start=minute_start,
+                    source_cutoff=START + timedelta(minutes=3),
+                ),
+                selected,
+                None,
+                raw_input_count=int(minute == 2),
+            )
+        )
+
+    assert all(write.coverage.state is CoverageState.PROVISIONAL for write in writes)
+    assert all(write.coverage.terminal is False for write in writes)
+
+
+def test_open_interest_expected_slots_use_complete_active_provider_bounds() -> None:
+    context = _oi_context(
+        source_cutoff=START + timedelta(minutes=43),
+        active_start=START + timedelta(minutes=2),
+        active_end=START + timedelta(minutes=58),
+    )
+    selected = tuple(
+        _oi(timedelta(minutes=minute, seconds=30), "100") for minute in range(5, 40, 5)
+    )
+
+    write = build_open_interest_namespace(
+        context,
+        selected,
+        None,
+        raw_input_count=len(selected),
+    )
+
+    assert write.coverage.expected_count == 7
+    assert write.coverage.observed_count == 7
+    assert write.coverage.state is CoverageState.PROVISIONAL
+    assert write.coverage.terminal is False
+
+
+def test_unsupported_old_open_interest_is_terminal_unavailable_without_zero() -> None:
+    old_start = datetime(2020, 1, 1, tzinfo=UTC)
+    write = build_open_interest_namespace(
+        _oi_context(
+            start=old_start,
+            end=old_start + timedelta(hours=1),
+            source_cutoff=START,
+            active_start=START - timedelta(days=30),
+            source_exhausted=True,
+        ),
+        (),
+        None,
+        raw_input_count=0,
+    )
+
+    assert write.coverage.state is CoverageState.UNAVAILABLE
+    assert write.coverage.terminal is True
+    assert write.coverage.reason_codes == ("provider_history_unavailable",)
+    assert write.features.count == 0
+    assert write.features.first_value is None
+    assert write.features.mean_value is None
+    assert write.features.last_value_asof_end is None

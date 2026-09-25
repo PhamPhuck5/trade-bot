@@ -4,22 +4,32 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from typing import Protocol, TypeGuard
 
-from historian.domain.market import FundingSettlement, InstrumentSnapshot
+from historian.domain.market import FundingSettlement, InstrumentSnapshot, OpenInterestSample
 from historian.domain.statistics import (
     AsOfAvailability,
     CoverageState,
+    DurationCode,
     FundingFeatures,
     NamespaceCoverage,
     NamespaceWrite,
+    OpenInterestFeatures,
 )
 from historian.exchanges.errors import SourceContractError
 from historian.statistics.candles import NamespaceBuildContext
 
 _FUNDING_MEAN_CONTEXT = Context(prec=30, rounding=ROUND_HALF_EVEN)
+_OPEN_INTEREST_CONTEXT = Context(prec=38, rounding=ROUND_HALF_EVEN)
+_OPEN_INTEREST_SLOT_SECONDS = 300
+_OPEN_INTEREST_RESOLUTIONS = frozenset({60, 300})
+_OPEN_INTEREST_SOURCES = {
+    ("current_poll", 60): 10,
+    ("historical_rest", 300): 20,
+}
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,6 +193,171 @@ class FundingAccumulator:
             self._asof = (at, rate, observed or self._asof[2])
 
 
+def select_oi_slots(
+    rows: Iterable[OpenInterestSample],
+    aligned_start: datetime,
+    aligned_end: datetime,
+    *,
+    slot_seconds: int = _OPEN_INTEREST_SLOT_SECONDS,
+) -> tuple[OpenInterestSample, ...]:
+    """Select one authoritative real observation per epoch-aligned OI slot."""
+
+    _require_utc(aligned_start)
+    _require_utc(aligned_end)
+    if slot_seconds != _OPEN_INTEREST_SLOT_SECONDS:
+        raise ValueError("invalid_open_interest_slot_seconds")
+    if (
+        aligned_start >= aligned_end
+        or _floor_oi_slot(aligned_start) != aligned_start
+        or _floor_oi_slot(aligned_end) != aligned_end
+    ):
+        raise ValueError("open_interest_range_must_be_slot_aligned")
+
+    selected: dict[datetime, OpenInterestSample] = {}
+    instrument_id: int | None = None
+    for item in rows:
+        _validate_open_interest_sample(item)
+        if instrument_id is None:
+            instrument_id = item.instrument_id
+        elif item.instrument_id != instrument_id:
+            raise SourceContractError("open_interest_instrument_mismatch")
+        if not aligned_start <= item.sample_time < aligned_end:
+            continue
+        slot = _floor_oi_slot(item.sample_time)
+        current = selected.get(slot)
+        if current is None:
+            selected[slot] = item
+            continue
+        current_key = _open_interest_order_key(current)
+        candidate_key = _open_interest_order_key(item)
+        if candidate_key == current_key:
+            if _open_interest_economic_value(item) != _open_interest_economic_value(current):
+                raise SourceContractError("open_interest_slot_conflict")
+            continue
+        if candidate_key > current_key:
+            selected[slot] = item
+    return tuple(sorted(selected.values(), key=lambda item: item.sample_time))
+
+
+class OpenInterestAccumulator:
+    """Order-independent selected-OI reducer with separately tracked as-of state."""
+
+    def __init__(self) -> None:
+        self._count = 0
+        self._sum = _ExactDecimalTotal()
+        self._first: tuple[datetime, Decimal] | None = None
+        self._last: tuple[datetime, Decimal] | None = None
+        self._minimum: Decimal | None = None
+        self._maximum: Decimal | None = None
+        self._asof: tuple[datetime, Decimal, bool] | None = None
+        self._observed: dict[datetime, Decimal] = {}
+
+    def seed_asof(self, prior: OpenInterestSample | None) -> None:
+        if prior is None:
+            return
+        _validate_open_interest_sample(prior)
+        self._update_asof(prior.sample_time, prior.open_interest, observed=False)
+
+    def add(self, item: OpenInterestSample) -> None:
+        _validate_open_interest_sample(item)
+        existing = self._observed.get(item.sample_time)
+        if existing is not None:
+            if existing != item.open_interest:
+                raise SourceContractError("open_interest_time_conflict")
+            raise SourceContractError("duplicate_open_interest_time")
+        self._observed[item.sample_time] = item.open_interest
+        pair = (item.sample_time, item.open_interest)
+        self._first = _oi_earlier(self._first, pair)
+        self._last = _oi_later(self._last, pair)
+        self._minimum = _minimum(self._minimum, item.open_interest)
+        self._maximum = _maximum(self._maximum, item.open_interest)
+        self._count += 1
+        self._sum.add(item.open_interest)
+        self._update_asof(item.sample_time, item.open_interest, observed=True)
+
+    def merge(self, child: OpenInterestFeatures) -> None:
+        _validate_open_interest_child(child)
+        if child.count:
+            assert child.first_time is not None
+            assert child.first_value is not None
+            assert child.last_time is not None
+            assert child.last_value is not None
+            assert child.mean_value is not None
+            self._first = _oi_earlier(
+                self._first,
+                (child.first_time, child.first_value),
+            )
+            self._last = _oi_later(
+                self._last,
+                (child.last_time, child.last_value),
+            )
+            self._minimum = _minimum(self._minimum, child.min_value)
+            self._maximum = _maximum(self._maximum, child.max_value)
+            self._count += child.count
+            self._sum.add_scaled(child.mean_value, child.count)
+        if child.last_time_asof_end is not None:
+            assert child.last_value_asof_end is not None
+            self._update_asof(
+                child.last_time_asof_end,
+                child.last_value_asof_end,
+                observed=child.availability is AsOfAvailability.OBSERVED,
+            )
+
+    def finish(self, bucket_end: datetime) -> OpenInterestFeatures:
+        _require_utc(bucket_end)
+        if self._last is not None and not self._last[0] < bucket_end:
+            raise SourceContractError("open_interest_observation_not_strictly_before_end")
+        if self._asof is not None and not self._asof[0] < bucket_end:
+            raise SourceContractError("open_interest_asof_not_strictly_before_end")
+        total = self._sum.value()
+        first_value = None if self._first is None else self._first[1]
+        last_value = None if self._last is None else self._last[1]
+        absolute_change = (
+            None
+            if first_value is None or last_value is None
+            else _oi_subtract(last_value, first_value)
+        )
+        relative_change = (
+            None
+            if absolute_change is None or first_value is None or first_value == 0
+            else _oi_divide(absolute_change, first_value)
+        )
+        asof_time = None if self._asof is None else self._asof[0]
+        return OpenInterestFeatures(
+            count=self._count,
+            first_value=first_value,
+            first_time=None if self._first is None else self._first[0],
+            last_value=last_value,
+            last_time=None if self._last is None else self._last[0],
+            min_value=self._minimum,
+            max_value=self._maximum,
+            mean_value=None if self._count == 0 else _oi_divide(total, Decimal(self._count)),
+            absolute_change=absolute_change,
+            relative_change=relative_change,
+            last_value_asof_end=None if self._asof is None else self._asof[1],
+            last_time_asof_end=asof_time,
+            age_seconds=(
+                None if asof_time is None else int((bucket_end - asof_time).total_seconds())
+            ),
+            availability=(
+                AsOfAvailability.MISSING
+                if self._asof is None
+                else AsOfAvailability.OBSERVED
+                if self._asof[2]
+                else AsOfAvailability.CARRIED
+            ),
+        )
+
+    def _update_asof(self, at: datetime, value: Decimal, *, observed: bool) -> None:
+        if self._asof is None or at > self._asof[0]:
+            self._asof = (at, value, observed)
+            return
+        if at == self._asof[0]:
+            if value != self._asof[1]:
+                raise SourceContractError("open_interest_time_conflict")
+            self._asof = (at, value, observed or self._asof[2])
+
+
 class _ExactDecimalTotal:
     """Accumulate finite decimals as an integer coefficient without context rounding."""
 
@@ -194,12 +369,27 @@ class _ExactDecimalTotal:
         decimal_tuple = value.as_tuple()
         exponent = decimal_tuple.exponent
         if not isinstance(exponent, int):
-            raise ValueError("funding_total_must_be_finite")
+            raise ValueError("statistics_total_must_be_finite")
         coefficient = 0
         for digit in decimal_tuple.digits:
             coefficient = coefficient * 10 + digit
         if decimal_tuple.sign:
             coefficient = -coefficient
+        self._add_coefficient(coefficient, exponent)
+
+    def add_scaled(self, value: Decimal, multiplier: int) -> None:
+        decimal_tuple = value.as_tuple()
+        exponent = decimal_tuple.exponent
+        if not isinstance(exponent, int):
+            raise ValueError("statistics_total_must_be_finite")
+        coefficient = 0
+        for digit in decimal_tuple.digits:
+            coefficient = coefficient * 10 + digit
+        if decimal_tuple.sign:
+            coefficient = -coefficient
+        self._add_coefficient(coefficient * multiplier, exponent)
+
+    def _add_coefficient(self, coefficient: int, exponent: int) -> None:
         if coefficient == 0:
             return
         if self._coefficient == 0:
@@ -313,6 +503,101 @@ def build_funding_namespace(
             sources=tuple(sorted({item.source for item in included})),
             native_resolutions_seconds=intervals,
             field_availability=_funding_field_availability(features),
+            reason_codes=reasons,
+        ),
+    )
+
+
+def build_open_interest_namespace(
+    context: NamespaceBuildContext,
+    selected_rows: Iterable[OpenInterestSample],
+    prior: OpenInterestSample | None,
+    *,
+    raw_input_count: int,
+) -> NamespaceWrite:
+    """Build OI statistics from already selected canonical-slot observations."""
+
+    _validate_open_interest_context(context)
+    if (
+        isinstance(raw_input_count, bool)
+        or not isinstance(raw_input_count, int)
+        or raw_input_count < 0
+    ):
+        raise ValueError("invalid_open_interest_raw_input_count")
+    raw = tuple(selected_rows)
+    seen_slots: set[datetime] = set()
+    for item in raw:
+        _validate_open_interest_sample(item)
+        if item.instrument_id != context.instrument_id:
+            raise SourceContractError("open_interest_instrument_mismatch")
+        if not context.bucket.start <= item.sample_time < context.bucket.end:
+            raise SourceContractError("open_interest_out_of_bucket")
+        slot = _floor_oi_slot(item.sample_time)
+        if slot in seen_slots:
+            raise SourceContractError("duplicate_open_interest_slot")
+        seen_slots.add(slot)
+    if raw_input_count < len(raw):
+        raise ValueError("open_interest_selected_exceeds_input")
+    if prior is not None:
+        _validate_open_interest_sample(prior)
+        if prior.instrument_id != context.instrument_id:
+            raise SourceContractError("open_interest_instrument_mismatch")
+        if not prior.sample_time < context.bucket.start:
+            raise SourceContractError("open_interest_prior_must_precede_bucket")
+
+    active_start = max(context.bucket.start, context.active_start)
+    active_end = min(context.bucket.end, context.active_end or context.bucket.end)
+    active = active_start < active_end
+    unavailable_reason = _open_interest_unavailable_reason(context, active)
+    expected_count: int | None
+    reasons: tuple[str, ...]
+    if unavailable_reason is not None:
+        features = _unavailable_open_interest_features()
+        selected: tuple[OpenInterestSample, ...] = ()
+        state = CoverageState.UNAVAILABLE
+        terminal = True
+        expected_count = 0
+        reasons = (unavailable_reason,)
+    else:
+        selected = tuple(item for item in raw if active_start <= item.sample_time < active_end)
+        accumulator = OpenInterestAccumulator()
+        accumulator.seed_asof(prior)
+        for item in selected:
+            accumulator.add(item)
+        features = accumulator.finish(context.bucket.end)
+        expected_count = _expected_open_interest_slots(
+            context,
+            active_start=active_start,
+            active_end=active_end,
+        )
+        state, terminal, reasons = _open_interest_coverage_state(
+            context,
+            active_start=active_start,
+            active_end=active_end,
+            expected_count=expected_count,
+            observed_count=features.count,
+        )
+
+    included = () if unavailable_reason is not None else (*selected, *((prior,) if prior else ()))
+    return NamespaceWrite(
+        instrument_id=context.instrument_id,
+        namespace="open_interest",
+        bucket=context.bucket,
+        feature_schema_version=context.feature_schema_version,
+        source_cutoff=context.source_cutoff,
+        features=features,
+        coverage=NamespaceCoverage(
+            state=state,
+            terminal=terminal,
+            expected_count=expected_count,
+            observed_count=features.count,
+            raw_input_count=raw_input_count,
+            gap_ids=tuple(sorted(set(context.gap_ids))),
+            sources=tuple(sorted({item.source for item in included})),
+            native_resolutions_seconds=tuple(
+                sorted({item.resolution_seconds for item in included})
+            ),
+            field_availability=_open_interest_field_availability(features),
             reason_codes=reasons,
         ),
     )
@@ -508,6 +793,233 @@ def _funding_mean(total: Decimal, count: int) -> Decimal:
 
     with localcontext(_FUNDING_MEAN_CONTEXT) as context:
         return context.divide(total, Decimal(count))
+
+
+def _open_interest_order_key(item: OpenInterestSample) -> tuple[int, datetime, datetime]:
+    return item.source_priority, item.sample_time, item.received_time
+
+
+def _open_interest_economic_value(item: OpenInterestSample) -> tuple[Decimal, Decimal | None]:
+    return item.open_interest, item.open_interest_value
+
+
+def _floor_oi_slot(value: datetime) -> datetime:
+    _require_utc(value)
+    slot = timedelta(seconds=_OPEN_INTEREST_SLOT_SECONDS)
+    return _EPOCH + ((value - _EPOCH) // slot) * slot
+
+
+def _ceil_oi_slot(value: datetime) -> datetime:
+    floor = _floor_oi_slot(value)
+    return floor if value == floor else floor + timedelta(seconds=_OPEN_INTEREST_SLOT_SECONDS)
+
+
+def _validate_open_interest_sample(item: OpenInterestSample) -> None:
+    if not isinstance(item, OpenInterestSample):
+        raise TypeError("open_interest_sample_required")
+    valid_source = _OPEN_INTEREST_SOURCES.get((item.source, item.resolution_seconds))
+    if (
+        isinstance(item.instrument_id, bool)
+        or not isinstance(item.instrument_id, int)
+        or item.instrument_id <= 0
+        or item.resolution_seconds not in _OPEN_INTEREST_RESOLUTIONS
+        or valid_source != item.source_priority
+    ):
+        raise SourceContractError("open_interest_sample_invalid")
+    _require_utc(item.sample_time)
+    _require_utc(item.received_time)
+    values = (item.open_interest, item.open_interest_value)
+    if any(
+        value is not None and (not isinstance(value, Decimal) or not value.is_finite() or value < 0)
+        for value in values
+    ):
+        raise SourceContractError("open_interest_sample_invalid")
+
+
+def _validate_open_interest_child(child: OpenInterestFeatures) -> None:
+    if not isinstance(child, OpenInterestFeatures):
+        raise TypeError("open_interest_features_required")
+    if isinstance(child.count, bool) or not isinstance(child.count, int) or child.count < 0:
+        raise ValueError("invalid_open_interest_child")
+    observed_fields = (
+        child.first_value,
+        child.first_time,
+        child.last_value,
+        child.last_time,
+        child.min_value,
+        child.max_value,
+        child.mean_value,
+        child.absolute_change,
+    )
+    if child.count == 0:
+        if any(item is not None for item in (*observed_fields, child.relative_change)):
+            raise ValueError("invalid_open_interest_child")
+    elif any(item is None for item in observed_fields):
+        raise ValueError("invalid_open_interest_child")
+    elif child.first_value == 0 and child.relative_change is not None:
+        raise ValueError("invalid_open_interest_child")
+    elif child.first_value != 0 and child.relative_change is None:
+        raise ValueError("invalid_open_interest_child")
+    if (child.last_value_asof_end is None) != (child.last_time_asof_end is None):
+        raise ValueError("invalid_open_interest_child")
+    for item in (child.first_time, child.last_time, child.last_time_asof_end):
+        if item is not None:
+            _require_utc(item)
+
+
+def _validate_open_interest_context(context: NamespaceBuildContext) -> None:
+    if not isinstance(context, NamespaceBuildContext):
+        raise TypeError("open_interest_namespace_context_required")
+    _require_positive_int(context.instrument_id, "invalid_instrument_id")
+    _require_positive_int(context.feature_schema_version, "invalid_feature_schema_version")
+    _require_utc(context.bucket.start)
+    _require_utc(context.bucket.end)
+    _require_utc(context.source_cutoff)
+    _require_utc(context.active_start)
+    if context.bucket.start >= context.bucket.end:
+        raise ValueError("invalid_statistics_bucket")
+    if context.active_end is not None:
+        _require_utc(context.active_end)
+    if any(not isinstance(item, str) or not item for item in context.gap_ids):
+        raise ValueError("invalid_open_interest_gap_ids")
+    if not isinstance(context.source_exhausted, bool) or not isinstance(context.applicable, bool):
+        raise ValueError("invalid_open_interest_namespace_context")
+
+
+def _open_interest_unavailable_reason(context: NamespaceBuildContext, active: bool) -> str | None:
+    if not context.applicable:
+        return "not_applicable_to_market"
+    if active:
+        return None
+    if context.source_exhausted and context.bucket.end <= context.active_start:
+        return "provider_history_unavailable"
+    return "instrument_not_active"
+
+
+def _expected_open_interest_slots(
+    context: NamespaceBuildContext,
+    *,
+    active_start: datetime,
+    active_end: datetime,
+) -> int | None:
+    if context.bucket.duration is DurationCode.PT1M:
+        return None
+    first = _ceil_oi_slot(active_start)
+    provider_end = min(active_end, context.source_cutoff)
+    last = _floor_oi_slot(provider_end)
+    if last <= first:
+        return 0
+    return (last - first) // timedelta(seconds=_OPEN_INTEREST_SLOT_SECONDS)
+
+
+def _open_interest_coverage_state(
+    context: NamespaceBuildContext,
+    *,
+    active_start: datetime,
+    active_end: datetime,
+    expected_count: int | None,
+    observed_count: int,
+) -> tuple[CoverageState, bool, tuple[str, ...]]:
+    if context.bucket.duration is DurationCode.PT1M:
+        containing_slot_end = _floor_oi_slot(context.bucket.start) + timedelta(
+            seconds=_OPEN_INTEREST_SLOT_SECONDS
+        )
+        if context.source_cutoff < min(
+            containing_slot_end, context.active_end or containing_slot_end
+        ):
+            return CoverageState.PROVISIONAL, False, ("source_range_open",)
+        if context.gap_ids and not context.source_exhausted and observed_count == 0:
+            return (
+                CoverageState.PARTIAL,
+                False,
+                ("missing_open_interest_observation", "repairable_gap"),
+            )
+        if observed_count:
+            return CoverageState.COMPLETE, True, ()
+        return CoverageState.SPARSE, True, ("canonical_slot_winner_in_other_minute",)
+
+    assert expected_count is not None
+    complete_active_end = _floor_oi_slot(active_end)
+    range_closed = context.source_cutoff >= complete_active_end
+    if not range_closed:
+        return CoverageState.PROVISIONAL, False, ("source_range_open",)
+    if context.gap_ids and observed_count < expected_count and not context.source_exhausted:
+        return (
+            CoverageState.PARTIAL,
+            False,
+            ("missing_open_interest_slots", "repairable_gap"),
+        )
+    if observed_count == expected_count:
+        return CoverageState.COMPLETE, True, ()
+    return CoverageState.SPARSE, True, ("missing_open_interest_slots",)
+
+
+def _unavailable_open_interest_features() -> OpenInterestFeatures:
+    return OpenInterestFeatures(
+        count=0,
+        first_value=None,
+        first_time=None,
+        last_value=None,
+        last_time=None,
+        min_value=None,
+        max_value=None,
+        mean_value=None,
+        absolute_change=None,
+        relative_change=None,
+        last_value_asof_end=None,
+        last_time_asof_end=None,
+        age_seconds=None,
+        availability=AsOfAvailability.UNAVAILABLE,
+    )
+
+
+def _open_interest_field_availability(features: OpenInterestFeatures) -> dict[str, bool]:
+    return {
+        "absolute_change": features.absolute_change is not None,
+        "age_seconds": features.age_seconds is not None,
+        "first_time": features.first_time is not None,
+        "first_value": features.first_value is not None,
+        "last_time": features.last_time is not None,
+        "last_time_asof_end": features.last_time_asof_end is not None,
+        "last_value": features.last_value is not None,
+        "last_value_asof_end": features.last_value_asof_end is not None,
+        "max_value": features.max_value is not None,
+        "mean_value": features.mean_value is not None,
+        "min_value": features.min_value is not None,
+        "relative_change": features.relative_change is not None,
+    }
+
+
+def _oi_earlier(
+    current: tuple[datetime, Decimal] | None,
+    candidate: tuple[datetime, Decimal],
+) -> tuple[datetime, Decimal]:
+    if current is None or candidate[0] < current[0]:
+        return candidate
+    if candidate[0] == current[0] and candidate[1] != current[1]:
+        raise SourceContractError("open_interest_time_conflict")
+    return current
+
+
+def _oi_later(
+    current: tuple[datetime, Decimal] | None,
+    candidate: tuple[datetime, Decimal],
+) -> tuple[datetime, Decimal]:
+    if current is None or candidate[0] > current[0]:
+        return candidate
+    if candidate[0] == current[0] and candidate[1] != current[1]:
+        raise SourceContractError("open_interest_time_conflict")
+    return current
+
+
+def _oi_subtract(left: Decimal, right: Decimal) -> Decimal:
+    with localcontext(_OPEN_INTEREST_CONTEXT) as context:
+        return context.subtract(left, right)
+
+
+def _oi_divide(numerator: Decimal, denominator: Decimal) -> Decimal:
+    with localcontext(_OPEN_INTEREST_CONTEXT) as context:
+        return context.divide(numerator, denominator)
 
 
 def _valid_interval(value: object) -> TypeGuard[int]:
