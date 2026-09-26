@@ -4,9 +4,22 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Literal, cast
 
 from historian.domain.market import FeedType, MarketType
-from historian.domain.statistics import DurationCode, NamespaceWrite, bucket_for
+from historian.domain.statistics import (
+    Bucket,
+    CandleFeatures,
+    CoverageState,
+    DurationCode,
+    FeatureValue,
+    FundingFeatures,
+    NamespaceCoverage,
+    NamespaceWrite,
+    OpenInterestFeatures,
+    bucket_for,
+    child_buckets,
+)
 from historian.repositories.candles import CandleRepository
 from historian.repositories.checkpoints import CheckpointRepository
 from historian.repositories.funding import FundingRepository
@@ -17,11 +30,14 @@ from historian.statistics.candles import (
     NamespaceBuildContext,
     build_candle_namespace,
     expected_candle_count,
+    fold_candle_children,
 )
-from historian.statistics.dirty import clear_dirty_through, read_dirty_ranges
+from historian.statistics.dirty import clear_processed_snapshot, read_dirty_ranges
 from historian.statistics.sparse import (
+    FundingAccumulator,
     FundingSchedule,
     FundingScheduleResolver,
+    OpenInterestAccumulator,
     build_funding_namespace,
     build_open_interest_namespace,
     select_oi_slots,
@@ -40,7 +56,7 @@ class MarketStatisticsCoordinator:
         statistics: StatisticsRepository,
         *,
         bootstrap_start: datetime,
-        enabled_feeds: dict[MarketType, frozenset[FeedType]],
+        enabled_feeds: dict[tuple[str, MarketType, str], frozenset[FeedType]],
     ) -> None:
         self._pool = pool
         self._statistics = statistics
@@ -52,50 +68,62 @@ class MarketStatisticsCoordinator:
         self._oi = OpenInterestRepository(pool)
         self._schedule = FundingScheduleResolver(self._funding, MetadataRepository(pool))
 
+    def enabled_for_instrument(
+        self, market: MarketType, symbol: str, provider_id: str | None = None
+    ) -> frozenset[FeedType]:
+        return frozenset().union(
+            *(
+                feeds
+                for (
+                    provider,
+                    configured_market,
+                    configured_symbol,
+                ), feeds in self._enabled_feeds.items()
+                if configured_market is market
+                and configured_symbol == symbol.upper()
+                and (provider_id is None or provider == provider_id)
+            )
+        )
+
     async def recompute_dirty_stream(self, stream_key: str, now: datetime) -> int:
         """Replay a committed dirty snapshot; a concurrent append remains dirty."""
-        changed = 0
-        for _ in range(4):
-            async with self._pool.acquire() as connection:
-                row = await connection.fetchrow(
-                    "SELECT instrument_id,feed_type,checkpoint::text AS checkpoint "
-                    "FROM collector_checkpoints WHERE stream_key=$1",
-                    stream_key,
-                )
-            if row is None:
-                return changed
-            import json
+        async with self._pool.acquire() as connection:
+            row = await connection.fetchrow(
+                "SELECT instrument_id,feed_type,checkpoint::text AS checkpoint "
+                "FROM collector_checkpoints WHERE stream_key=$1",
+                stream_key,
+            )
+        if row is None:
+            return 0
+        import json
 
-            payload = json.loads(row["checkpoint"])
-            dirty = read_dirty_ranges(payload)
-            if not dirty:
-                return changed
-            generation = payload.get("statistics_dirty_generation", 0)
-            feed = FeedType(row["feed_type"])
-            namespace = {
-                FeedType.CANDLE: "candles",
-                FeedType.FUNDING: "funding",
-                FeedType.OPEN_INTEREST: "open_interest",
-            }.get(feed)
-            if namespace is None:
-                return changed
-            committed_end = dirty[-1].end
-            for item in dirty:
-                start, end = await self._expand_dirty(
-                    row["instrument_id"], feed, item.start, item.end, now
-                )
-                changed += await self.recompute_exact_range(
-                    row["instrument_id"],
-                    start,
-                    end,
-                    frozenset({"candles", "funding", "open_interest"}),
-                    1,
-                )
+        payload = json.loads(row["checkpoint"])
+        dirty = read_dirty_ranges(payload)
+        if not dirty:
+            return 0
+        generation = payload.get("statistics_dirty_generation", 0)
+        feed = FeedType(row["feed_type"])
+        if feed not in {FeedType.CANDLE, FeedType.FUNDING, FeedType.OPEN_INTEREST}:
+            return 0
+        changed = 0
+        committed_end = dirty[-1].end
+        for item in dirty:
+            start, end = await self._expand_dirty(
+                row["instrument_id"], feed, item.start, item.end, now
+            )
+            changed += await self.recompute_exact_range(
+                row["instrument_id"],
+                start,
+                end,
+                frozenset({"candles", "funding", "open_interest"}),
+                1,
+            )
+        for _ in range(4):
             async with self._pool.acquire() as connection, connection.transaction():
                 current = await self._checkpoints.load_for_update(connection, stream_key)
-                if current.token.checkpoint.get("statistics_dirty_generation", 0) != generation:
-                    continue
-                updated = clear_dirty_through(current.token.checkpoint, committed_end)
+                updated = clear_processed_snapshot(
+                    current.token.checkpoint, generation, committed_end
+                )
                 if await self._checkpoints.replace_payload_if_position_unchanged(
                     connection, stream_key, current.token, updated
                 ):
@@ -116,7 +144,8 @@ class MarketStatisticsCoordinator:
             raise ValueError("invalid_statistics_recompute_range")
         async with self._pool.acquire() as connection:
             instrument = await connection.fetchrow(
-                "SELECT market_type,onboard_time,delivery_time FROM instruments WHERE id=$1",
+                "SELECT market_type,exchange_symbol,onboard_time,delivery_time "
+                "FROM instruments WHERE id=$1",
                 instrument_id,
             )
         if instrument is None:
@@ -127,6 +156,7 @@ class MarketStatisticsCoordinator:
         )
         active_end = instrument["delivery_time"]
         changed = 0
+        computed: dict[tuple[str, DurationCode, datetime], NamespaceWrite] = {}
         for duration in (
             (_rebuild_duration,) if _rebuild_duration is not None else tuple(DurationCode)
         ):
@@ -143,16 +173,27 @@ class MarketStatisticsCoordinator:
                 if _rebuild_duration is not None or eol is None or bucket.start >= eol:
                     for namespace in ("candles", "funding", "open_interest"):
                         if namespace in namespaces:
-                            write = await self._build(
-                                namespace,
-                                instrument_id,
-                                market,
-                                bucket,
-                                feature_schema_version,
-                                active_start,
-                                active_end,
-                                end,
-                            )
+                            write = None
+                            if duration is not DurationCode.PT1M:
+                                write = await self._fold_parent(
+                                    namespace,
+                                    instrument_id,
+                                    bucket,
+                                    feature_schema_version,
+                                    computed,
+                                )
+                            if write is None:
+                                write = await self._build(
+                                    namespace,
+                                    instrument_id,
+                                    market,
+                                    bucket,
+                                    feature_schema_version,
+                                    active_start,
+                                    active_end,
+                                    instrument["exchange_symbol"],
+                                )
+                            computed[(namespace, duration, bucket.start)] = write
                             async with self._pool.acquire() as connection, connection.transaction():
                                 await self._statistics.replace_namespace(
                                     connection, write, required_namespaces=NAMESPACES
@@ -161,10 +202,114 @@ class MarketStatisticsCoordinator:
                 bucket = bucket_for(duration, bucket.end)
         return changed
 
+    async def _fold_parent(
+        self,
+        namespace: Literal["candles", "funding", "open_interest"],
+        instrument_id: int,
+        bucket: Bucket,
+        version: int,
+        computed: dict[tuple[str, DurationCode, datetime], NamespaceWrite],
+    ) -> NamespaceWrite | None:
+        child_duration = {
+            DurationCode.PT1H: DurationCode.PT1M,
+            DurationCode.P1D: DurationCode.PT1H,
+            DurationCode.P1W: DurationCode.P1D,
+            DurationCode.P1M: DurationCode.P1D,
+            DurationCode.P1Y: DurationCode.P1D,
+        }[bucket.duration]
+        async with self._pool.acquire() as connection:
+            persisted = await self._statistics.load_namespace_children(
+                connection,
+                namespace=namespace,
+                instrument_id=instrument_id,
+                child_duration=child_duration,
+                start=bucket.start,
+                end=bucket.end,
+                feature_schema_version=version,
+            )
+        children_by_start = {item.bucket.start: item for item in persisted}
+        children_by_start.update(
+            {
+                start: item
+                for (name, duration, start), item in computed.items()
+                if name == namespace
+                and duration is child_duration
+                and bucket.start <= start < bucket.end
+            }
+        )
+        expected = tuple(child_buckets(bucket))
+        if any(child.start not in children_by_start for child in expected):
+            return None
+        children = tuple(children_by_start[child.start] for child in expected)
+        features: FeatureValue
+        if namespace == "candles":
+            features = fold_candle_children(
+                cast(CandleFeatures, item.features) for item in children
+            )
+        elif namespace == "funding":
+            funding_accumulator = FundingAccumulator()
+            for item in children:
+                funding_accumulator.merge(cast(FundingFeatures, item.features))
+            features = funding_accumulator.finish(bucket.end)
+        else:
+            oi_accumulator = OpenInterestAccumulator()
+            for item in children:
+                oi_accumulator.merge(cast(OpenInterestFeatures, item.features))
+            features = oi_accumulator.finish(bucket.end)
+        coverage = tuple(item.coverage for item in children)
+        terminal = all(item.terminal for item in coverage)
+        state = (
+            CoverageState.COMPLETE
+            if all(item.state is CoverageState.COMPLETE for item in coverage)
+            else CoverageState.PROVISIONAL
+            if not terminal
+            else CoverageState.UNAVAILABLE
+            if all(item.state is CoverageState.UNAVAILABLE for item in coverage)
+            else CoverageState.SPARSE
+        )
+        expected_counts = tuple(item.expected_count for item in coverage)
+        return NamespaceWrite(
+            instrument_id,
+            namespace,
+            bucket,
+            version,
+            max(item.source_cutoff for item in children),
+            features,
+            NamespaceCoverage(
+                state,
+                terminal,
+                sum(cast(tuple[int, ...], expected_counts))
+                if all(value is not None for value in expected_counts)
+                else None,
+                sum(item.observed_count for item in coverage),
+                sum(item.raw_input_count for item in coverage),
+                tuple(sorted({gap for item in coverage for gap in item.gap_ids})),
+                tuple(sorted({source for item in coverage for source in item.sources})),
+                tuple(
+                    sorted(
+                        {
+                            resolution
+                            for item in coverage
+                            for resolution in item.native_resolutions_seconds
+                        }
+                    )
+                ),
+                {
+                    field: any(item.field_availability.get(field, False) for item in coverage)
+                    for field in {field for item in coverage for field in item.field_availability}
+                },
+                tuple(sorted({reason for item in coverage for reason in item.reason_codes})),
+            ),
+        )
+
     async def materialize_terminal_unavailable(
         self, instrument_id: int, market_type: MarketType, start: datetime, end: datetime
     ) -> int:
-        enabled = self._enabled_feeds.get(market_type, frozenset())
+        async with self._pool.acquire() as connection:
+            symbol = await connection.fetchval(
+                "SELECT exchange_symbol FROM instruments WHERE id=$1", instrument_id
+            )
+        enabled = self.enabled_for_instrument(market_type, symbol)
         namespaces = frozenset(
             name
             for feed, name in (
@@ -192,13 +337,13 @@ class MarketStatisticsCoordinator:
         version: int,
         active_start: datetime,
         active_end: datetime | None,
-        source_frontier: datetime,
+        symbol: str,
     ) -> NamespaceWrite:
         from historian.domain.statistics import Bucket
 
         assert isinstance(bucket, Bucket)
-        cutoff = min(bucket.end, source_frontier)
-        enabled = self._enabled_feeds.get(market, frozenset())
+        cutoff = bucket.end
+        enabled = self.enabled_for_instrument(market, symbol)
         applicable = market is MarketType.USD_M_PERPETUAL or namespace == "candles"
         feed = {
             "candles": FeedType.CANDLE,
@@ -206,6 +351,8 @@ class MarketStatisticsCoordinator:
             "open_interest": FeedType.OPEN_INTEREST,
         }[namespace]
         active = applicable and feed in enabled
+        if not active:
+            cutoff = min(bucket.end, active_start)
         async with self._pool.acquire() as connection:
             gap_rows = await connection.fetch(
                 "SELECT id,gap_end,reason FROM ingestion_gaps "
@@ -232,10 +379,27 @@ class MarketStatisticsCoordinator:
         if namespace == "candles" and active:
             latest = await self._candles.latest_closed_before(instrument_id, bucket.end)
             cutoff = (
-                min(cutoff, latest.close_time + timedelta(microseconds=1))
+                min(bucket.end, latest.close_time + timedelta(microseconds=1))
                 if latest
                 else bucket.start
             )
+        elif active:
+            async with self._pool.acquire() as connection:
+                frontier = await connection.fetchval(
+                    "SELECT max((checkpoint->>'source_query_frontier_v1')::timestamptz) "
+                    "FROM collector_checkpoints WHERE instrument_id=$1 AND feed_type=$2 "
+                    "AND checkpoint ? 'source_query_frontier_v1'",
+                    instrument_id,
+                    feed.value,
+                )
+            if frontier is None:
+                if namespace == "funding":
+                    prior_funding = await self._funding.latest_before(instrument_id, bucket.end)
+                    frontier = prior_funding.funding_time if prior_funding else bucket.start
+                else:
+                    prior_oi = await self._oi.latest_before(instrument_id, bucket.end)
+                    frontier = prior_oi.sample_time if prior_oi else bucket.start
+            cutoff = min(bucket.end, frontier)
         context = NamespaceBuildContext(
             instrument_id,
             bucket,

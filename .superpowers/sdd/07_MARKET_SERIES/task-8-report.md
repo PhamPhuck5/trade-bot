@@ -27,4 +27,11 @@ The new database fixtures use 2024-01-01 for retention expansion and 2026-01-01 
 
 ## Limits
 
-The existing runtime class retains its `Phase6TradeRuntime` name for API compatibility. Feed enablement is currently resolved per market type from the configured provider set; deployments with multiple providers that disagree on the enabled feeds for the same market need instrument-specific configuration mapping before use.
+The existing runtime class retains its `Phase6TradeRuntime` name for API compatibility.
+
+## Focused follow-up
+
+- Dirty checkpoint JSON now journals each append by generation. The clear transaction removes the processed snapshot after committed writes and preserves a concurrent suffix, overlap, or same-range append without replaying already committed output.
+- Ancestors fold complete child sets through the accepted candle/funding/OI accumulators. Incomplete child sets rebuild from retained raw rows. Namespace frontiers come from durable raw/query progress, so an old-minute correction retains settled parent finality.
+- Enabled feeds are keyed by provider, market and symbol, then combined by instrument for uniform statistics. Candle-only instruments enter archive planning and dirty statistics reconciliation.
+- Follow-up verification from `historian/` against the same isolated local PostgreSQL fixture: Phase-07 unit 148 passed; Phase-07 integration 45 passed; Ruff format/check and mypy (74 source files) exited 0. The focused coordinator/candle/EOL/composition subset passed 38 tests.

@@ -23,7 +23,7 @@ from historian.repositories.archive_imports import (
     ArchiveImportRepository,
 )
 from historian.repositories.candles import CandleBatchWriter
-from historian.statistics.dirty import add_dirty_range
+from historian.statistics.dirty import append_dirty_range
 
 
 class ConnectionPool(Protocol):
@@ -224,11 +224,7 @@ async def _merge_archive_dirty_range(
         stream_key,
     )
     payload = {} if row is None else json.loads(row["checkpoint"])
-    payload = add_dirty_range(payload, start, end)
-    generation = payload.get("statistics_dirty_generation", 0)
-    if type(generation) is not int:
-        raise ValueError("checkpoint_statistics_dirty_invalid")
-    payload["statistics_dirty_generation"] = generation + 1
+    payload = append_dirty_range(payload, start, end)
     position = end - timedelta(minutes=1)
     if row is not None and row["last_event_time"] is not None:
         position = max(position, row["last_event_time"])

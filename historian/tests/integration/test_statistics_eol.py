@@ -231,7 +231,7 @@ async def test_expansion_rebuilds_raw_candle_and_unavailable_sparse_namespaces(r
         pool,
         statistics,
         bootstrap_start=start,
-        enabled_feeds={MarketType.SPOT: frozenset({FeedType.CANDLE})},
+        enabled_feeds={("test", MarketType.SPOT, "BTCUSDT"): frozenset({FeedType.CANDLE})},
     )
     worker = RetentionExpansionRebuilder(
         pool,

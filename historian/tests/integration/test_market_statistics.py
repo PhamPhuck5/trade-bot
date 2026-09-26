@@ -52,7 +52,12 @@ from historian.statistics.candles import (
     build_candle_namespace,
     fold_candle_children,
 )
-from historian.statistics.dirty import add_dirty_range, read_dirty_ranges
+from historian.statistics.dirty import (
+    StatisticsDirtyRange,
+    add_dirty_range,
+    append_dirty_range,
+    read_dirty_ranges,
+)
 from historian.statistics.sparse import (
     FundingSchedule,
     FundingScheduleResolver,
@@ -695,7 +700,7 @@ async def test_coordinator_restart_replays_dirty_and_writes_four_namespaces(
         pool,
         statistics,
         bootstrap_start=start,
-        enabled_feeds={MarketType.SPOT: frozenset({FeedType.CANDLE})},
+        enabled_feeds={("test", MarketType.SPOT, "BTCUSDT"): frozenset({FeedType.CANDLE})},
     )
     original = coordinator.recompute_exact_range
 
@@ -733,13 +738,16 @@ async def test_coordinator_restart_replays_dirty_and_writes_four_namespaces(
 
 
 @pytest.mark.database
-async def test_coordinator_keeps_concurrent_overlap_until_replayed(
+@pytest.mark.parametrize("append_seconds", [(60, 120), (30, 120), (0, 60)])
+async def test_coordinator_clears_processed_prefix_and_keeps_concurrent_append(
     market_statistics_db: tuple[asyncpg.Connection, int],
+    append_seconds: tuple[int, int],
 ) -> None:
     connection, instrument_id = market_statistics_db
     start = datetime(2026, 1, 1, tzinfo=UTC)
     first_end = start + timedelta(minutes=1)
-    later_end = start + timedelta(minutes=2)
+    appended_start = start + timedelta(seconds=append_seconds[0])
+    appended_end = start + timedelta(seconds=append_seconds[1])
     await connection.execute(
         "INSERT INTO collector_checkpoints(stream_key,instrument_id,feed_type,"
         "last_event_time,checkpoint) "
@@ -752,46 +760,40 @@ async def test_coordinator_keeps_concurrent_overlap_until_replayed(
         _SingleConnectionPool(connection),
         StatisticsRepository(),
         bootstrap_start=start,
-        enabled_feeds={MarketType.SPOT: frozenset({FeedType.CANDLE})},
+        enabled_feeds={("test", MarketType.SPOT, "BTCUSDT"): frozenset({FeedType.CANDLE})},
     )
     attempts = 0
 
     async def concurrent_append(*args: object, **kwargs: object) -> int:
         nonlocal attempts
         attempts += 1
-        if attempts == 1:
-            payload = json.loads(
-                await connection.fetchval(
-                    "SELECT checkpoint::text FROM collector_checkpoints "
-                    "WHERE stream_key='test:overlap'"
-                )
+        payload = json.loads(
+            await connection.fetchval(
+                "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key='test:overlap'"
             )
-            payload = add_dirty_range(payload, start + timedelta(seconds=30), later_end)
-            payload["statistics_dirty_generation"] = 2
-            await connection.execute(
-                "UPDATE collector_checkpoints SET checkpoint=$1::jsonb "
-                "WHERE stream_key='test:overlap'",
-                json.dumps(payload),
-            )
-            return 1
-        raise RuntimeError("second_pass_crash")
+        )
+        payload = append_dirty_range(payload, appended_start, appended_end)
+        await connection.execute(
+            "UPDATE collector_checkpoints SET checkpoint=$1::jsonb WHERE stream_key='test:overlap'",
+            json.dumps(payload),
+        )
+        return 1
 
     coordinator.recompute_exact_range = concurrent_append  # type: ignore[method-assign]
-    with pytest.raises(RuntimeError, match="second_pass_crash"):
-        await coordinator.recompute_dirty_stream("test:overlap", later_end)
+    assert await coordinator.recompute_dirty_stream("test:overlap", appended_end) == 1
     payload = json.loads(
         await connection.fetchval(
             "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key='test:overlap'"
         )
     )
-    assert read_dirty_ranges(payload)[0].end == later_end
-    assert attempts == 2
+    assert read_dirty_ranges(payload) == (StatisticsDirtyRange(appended_start, appended_end),)
+    assert attempts == 1
 
     async def replay(*args: object, **kwargs: object) -> int:
         return 1
 
     coordinator.recompute_exact_range = replay  # type: ignore[method-assign]
-    await coordinator.recompute_dirty_stream("test:overlap", later_end)
+    await coordinator.recompute_dirty_stream("test:overlap", appended_end)
     payload = json.loads(
         await connection.fetchval(
             "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key='test:overlap'"
@@ -815,7 +817,9 @@ async def test_coordinator_marks_provider_unavailable_old_oi_history_terminal(
         _SingleConnectionPool(connection),
         StatisticsRepository(),
         bootstrap_start=start,
-        enabled_feeds={MarketType.USD_M_PERPETUAL: frozenset({FeedType.OPEN_INTEREST})},
+        enabled_feeds={
+            ("test", MarketType.USD_M_PERPETUAL, "BTCUSDT"): frozenset({FeedType.OPEN_INTEREST})
+        },
     )
     write = await coordinator._build(
         "open_interest",
@@ -825,10 +829,89 @@ async def test_coordinator_marks_provider_unavailable_old_oi_history_terminal(
         1,
         start,
         None,
-        end,
+        "BTCUSDT",
     )
     assert write.coverage.terminal
     assert write.coverage.reason_codes == ("provider_history_unavailable",)
+
+
+@pytest.mark.database
+async def test_old_minute_correction_folds_settled_hour_without_losing_finality(
+    market_statistics_db: tuple[asyncpg.Connection, int],
+) -> None:
+    connection, instrument_id = market_statistics_db
+    pool = _SingleConnectionPool(connection)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(hours=1)
+
+    def candle(minute: int, high: str, received: datetime) -> Candle:
+        opened = start + timedelta(minutes=minute)
+        return Candle(
+            instrument_id,
+            60,
+            opened,
+            opened + timedelta(minutes=1, microseconds=-1),
+            Decimal("100"),
+            Decimal(high),
+            Decimal("99"),
+            Decimal("100"),
+            Decimal("1"),
+            Decimal("100"),
+            1,
+            Decimal("1"),
+            Decimal("100"),
+            True,
+            "exchange_archive",
+            20,
+            received,
+        )
+
+    await CandleBatchWriter().write(
+        connection, [candle(minute, "101", end) for minute in range(60)]
+    )
+    statistics = StatisticsRepository(pool, required_namespaces=NAMESPACES)
+    hour = bucket_for(DurationCode.PT1H, start)
+    async with connection.transaction():
+        await statistics.replace_trades_namespace(
+            connection, _trade_write(instrument_id, hour), required_namespaces=NAMESPACES
+        )
+    coordinator = MarketStatisticsCoordinator(
+        pool,
+        statistics,
+        bootstrap_start=start,
+        enabled_feeds={("test", MarketType.SPOT, "BTCUSDT"): frozenset({FeedType.CANDLE})},
+    )
+    await coordinator.recompute_exact_range(
+        instrument_id, start, end, frozenset({"candles", "funding", "open_interest"}), 1
+    )
+    before = await connection.fetchrow(
+        "SELECT features::text AS features,is_final FROM market_statistics "
+        "WHERE instrument_id=$1 AND duration_code='PT1H' AND start_time=$2",
+        instrument_id,
+        start,
+    )
+    assert before["is_final"] is True
+    assert json.loads(before["features"])["candles"]["high"] == "101"
+
+    assert (
+        await CandleBatchWriter().write(connection, [candle(0, "110", end + timedelta(minutes=1))])
+        == 1
+    )
+    await coordinator.recompute_exact_range(
+        instrument_id,
+        start,
+        start + timedelta(minutes=1),
+        frozenset({"candles", "funding", "open_interest"}),
+        1,
+    )
+    after = await connection.fetchrow(
+        "SELECT features::text AS features,is_final FROM market_statistics "
+        "WHERE instrument_id=$1 AND duration_code='PT1H' AND start_time=$2",
+        instrument_id,
+        start,
+    )
+    assert after["is_final"] is True
+    assert json.loads(after["features"])["candles"]["high"] == "110"
 
 
 @pytest.mark.database

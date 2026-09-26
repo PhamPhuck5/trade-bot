@@ -273,11 +273,12 @@ class Phase6TradeRuntime:
         ):
             self.pipelines.register(pipeline)
         enabled_feeds = {
-            MarketType(market.type): frozenset(
+            (spec.id, MarketType(market.type), symbol.upper()): frozenset(
                 FeedType(name) for name, feed in market.feeds.items() if feed.enabled
             )
             for spec in self.specs.values()
             for market in spec.markets
+            for symbol in market.symbols
         }
         self.coordinator = MarketStatisticsCoordinator(
             database,
@@ -385,7 +386,10 @@ class Phase6TradeRuntime:
         for spec in self.specs.values():
             await self.metadata.load_cached(spec.id)
             for market in spec.markets:
-                if not market.feeds.get("agg_trade") or not market.feeds["agg_trade"].enabled:
+                if not any(
+                    market.feeds.get(name) and market.feeds[name].enabled
+                    for name in ("agg_trade", "candle")
+                ):
                     continue
                 for symbol in market.symbols:
                     ids.append(
@@ -426,7 +430,14 @@ class Phase6TradeRuntime:
                     if start >= stop:
                         continue
                     try:
+                        enabled = self.coordinator.enabled_for_instrument(
+                            MarketType(instrument["market_type"]), instrument["exchange_symbol"]
+                        )
                         for data_type, planner in planners.items():
+                            if (data_type == "aggTrades" and FeedType.AGG_TRADE not in enabled) or (
+                                data_type == "klines" and FeedType.CANDLE not in enabled
+                            ):
+                                continue
                             items = await planner.plan(
                                 ArchivePlanRequest(
                                     instrument["id"],

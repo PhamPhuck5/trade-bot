@@ -163,11 +163,12 @@ async def test_uow_merges_dirty_ranges_from_the_locked_checkpoint(candle_db) -> 
             stream_key,
         )
     )
-    assert payload == {
-        "cursor": "second",
-        "statistics_dirty_generation": 2,
-        "statistics_dirty_v1": [{"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:02:00Z"}],
-    }
+    assert payload["cursor"] == "second"
+    assert payload["statistics_dirty_generation"] == 2
+    assert payload["statistics_dirty_v1"] == [
+        {"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:02:00Z"}
+    ]
+    assert [item["generation"] for item in payload["statistics_dirty_appends_v1"]] == [1, 2]
 
 
 @pytest.mark.database
@@ -202,6 +203,10 @@ async def test_uow_stale_incoming_dirty_payload_cannot_truncate_locked_range(
     )
     stale = {
         "cursor": "incoming",
+        "statistics_dirty_generation": 99,
+        "statistics_dirty_appends_v1": [
+            {"generation": 99, "start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:02:00Z"}
+        ],
         "statistics_dirty_v1": [{"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:02:00Z"}],
     }
 

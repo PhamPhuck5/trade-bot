@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 DIRTY_KEY = "statistics_dirty_v1"
+APPENDS_KEY = "statistics_dirty_appends_v1"
+GENERATION_KEY = "statistics_dirty_generation"
 DEFAULT_MAX_RANGES = 32
 _INVALID = "checkpoint_statistics_dirty_invalid"
 
@@ -71,6 +73,50 @@ def clear_dirty_through(checkpoint: Mapping[str, object], through: datetime) -> 
             else item
         )
     return _with_ranges(checkpoint, tuple(remaining))
+
+
+def append_dirty_range(
+    checkpoint: Mapping[str, object], start: datetime, end: datetime
+) -> dict[str, object]:
+    """Record an append separately so a concurrent overlap survives prefix clearing."""
+    result = add_dirty_range(checkpoint, start, end)
+    generation = result.get(GENERATION_KEY, 0)
+    if type(generation) is not int or generation < 0:
+        raise ValueError(_INVALID)
+    appends = result.get(APPENDS_KEY, [])
+    if not isinstance(appends, list):
+        raise ValueError(_INVALID)
+    result[GENERATION_KEY] = generation + 1
+    result[APPENDS_KEY] = [
+        *appends,
+        {"generation": generation + 1, "start": _encode_utc(start), "end": _encode_utc(end)},
+    ]
+    return result
+
+
+def clear_processed_snapshot(
+    checkpoint: Mapping[str, object], snapshot_generation: int, through: datetime
+) -> dict[str, object]:
+    """Clear the processed prefix, then restore appends made after its snapshot."""
+    result = clear_dirty_through(checkpoint, through)
+    appends = checkpoint.get(APPENDS_KEY, [])
+    if not isinstance(appends, list):
+        raise ValueError(_INVALID)
+    remaining = []
+    for entry in appends:
+        if not isinstance(entry, Mapping) or type(entry.get("generation")) is not int:
+            raise ValueError(_INVALID)
+        generation = entry["generation"]
+        if generation > snapshot_generation:
+            start = _parse_utc(entry.get("start"))
+            end = _parse_utc(entry.get("end"))
+            result = add_dirty_range(result, start, end)
+            remaining.append(dict(entry))
+    if remaining:
+        result[APPENDS_KEY] = remaining
+    else:
+        result.pop(APPENDS_KEY, None)
+    return result
 
 
 def _coalesce(

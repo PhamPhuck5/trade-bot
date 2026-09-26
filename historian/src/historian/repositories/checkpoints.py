@@ -12,7 +12,13 @@ from typing import Protocol
 import asyncpg
 
 from historian.domain.market import FeedType, MarketRecord
-from historian.statistics.dirty import DIRTY_KEY, read_dirty_ranges
+from historian.statistics.dirty import (
+    APPENDS_KEY,
+    DIRTY_KEY,
+    GENERATION_KEY,
+    append_dirty_range,
+    read_dirty_ranges,
+)
 
 
 class CheckpointError(RuntimeError):
@@ -159,7 +165,7 @@ class IngestionUnitOfWork:
                     {
                         key: value
                         for key, value in batch.checkpoint.checkpoint.items()
-                        if key != DIRTY_KEY
+                        if key not in {DIRTY_KEY, APPENDS_KEY, GENERATION_KEY}
                     }
                 )
                 if (
@@ -167,13 +173,7 @@ class IngestionUnitOfWork:
                     and batch.dirty_start is not None
                     and batch.dirty_end is not None
                 ):
-                    from historian.statistics.dirty import add_dirty_range
-
-                    checkpoint = add_dirty_range(checkpoint, batch.dirty_start, batch.dirty_end)
-                    generation = checkpoint.get("statistics_dirty_generation", 0)
-                    if type(generation) is not int:
-                        raise CheckpointError("checkpoint_statistics_dirty_invalid")
-                    checkpoint["statistics_dirty_generation"] = generation + 1
+                    checkpoint = append_dirty_range(checkpoint, batch.dirty_start, batch.dirty_end)
                 effective = CanonicalBatch(
                     batch.stream_key,
                     batch.instrument_id,
