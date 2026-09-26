@@ -477,7 +477,7 @@ class Phase6TradeRuntime:
                 self.statistics,
                 retention=self.retention,
                 bootstrap_start=self.settings.bootstrap_start,
-                planner=planners["aggTrades"],
+                planner=planners.get("aggTrades"),
                 imports=self.imports,
                 health=self.readiness,
                 market_statistics=self.coordinator,

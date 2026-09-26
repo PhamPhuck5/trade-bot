@@ -35,3 +35,11 @@ The existing runtime class retains its `Phase6TradeRuntime` name for API compati
 - Ancestors fold complete child sets through the accepted candle/funding/OI accumulators. Incomplete child sets rebuild from retained raw rows. Namespace frontiers come from durable raw/query progress, so an old-minute correction retains settled parent finality.
 - Enabled feeds are keyed by provider, market and symbol, then combined by instrument for uniform statistics. Candle-only instruments enter archive planning and dirty statistics reconciliation.
 - Follow-up verification from `historian/` against the same isolated local PostgreSQL fixture: Phase-07 unit 148 passed; Phase-07 integration 45 passed; Ruff format/check and mypy (74 source files) exited 0. The focused coordinator/candle/EOL/composition subset passed 38 tests.
+
+## Final cross-task fix wave
+
+- OI PT1M uses the containing five-minute slot end as its durable query cutoff. A closed slot terminalizes all five minute rows; the current slot remains provisional.
+- OI as-of selects the canonical winner in the prior slot using source priority before carrying it into later minutes.
+- Parent folds compute OI expected counts from complete five-minute slots and derive field availability from folded features. Nullable candle fields therefore remain unavailable if any observed child is incomplete.
+- Candle-only archive planning passes an optional trade planner to retention expansion, so archive planning and the rebuild pass both run.
+- Focused regressions cover these four blockers. From `historian/`, the expanded Phase-07 unit/composition gate passed 156 tests; the exact Phase-07 integration gate passed 45 tests against the isolated PostgreSQL fixture; additional EOL/lifespan/runtime gate passed 19 tests. Ruff check and format check passed; mypy checked 74 source files with no issues.

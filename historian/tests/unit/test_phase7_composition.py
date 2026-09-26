@@ -146,3 +146,61 @@ async def test_same_market_providers_keep_instrument_feed_scope_and_candle_only_
     await runtime.plan_archives()
     assert (2, "klines") in planned
     assert (2, "aggTrades") not in planned
+
+
+@pytest.mark.asyncio
+async def test_candle_only_archive_planning_runs_retention_expansion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configuration = load_provider_configuration(Path(__file__).parents[2] / "providers.phase7.json")
+    original = configuration.providers[0]
+    spot = original.markets[0]
+    configuration = replace(
+        configuration,
+        providers=(
+            replace(original, markets=(replace(spot, feeds={"candle": spot.feeds["candle"]}),)),
+        ),
+    )
+    runtime = Phase6TradeRuntime(
+        Database("postgresql://unused", min_size=1, max_size=1, command_timeout=1),
+        configuration,
+        Settings(
+            database_url="postgresql://unused",
+            api_key="unused",
+            provider_config_path=Path("unused"),
+            mcp_allowed_hosts=("localhost",),
+        ),
+        ReadinessRegistry(recovery_stable_seconds=0),
+    )
+    planned: list[str] = []
+    rebuilt: list[object] = []
+
+    class Planner:
+        async def plan(self, request):
+            planned.append(request.data_type)
+            return ()
+
+    class Rebuilder:
+        def __init__(self, *args: object, planner: object, **kwargs: object) -> None:
+            rebuilt.append(planner)
+
+        async def run_once(self, at: object) -> int:
+            return 0
+
+    async def instruments():
+        return (
+            {"id": 1, "market_type": "spot", "exchange_symbol": "BTCUSDT", "onboard_time": None},
+        )
+
+    @asynccontextmanager
+    async def resources():
+        yield {"klines": Planner()}, None, None
+
+    monkeypatch.setattr("historian.runtime.trade_runtime.RetentionExpansionRebuilder", Rebuilder)
+    runtime._instruments = instruments  # type: ignore[method-assign]
+    runtime.archive_resources = resources  # type: ignore[method-assign]
+
+    await runtime.plan_archives()
+
+    assert planned and set(planned) == {"klines"}
+    assert rebuilt == [None]

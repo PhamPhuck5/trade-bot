@@ -32,12 +32,17 @@ from historian.statistics.candles import (
     expected_candle_count,
     fold_candle_children,
 )
+from historian.statistics.candles import (
+    _field_availability as candle_field_availability,
+)
 from historian.statistics.dirty import clear_processed_snapshot, read_dirty_ranges
 from historian.statistics.sparse import (
     FundingAccumulator,
     FundingSchedule,
     FundingScheduleResolver,
     OpenInterestAccumulator,
+    _funding_field_availability,
+    _open_interest_field_availability,
     build_funding_namespace,
     build_open_interest_namespace,
     select_oi_slots,
@@ -258,6 +263,21 @@ class MarketStatisticsCoordinator:
             features = oi_accumulator.finish(bucket.end)
         coverage = tuple(item.coverage for item in children)
         terminal = all(item.terminal for item in coverage)
+        expected_counts = tuple(item.expected_count for item in coverage)
+        if namespace == "open_interest" and child_duration is DurationCode.PT1M:
+            expected_count = sum(
+                all(
+                    child.coverage.state is not CoverageState.UNAVAILABLE
+                    for child in children[i : i + 5]
+                )
+                and max(child.source_cutoff for child in children[i : i + 5])
+                >= children[i + 4].bucket.end
+                for i in range(0, len(children), 5)
+            )
+        elif all(value is not None for value in expected_counts):
+            expected_count = sum(cast(tuple[int, ...], expected_counts))
+        else:
+            expected_count = None
         state = (
             CoverageState.COMPLETE
             if all(item.state is CoverageState.COMPLETE for item in coverage)
@@ -267,7 +287,33 @@ class MarketStatisticsCoordinator:
             if all(item.state is CoverageState.UNAVAILABLE for item in coverage)
             else CoverageState.SPARSE
         )
-        expected_counts = tuple(item.expected_count for item in coverage)
+        if namespace == "open_interest" and state is not CoverageState.UNAVAILABLE:
+            state = (
+                CoverageState.PARTIAL
+                if any(item.state is CoverageState.PARTIAL for item in coverage)
+                else CoverageState.PROVISIONAL
+                if not terminal
+                else CoverageState.COMPLETE
+                if expected_count == sum(item.observed_count for item in coverage)
+                else CoverageState.SPARSE
+            )
+        field_availability = (
+            candle_field_availability(cast(CandleFeatures, features))
+            if namespace == "candles"
+            else _funding_field_availability(cast(FundingFeatures, features))
+            if namespace == "funding"
+            else _open_interest_field_availability(cast(OpenInterestFeatures, features))
+        )
+        reason_codes = tuple(sorted({reason for item in coverage for reason in item.reason_codes}))
+        if namespace == "open_interest":
+            if state is CoverageState.COMPLETE:
+                reason_codes = ()
+            elif state is CoverageState.SPARSE:
+                reason_codes = ("missing_open_interest_slots",)
+            elif state is CoverageState.PROVISIONAL:
+                reason_codes = ("source_range_open",)
+            elif state is CoverageState.PARTIAL:
+                reason_codes = ("missing_open_interest_slots", "repairable_gap")
         return NamespaceWrite(
             instrument_id,
             namespace,
@@ -278,9 +324,7 @@ class MarketStatisticsCoordinator:
             NamespaceCoverage(
                 state,
                 terminal,
-                sum(cast(tuple[int, ...], expected_counts))
-                if all(value is not None for value in expected_counts)
-                else None,
+                expected_count,
                 sum(item.observed_count for item in coverage),
                 sum(item.raw_input_count for item in coverage),
                 tuple(sorted({gap for item in coverage for gap in item.gap_ids})),
@@ -294,11 +338,8 @@ class MarketStatisticsCoordinator:
                         }
                     )
                 ),
-                {
-                    field: any(item.field_availability.get(field, False) for item in coverage)
-                    for field in {field for item in coverage for field in item.field_availability}
-                },
-                tuple(sorted({reason for item in coverage for reason in item.reason_codes})),
+                field_availability,
+                reason_codes,
             ),
         )
 
@@ -399,7 +440,10 @@ class MarketStatisticsCoordinator:
                 else:
                     prior_oi = await self._oi.latest_before(instrument_id, bucket.end)
                     frontier = prior_oi.sample_time if prior_oi else bucket.start
-            cutoff = min(bucket.end, frontier)
+            cutoff_end = bucket.end
+            if namespace == "open_interest" and bucket.duration is DurationCode.PT1M:
+                cutoff_end = _EPOCH + ((bucket.start - _EPOCH) // _SLOT + 1) * _SLOT
+            cutoff = min(cutoff_end, frontier)
         context = NamespaceBuildContext(
             instrument_id,
             bucket,
@@ -457,7 +501,24 @@ class MarketStatisticsCoordinator:
         raw = await self._oi.read_range(instrument_id, slot_start, slot_end)
         selected = select_oi_slots(raw, slot_start, slot_end)
         oi_rows = tuple(row for row in selected if bucket.start <= row.sample_time < bucket.end)
-        oi_prior = await self._oi.latest_before(instrument_id, bucket.start)
+        latest_prior = await self._oi.latest_before(instrument_id, bucket.start)
+        oi_prior = None
+        while latest_prior is not None:
+            prior_slot = _EPOCH + ((latest_prior.sample_time - _EPOCH) // _SLOT) * _SLOT
+            prior_raw = (
+                raw
+                if prior_slot == slot_start
+                else await self._oi.read_range(instrument_id, prior_slot, prior_slot + _SLOT)
+            )
+            prior_selected = select_oi_slots(
+                prior_raw,
+                prior_slot,
+                prior_slot + _SLOT,
+            )
+            if prior_selected and prior_selected[0].sample_time < bucket.start:
+                oi_prior = prior_selected[0]
+                break
+            latest_prior = await self._oi.latest_before(instrument_id, prior_slot)
         if not active and applicable:
             context = replace(context, active_end=active_start)
         write = build_open_interest_namespace(
