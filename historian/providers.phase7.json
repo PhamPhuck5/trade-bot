@@ -1,0 +1,34 @@
+{
+  "config_version": 1,
+  "providers": [
+    {
+      "id": "binance_primary",
+      "adapter": "binance",
+      "enabled": true,
+      "required_for_ready": true,
+      "environment": "production",
+      "disconnect_grace_seconds": 30,
+      "credential_env": {},
+      "markets": [
+        {
+          "type": "spot",
+          "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
+          "feeds": {
+            "agg_trade": {"enabled": true, "required_for_ready": true, "max_lag_seconds": 30, "poll_seconds": null},
+            "candle": {"enabled": true, "required_for_ready": true, "max_lag_seconds": 150, "poll_seconds": null}
+          }
+        },
+        {
+          "type": "usd_m_perpetual",
+          "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
+          "feeds": {
+            "agg_trade": {"enabled": true, "required_for_ready": true, "max_lag_seconds": 30, "poll_seconds": null},
+            "candle": {"enabled": true, "required_for_ready": true, "max_lag_seconds": 150, "poll_seconds": null},
+            "funding": {"enabled": true, "required_for_ready": false, "max_lag_seconds": 32400, "poll_seconds": 300},
+            "open_interest": {"enabled": true, "required_for_ready": false, "max_lag_seconds": 180, "poll_seconds": 60}
+          }
+        }
+      ]
+    }
+  ]
+}

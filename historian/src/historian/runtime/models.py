@@ -37,6 +37,7 @@ class StreamRequirement:
     required_for_ready: bool
     max_lag_seconds: int
     disconnect_grace_seconds: int
+    poll_seconds: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

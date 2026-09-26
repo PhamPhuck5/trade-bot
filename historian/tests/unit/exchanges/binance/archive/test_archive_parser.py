@@ -1,6 +1,7 @@
+import stat
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import pytest
 
@@ -54,6 +55,79 @@ def test_parser_rejects_unsafe_members(tmp_path: Path) -> None:
                 received_time=datetime.now(UTC),
             )
         )
+
+
+def test_parser_rejects_standard_unix_symlink_member(tmp_path: Path) -> None:
+    zip_path = tmp_path / "BTCUSDT-aggTrades-2025-01-02.zip"
+    member = ZipInfo("BTCUSDT-aggTrades-2025-01-02.csv")
+    member.create_system = 3
+    member.external_attr = (stat.S_IFLNK | 0o777) << 16
+    with ZipFile(zip_path, "w") as archive:
+        archive.writestr(member, "1,100,2,1,2,1735776000000000,True,True\n")
+
+    with pytest.raises(SourceContractError) as caught:
+        list(
+            iter_archive_agg_trades(
+                VerifiedArchive(zip_path, "0" * 64, zip_path.stat().st_size),
+                _archive(path=zip_path),
+                received_time=datetime.now(UTC),
+            )
+        )
+
+    assert caught.value.code == "archive_members_invalid"
+
+
+def test_parser_rejects_extra_non_directory_member(tmp_path: Path) -> None:
+    zip_path = tmp_path / "BTCUSDT-aggTrades-2025-01-02.zip"
+    with ZipFile(zip_path, "w") as archive:
+        archive.writestr(
+            "BTCUSDT-aggTrades-2025-01-02.csv",
+            "1,100,2,1,2,1735776000000000,True,True\n",
+        )
+        archive.writestr("README.txt", "unexpected")
+
+    with pytest.raises(SourceContractError) as caught:
+        list(
+            iter_archive_agg_trades(
+                VerifiedArchive(zip_path, "0" * 64, zip_path.stat().st_size),
+                _archive(path=zip_path),
+                received_time=datetime.now(UTC),
+            )
+        )
+
+    assert caught.value.code == "archive_members_invalid"
+
+
+def test_parser_rejects_encrypted_member_before_opening_it(tmp_path: Path) -> None:
+    zip_path = tmp_path / "BTCUSDT-aggTrades-2025-01-02.zip"
+    with ZipFile(zip_path, "w") as archive:
+        archive.writestr(
+            "BTCUSDT-aggTrades-2025-01-02.csv",
+            "1,100,2,1,2,1735776000000000,True,True\n",
+        )
+    _mark_member_encrypted(zip_path)
+
+    with pytest.raises(SourceContractError) as caught:
+        list(
+            iter_archive_agg_trades(
+                VerifiedArchive(zip_path, "0" * 64, zip_path.stat().st_size),
+                _archive(path=zip_path),
+                received_time=datetime.now(UTC),
+            )
+        )
+
+    assert caught.value.code == "archive_encrypted"
+
+
+def _mark_member_encrypted(path: Path) -> None:
+    contents = bytearray(path.read_bytes())
+    for signature, flag_offset in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+        header = contents.find(signature)
+        assert header >= 0
+        offset = header + flag_offset
+        flags = int.from_bytes(contents[offset : offset + 2], "little") | 0x1
+        contents[offset : offset + 2] = flags.to_bytes(2, "little")
+    path.write_bytes(contents)
 
 
 @pytest.mark.parametrize(

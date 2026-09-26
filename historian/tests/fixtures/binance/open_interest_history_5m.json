@@ -1,0 +1,14 @@
+[
+  {
+    "symbol": "BTCUSDT",
+    "sumOpenInterest": "12340.100",
+    "sumOpenInterestValue": "1172309500.25",
+    "timestamp": 1767225600000
+  },
+  {
+    "symbol": "BTCUSDT",
+    "sumOpenInterest": "12345.678",
+    "sumOpenInterestValue": "1172839410.50",
+    "timestamp": 1767225900000
+  }
+]

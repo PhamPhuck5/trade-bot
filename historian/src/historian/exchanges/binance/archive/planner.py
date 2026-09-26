@@ -10,6 +10,10 @@ from typing import Protocol
 from historian.domain.market import MarketType
 from historian.domain.statistics import DurationCode, bucket_for
 from historian.exchanges.binance.archive.catalog import ArchiveObject, ArchivePeriodKind
+from historian.exchanges.binance.archive.selection import (
+    AdaptiveArchiveSelector,
+    ArchiveSelectionRequest,
+)
 from historian.exchanges.errors import SourceContractError
 from historian.statistics.retention import StatisticsRetentionPolicy
 
@@ -38,6 +42,7 @@ class ArchivePlanRequest:
     purpose: ArchivePurpose
     feature_schema_version: int
     retention: StatisticsRetentionPolicy
+    data_type: str = "aggTrades"
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,60 +95,32 @@ class ArchivePlanner:
         planning_state: ArchivePlanningState | None = None,
     ) -> None:
         self._catalog = catalog
-        self._monthly_archive_max_bytes = monthly_archive_max_bytes
+        self._selector = AdaptiveArchiveSelector(
+            monthly_archive_max_bytes=monthly_archive_max_bytes
+        )
         self._planning_state = planning_state
 
     async def plan(self, request: ArchivePlanRequest) -> tuple[ArchivePlanItem, ...]:
         start = _aligned_day(request.start)
         end = _aligned_day(request.end)
-        now = _require_utc(request.now)
+        _require_utc(request.now)
         if end < start:
             raise SourceContractError("archive_plan_invalid_range")
         request.retention.validate()
-
-        closed_end = min(end, now.replace(hour=0, minute=0, second=0, microsecond=0))
         items: list[ArchivePlanItem] = []
-        cursor = start
-        while cursor < closed_end:
-            month_end = _next_month(cursor.replace(day=1))
-            is_complete_month = (
-                request.purpose is ArchivePurpose.COLD_BOOTSTRAP
-                and cursor.day == 1
-                and month_end <= closed_end
-            )
-            if is_complete_month:
-                monthly = await self._catalog.monthly(
-                    instrument_id=request.instrument_id,
-                    market_type=request.market_type,
-                    exchange_symbol=request.exchange_symbol,
-                    month=cursor,
-                )
-                if (
-                    monthly is not None
-                    and monthly.content_length is not None
-                    and monthly.content_length <= self._monthly_archive_max_bytes
-                ):
-                    item = await self._item(monthly, request)
-                    if item is not None:
-                        items.append(item)
-                    cursor = month_end
-                    continue
-                daily_end = month_end
-            else:
-                daily_end = min(month_end, closed_end)
-
-            while cursor < daily_end:
-                daily = await self._catalog.daily(
-                    instrument_id=request.instrument_id,
-                    market_type=request.market_type,
-                    exchange_symbol=request.exchange_symbol,
-                    day=cursor,
-                )
-                if daily is not None:
-                    item = await self._item(daily, request)
-                    if item is not None:
-                        items.append(item)
-                cursor += timedelta(days=1)
+        archives = await self._selector.select(
+            _BoundTradeArchiveCatalog(self._catalog, request),
+            ArchiveSelectionRequest(
+                start=request.start,
+                end=request.end,
+                now=request.now,
+                rolling=request.purpose is not ArchivePurpose.COLD_BOOTSTRAP,
+            ),
+        )
+        for archive in archives:
+            item = await self._item(archive, request)
+            if item is not None:
+                items.append(item)
 
         items.sort(key=lambda item: (item.archive.period_start, item.archive.period_kind))
         return tuple(items)
@@ -159,6 +136,8 @@ class ArchivePlanner:
             request.now,
             request.retention,
         )
+        if archive.data_type == "klines":
+            desired = tuple(duration for duration in desired if duration is DurationCode.PT1M)
         purpose = request.purpose
         if self._planning_state is not None:
             snapshot = await self._planning_state.inspect(
@@ -180,6 +159,28 @@ class ArchivePlanner:
                 if not desired:
                     return None
         return ArchivePlanItem(archive=archive, purpose=purpose, desired_durations=desired)
+
+
+class _BoundTradeArchiveCatalog:
+    def __init__(self, catalog: ArchiveCatalog, request: ArchivePlanRequest) -> None:
+        self._catalog = catalog
+        self._request = request
+
+    async def daily(self, day: datetime) -> ArchiveObject | None:
+        return await self._catalog.daily(
+            instrument_id=self._request.instrument_id,
+            market_type=self._request.market_type,
+            exchange_symbol=self._request.exchange_symbol,
+            day=day,
+        )
+
+    async def monthly(self, month: datetime) -> ArchiveObject | None:
+        return await self._catalog.monthly(
+            instrument_id=self._request.instrument_id,
+            market_type=self._request.market_type,
+            exchange_symbol=self._request.exchange_symbol,
+            month=month,
+        )
 
 
 def _desired_durations(
@@ -211,10 +212,3 @@ def _aligned_day(value: datetime) -> datetime:
     if value != value.replace(hour=0, minute=0, second=0, microsecond=0):
         raise SourceContractError("archive_period_must_be_utc_aligned")
     return value
-
-
-def _next_month(value: datetime) -> datetime:
-    return value.replace(
-        year=value.year + (value.month == 12),
-        month=1 if value.month == 12 else value.month + 1,
-    )

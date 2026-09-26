@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from types import MappingProxyType
 from typing import Final
@@ -57,6 +57,7 @@ _ENDPOINTS: Final = MappingProxyType(
         MarketType.USD_M_PERPETUAL: MappingProxyType(
             {
                 "exchange_info": "/fapi/v1/exchangeInfo",
+                "server_time": "/fapi/v1/time",
                 "agg_trade": "/fapi/v1/aggTrades",
                 "kline": "/fapi/v1/klines",
                 "funding": "/fapi/v1/fundingRate",
@@ -88,14 +89,6 @@ _INTERVAL_NAMES: Final = MappingProxyType(
 _OPEN_INTEREST_PERIODS: Final = MappingProxyType(
     {
         300: "5m",
-        900: "15m",
-        1_800: "30m",
-        3_600: "1h",
-        7_200: "2h",
-        14_400: "4h",
-        21_600: "6h",
-        43_200: "12h",
-        86_400: "1d",
     }
 )
 
@@ -125,6 +118,15 @@ class BinanceRestClient:
     async def fetch_exchange_info(self) -> BinanceExchangeInfoPayload:
         raw = await self._request_json(self._path("exchange_info"), {})
         return decode_exchange_info(raw, self.market_type)
+
+    async def fetch_server_time(self) -> datetime:
+        raw = await self._request_json(self._path("server_time"), {})
+        if not isinstance(raw, Mapping):
+            raise SourceContractError("source_contract_error")
+        value = raw.get("serverTime")
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise SourceContractError("source_contract_error")
+        return utc_from_epoch(value, unit="milliseconds")
 
     async def iter_agg_trade_payloads(
         self,
@@ -304,6 +306,8 @@ class BinanceRestClient:
         source_symbol = _source_symbol(symbol)
         period = _open_interest_period(resolution_seconds)
         start_utc, end_utc = _half_open_range(start, end)
+        if end_utc <= require_utc(self._clock()) - timedelta(days=30):
+            raise SourceUnavailable("provider_history_unavailable")
         cursor_ms, end_inclusive_ms = _request_bounds(start_utc, end_utc)
         last_page_time_ms: int | None = None
         last_emitted_time_ms: int | None = None

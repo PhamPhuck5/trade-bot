@@ -1333,7 +1333,7 @@ async def test_binance_runtime_is_live_during_committed_catchup() -> None:
     assert set(candle_pipeline.live_records) == candle_pipeline.live_bindings
 
 
-def test_binance_runtime_rejects_polling_feed_before_opening_resources() -> None:
+def test_binance_runtime_accepts_polling_feed_without_opening_resources() -> None:
     pipelines = FeedPipelineRegistry()
     pipelines.register(FakeRuntimePipeline(FeedType.FUNDING))
     adapter, live_clients = runtime_adapter(pipelines)
@@ -1348,9 +1348,14 @@ def test_binance_runtime_rejects_polling_feed_before_opening_resources() -> None
         ),
     )
 
-    with pytest.raises(ProviderConfigError, match="^binance_live_feed_not_implemented$"):
-        adapter.build_runtime(spec, RedactedCredentials({}))
+    runtime = adapter.build_runtime(spec, RedactedCredentials({}))
 
+    assert len(runtime.requirements) == 1
+    requirement = runtime.requirements[0]
+    assert requirement.stream_key == "binance_primary:usd_m_perpetual:BTCUSDT:funding"
+    assert requirement.required_for_ready is False
+    assert requirement.max_lag_seconds == 30
+    assert requirement.poll_seconds == 60
     assert all(not client.sessions for client in live_clients.values())
 
 

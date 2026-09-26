@@ -64,7 +64,9 @@ class ArchiveClaim:
     attempt_count: int
     expected_sha256: str | None
     actual_sha256: str | None
+    row_count: int | None
     processed_through: datetime | None
+    completed_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,8 +98,6 @@ class ArchiveImportRepository:
                         content_length=EXCLUDED.content_length,
                         status=CASE WHEN archive_imports.status='completed'
                                     THEN 'stale' ELSE archive_imports.status END,
-                        completed_at=CASE WHEN archive_imports.status='completed'
-                                          THEN NULL ELSE archive_imports.completed_at END,
                         processed_through=CASE WHEN archive_imports.status='completed'
                                                THEN NULL ELSE archive_imports.processed_through END,
                         updated_at=clock_timestamp()
@@ -116,10 +116,19 @@ class ArchiveImportRepository:
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError) as error:
             raise ArchiveImportError("archive_persistence_error") from error
 
-    async def claim_due(self, now: datetime, limit: int = 1) -> tuple[ArchiveClaim, ...]:
+    async def claim_due(
+        self,
+        now: datetime,
+        limit: int = 1,
+        *,
+        data_type: str = "aggTrades",
+        resolution: str = "",
+    ) -> tuple[ArchiveClaim, ...]:
         _require_utc(now, "invalid_archive_claim_time")
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
             raise ArchiveImportError("invalid_archive_claim_limit")
+        if (data_type, resolution) not in {("aggTrades", ""), ("klines", "1m")}:
+            raise ArchiveImportError("invalid_archive_claim_identity")
         try:
             async with self._pool.acquire() as connection, connection.transaction():
                 rows = await connection.fetch(
@@ -129,6 +138,7 @@ class ArchiveImportRepository:
                         FROM archive_imports
                         WHERE status IN ('pending','failed','stale')
                           AND (next_attempt_at IS NULL OR next_attempt_at <= $1)
+                          AND data_type=$3 AND resolution=$4
                         ORDER BY period_start,created_at,id
                         FOR UPDATE SKIP LOCKED
                         LIMIT $2
@@ -147,10 +157,36 @@ class ArchiveImportRepository:
                     """,
                     now,
                     limit,
+                    data_type,
+                    resolution,
                 )
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError) as error:
             raise ArchiveImportError("archive_persistence_error") from error
         return tuple(_claim(row) for row in rows)
+
+    async def restore_completed_if_unchanged(
+        self,
+        connection: asyncpg.Connection,
+        claim_id: UUID,
+        actual_sha256: str,
+    ) -> bool:
+        """Complete a re-registered source without replay when its durable facts still exist."""
+        _require_uuid(claim_id)
+        checksum = _require_sha256(actual_sha256)
+        changed = await connection.fetchval(
+            """
+            UPDATE archive_imports
+            SET status='completed',processed_through=period_end,
+                next_attempt_at=NULL,last_error=NULL,completed_at=clock_timestamp(),
+                updated_at=clock_timestamp()
+            WHERE id=$1 AND status='downloading' AND actual_sha256=$2
+              AND row_count IS NOT NULL AND completed_at IS NOT NULL
+            RETURNING true
+            """,
+            claim_id,
+            checksum,
+        )
+        return changed is True
 
     async def mark_verified(
         self,
@@ -168,7 +204,9 @@ class ArchiveImportRepository:
             """
             UPDATE archive_imports
             SET status='verified',expected_sha256=$2,actual_sha256=$3,
-                content_length=$4,updated_at=clock_timestamp()
+                content_length=$4,row_count=NULL,min_event_time=NULL,max_event_time=NULL,
+                first_native_sequence=NULL,last_native_sequence=NULL,processed_through=NULL,
+                completed_at=NULL,updated_at=clock_timestamp()
             WHERE id=$1 AND status='downloading'
             RETURNING 1
             """,
@@ -436,7 +474,9 @@ def _claim(row: asyncpg.Record) -> ArchiveClaim:
         attempt_count=row["attempt_count"],
         expected_sha256=row["expected_sha256"],
         actual_sha256=row["actual_sha256"],
+        row_count=row["row_count"],
         processed_through=row["processed_through"],
+        completed_at=row["completed_at"],
     )
 
 
@@ -445,7 +485,10 @@ def _validate_registration(registration: ArchiveRegistration) -> None:
         raise ArchiveImportError("invalid_archive_registration")
     if isinstance(registration.instrument_id, bool) or registration.instrument_id <= 0:
         raise ArchiveImportError("invalid_archive_registration")
-    if registration.data_type != "aggTrades" or registration.resolution != "":
+    if (registration.data_type, registration.resolution) not in {
+        ("aggTrades", ""),
+        ("klines", "1m"),
+    }:
         raise ArchiveImportError("invalid_archive_registration")
     if not isinstance(registration.period_kind, ArchivePeriodKind):
         raise ArchiveImportError("invalid_archive_registration")

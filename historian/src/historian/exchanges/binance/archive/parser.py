@@ -5,7 +5,9 @@ from __future__ import annotations
 import csv
 import io
 import posixpath
+import stat
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from itertools import chain
 from pathlib import Path
@@ -26,24 +28,8 @@ def iter_archive_agg_trades(
     *,
     received_time: datetime,
 ) -> Iterator[AggTrade]:
-    expected_zip = Path(archive.source_url).name
-    expected_csv = expected_zip[:-4] + ".csv" if expected_zip.lower().endswith(".zip") else ""
-    with ZipFile(verified.path) as container:
-        members = [item for item in container.infolist() if not item.is_dir()]
-        if any(item.external_attr & 0xF000 == 0xA000 for item in members):
-            raise SourceContractError("archive_members_invalid")
-        if any(not _safe_path(item.filename) for item in members):
-            raise SourceContractError("archive_members_invalid")
-        safe = [item for item in members if item.filename.lower().endswith(".csv")]
-        if len(safe) != 1 or safe[0].filename != expected_csv:
-            raise SourceContractError("archive_members_invalid")
-        item = safe[0]
-        if item.flag_bits & 0x1:
-            raise SourceContractError("archive_encrypted")
-        try:
-            stream = container.open(item, "r")
-            text = io.TextIOWrapper(stream, encoding="utf-8", newline="")
-            reader = csv.reader(text)
+    try:
+        with _archive_csv_reader(verified, archive) as reader:
             first = next(reader, None)
             if first is None:
                 return
@@ -58,11 +44,32 @@ def iter_archive_agg_trades(
                     raise SourceContractError("archive_rows_not_strictly_ordered")
                 previous = key
                 yield trade
-        except (csv.Error, UnicodeError, ValueError, IndexError, KeyError):
-            raise SourceContractError("archive_row_invalid") from None
-        finally:
-            if "text" in locals():
-                text.close()
+    except (csv.Error, UnicodeError, ValueError, IndexError, KeyError):
+        raise SourceContractError("archive_row_invalid") from None
+
+
+@contextmanager
+def _archive_csv_reader(
+    verified: VerifiedArchive,
+    archive: ArchiveObject,
+) -> Iterator[Iterator[list[str]]]:
+    expected_zip = Path(archive.source_url).name
+    expected_csv = expected_zip[:-4] + ".csv" if expected_zip.lower().endswith(".zip") else ""
+    with ZipFile(verified.path) as container:
+        members = [item for item in container.infolist() if not item.is_dir()]
+        if len(members) != 1:
+            raise SourceContractError("archive_members_invalid")
+        item = members[0]
+        unix_mode = item.external_attr >> 16
+        if stat.S_ISLNK(unix_mode):
+            raise SourceContractError("archive_members_invalid")
+        if not _safe_path(item.filename) or item.filename != expected_csv:
+            raise SourceContractError("archive_members_invalid")
+        if item.flag_bits & 0x1:
+            raise SourceContractError("archive_encrypted")
+        with container.open(item, "r") as stream:
+            with io.TextIOWrapper(stream, encoding="utf-8", newline="") as text:
+                yield csv.reader(text)
 
 
 def _safe_path(name: str) -> bool:

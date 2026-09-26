@@ -1,4 +1,4 @@
-"""Canonical duration codes and UTC-aligned statistics buckets."""
+"""Canonical value objects for UTC-aligned market statistics."""
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -15,6 +15,22 @@ class DurationCode(StrEnum):
     P1W = "P1W"
     P1M = "P1M"
     P1Y = "P1Y"
+
+
+class CoverageState(StrEnum):
+    COMPLETE = "complete"
+    PARTIAL = "partial"
+    MISSING = "missing"
+    SPARSE = "sparse"
+    UNAVAILABLE = "unavailable"
+    PROVISIONAL = "provisional"
+
+
+class AsOfAvailability(StrEnum):
+    OBSERVED = "observed"
+    CARRIED = "carried"
+    MISSING = "missing"
+    UNAVAILABLE = "unavailable"
 
 
 DIRECT_PARENTS: Mapping[DurationCode, tuple[DurationCode, ...]] = {
@@ -75,6 +91,85 @@ class TradeNamespaceWrite:
     source_cutoff: datetime
     features: TradeFeatures
     coverage: TradeCoverage
+
+
+@dataclass(frozen=True, slots=True)
+class NamespaceCoverage:
+    state: CoverageState
+    terminal: bool
+    expected_count: int | None
+    observed_count: int
+    raw_input_count: int
+    gap_ids: tuple[str, ...]
+    sources: tuple[str, ...]
+    native_resolutions_seconds: tuple[int, ...]
+    field_availability: Mapping[str, bool]
+    reason_codes: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CandleFeatures:
+    open: Decimal | None
+    high: Decimal | None
+    low: Decimal | None
+    close: Decimal | None
+    base_volume: Decimal
+    quote_volume: Decimal | None
+    trade_count: int | None
+    taker_buy_base_volume: Decimal | None
+    taker_buy_quote_volume: Decimal | None
+    observed_candles: int
+    expected_candles: int
+
+
+@dataclass(frozen=True, slots=True)
+class FundingFeatures:
+    count: int
+    first_rate: Decimal | None
+    first_time: datetime | None
+    last_rate: Decimal | None
+    last_time: datetime | None
+    min_rate: Decimal | None
+    max_rate: Decimal | None
+    mean_rate: Decimal | None
+    sum_rate: Decimal
+    last_rate_asof_end: Decimal | None
+    last_time_asof_end: datetime | None
+    age_seconds: int | None
+    availability: AsOfAvailability
+
+
+@dataclass(frozen=True, slots=True)
+class OpenInterestFeatures:
+    count: int
+    first_value: Decimal | None
+    first_time: datetime | None
+    last_value: Decimal | None
+    last_time: datetime | None
+    min_value: Decimal | None
+    max_value: Decimal | None
+    mean_value: Decimal | None
+    absolute_change: Decimal | None
+    relative_change: Decimal | None
+    last_value_asof_end: Decimal | None
+    last_time_asof_end: datetime | None
+    age_seconds: int | None
+    availability: AsOfAvailability
+    sum_value: Decimal = Decimal(0)
+
+
+FeatureValue = CandleFeatures | FundingFeatures | OpenInterestFeatures
+
+
+@dataclass(frozen=True, slots=True)
+class NamespaceWrite:
+    instrument_id: int
+    namespace: Literal["candles", "funding", "open_interest"]
+    bucket: Bucket
+    feature_schema_version: int
+    source_cutoff: datetime
+    features: FeatureValue
+    coverage: NamespaceCoverage
 
 
 def bucket_for(duration: DurationCode, instant: datetime) -> Bucket:

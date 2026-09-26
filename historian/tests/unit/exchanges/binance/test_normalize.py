@@ -232,6 +232,37 @@ def test_current_open_interest_has_lower_priority(utc):
     assert (record.source_priority, record.open_interest_value) == (10, None)
 
 
+def test_task4_sparse_fixtures_keep_explicit_millisecond_times(load_json, utc):
+    funding_rows = load_json("binance/funding_history.json")
+    current_raw = load_json("binance/open_interest_current.json")
+    history_rows = load_json("binance/open_interest_history_5m.json")
+
+    funding = normalize_funding(
+        decode_rest_funding(funding_rows[0]),
+        instrument_id=7,
+        source="funding_rate_rest",
+        received_time=utc("2026-01-02T00:00:00Z"),
+    )
+    current = normalize_open_interest(
+        decode_rest_open_interest(current_raw, historical=False),
+        instrument_id=7,
+        resolution_seconds=60,
+        source="current_poll",
+        received_time=utc("2026-01-02T00:00:00Z"),
+    )
+    historical = normalize_open_interest(
+        decode_rest_open_interest(history_rows[0], historical=True),
+        instrument_id=7,
+        resolution_seconds=300,
+        source="historical_rest",
+        received_time=utc("2026-01-02T00:00:00Z"),
+    )
+
+    assert funding.funding_time == utc("2026-01-01T00:00:00Z")
+    assert current.sample_time == utc("2026-01-01T00:01:00.123Z")
+    assert historical.sample_time == utc("2026-01-01T00:00:00Z")
+
+
 def test_rest_agg_trade_decoder_discards_only_endpoint_envelope(load_json):
     payload = decode_rest_agg_trade(load_json("binance/spot_agg_trade.json"))
     assert payload.aggregate_id == 26129

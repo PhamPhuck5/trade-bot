@@ -559,3 +559,53 @@ async def test_recent_source_rejects_missing_market_and_unsupported_market_feed(
                     feed_type=FeedType.FUNDING,
                 )
             ]
+
+
+@pytest.mark.asyncio
+async def test_open_interest_history_rejects_non_native_resolution() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise AssertionError("invalid resolution must fail before HTTP")
+
+    client, http_client = rest_client(handler, market_type=MarketType.USD_M_PERPETUAL)
+    async with http_client:
+        with pytest.raises(SourceContractError, match="^unsupported_resolution$"):
+            _ = [
+                row
+                async for row in client.iter_open_interest_payloads(
+                    symbol="BTCUSDT",
+                    start=utc("2026-01-01T00:00:00Z"),
+                    end=utc("2026-01-01T01:00:00Z"),
+                    resolution_seconds=900,
+                )
+            ]
+
+
+@pytest.mark.asyncio
+async def test_open_interest_history_outside_provider_window_is_terminal() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise AssertionError("unavailable history must fail before HTTP")
+
+    client, http_client = rest_client(handler, market_type=MarketType.USD_M_PERPETUAL)
+    async with http_client:
+        with pytest.raises(SourceUnavailable) as caught:
+            _ = [
+                row
+                async for row in client.iter_open_interest_payloads(
+                    symbol="BTCUSDT",
+                    start=utc("2025-01-01T00:00:00Z"),
+                    end=utc("2025-01-02T00:00:00Z"),
+                    resolution_seconds=300,
+                )
+            ]
+    assert caught.value.code == "provider_history_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_usdm_server_time_uses_provider_clock_endpoint() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/fapi/v1/time"
+        return httpx.Response(200, json={"serverTime": 1_767_225_600_123})
+
+    client, http_client = rest_client(handler, market_type=MarketType.USD_M_PERPETUAL)
+    async with http_client:
+        assert await client.fetch_server_time() == utc("2026-01-01T00:00:00.123Z")

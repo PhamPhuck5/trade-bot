@@ -1,10 +1,14 @@
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import asyncpg
 import pytest
 
+from historian.domain.market import Candle, FeedType, MarketType
 from historian.domain.statistics import DurationCode
+from historian.ingestion.tasks.statistics import NAMESPACES, MarketStatisticsCoordinator
+from historian.repositories.candles import CandleBatchWriter
 from historian.repositories.statistics import StatisticsRepository
 from tests.integration import test_retention_gate
 
@@ -177,6 +181,76 @@ async def test_expansion_keeps_boundary_until_sibling_namespace_is_present(reten
     )
     assert await worker.run_once(datetime(2025, 1, 1, tzinfo=UTC)) == 1
     assert await repository.get_eol_through(instrument_id, DurationCode.PT1M, 1) == start
+
+
+@pytest.mark.database
+async def test_expansion_rebuilds_raw_candle_and_unavailable_sparse_namespaces(retention_db):
+    from historian.ingestion.tasks.retention import RetentionExpansionRebuilder
+    from historian.statistics.retention import StatisticsRetentionPolicy
+
+    connection, instrument_id = retention_db
+    start = await seed(connection, instrument_id, count=1)
+    end = start + timedelta(minutes=1)
+    await connection.execute(
+        "UPDATE market_statistics SET coverage=jsonb_set("
+        "coverage,'{trades,source_cutoff}',to_jsonb($1::text))",
+        end.isoformat().replace("+00:00", "Z"),
+    )
+    await CandleBatchWriter().write(
+        connection,
+        [
+            Candle(
+                instrument_id,
+                60,
+                start,
+                end - timedelta(microseconds=1),
+                Decimal("1"),
+                Decimal("2"),
+                Decimal("1"),
+                Decimal("2"),
+                Decimal("1"),
+                Decimal("2"),
+                1,
+                Decimal("1"),
+                Decimal("2"),
+                True,
+                "exchange_archive",
+                20,
+                end,
+            )
+        ],
+    )
+    await connection.execute(
+        "INSERT INTO statistics_retention_state VALUES($1,'PT1M',1,$2,now())",
+        instrument_id,
+        end,
+    )
+    pool = ExistingConnectionPool(connection)
+    statistics = StatisticsRepository(pool, required_namespaces=NAMESPACES)
+    coordinator = MarketStatisticsCoordinator(
+        pool,
+        statistics,
+        bootstrap_start=start,
+        enabled_feeds={("test", MarketType.SPOT, "BTCUSDT"): frozenset({FeedType.CANDLE})},
+    )
+    worker = RetentionExpansionRebuilder(
+        pool,
+        statistics,
+        retention=StatisticsRetentionPolicy(),
+        bootstrap_start=start,
+        market_statistics=coordinator,
+    )
+    assert await worker.run_once(datetime(2025, 1, 1, tzinfo=UTC)) == 1
+    row = await connection.fetchrow(
+        "SELECT features::text AS features,coverage::text AS coverage "
+        "FROM market_statistics WHERE instrument_id=$1 AND start_time=$2",
+        instrument_id,
+        start,
+    )
+    import json
+
+    assert set(json.loads(row["features"])) == NAMESPACES
+    assert await statistics.get_eol_through(instrument_id, DurationCode.PT1M, 1) == start
 
 
 @pytest.mark.database
