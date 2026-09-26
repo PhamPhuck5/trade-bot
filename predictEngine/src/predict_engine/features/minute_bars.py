@@ -59,7 +59,7 @@ class MinuteBar(FrozenModel):
 @dataclass(frozen=True, slots=True)
 class _BarCandidate:
     bar: MinuteBar
-    input_source: InputSource
+    input_sources: frozenset[InputSource]
 
 
 def _minute(value: datetime) -> datetime:
@@ -99,11 +99,14 @@ def _record_coverage(
     end: datetime,
     as_of: datetime,
 ) -> float:
-    if stored.batch_coverage is CoverageState.PARTIAL and stored.batch_gaps:
+    natural_gaps = tuple(
+        gap for gap in stored.batch_gaps if not gap.reason.startswith("simulated:")
+    )
+    if stored.batch_coverage is CoverageState.PARTIAL and natural_gaps:
         all_gaps_known = all(
-            gap_available_at(gap, stored.batch_source_cutoff) <= as_of for gap in stored.batch_gaps
+            gap_available_at(gap, stored.batch_source_cutoff) <= as_of for gap in natural_gaps
         )
-        overlaps = any(gap.start < end and gap.end > start for gap in stored.batch_gaps)
+        overlaps = any(gap.start < end and gap.end > start for gap in natural_gaps)
         if all_gaps_known and not overlaps:
             return 1.0
     return _coverage(stored.batch_coverage)
@@ -174,13 +177,13 @@ class MinuteBarBuilder:
                     option.end,
                     frozenset({kind}),
                     as_of=as_of,
-                    input_sources=frozenset({candidate.input_source}),
+                    input_sources=candidate.input_sources,
                 )
                 if gaps:
                     option = option.model_copy(
                         update={"coverage_ratio": min(option.coverage_ratio, 0.5)}
                     )
-                scoped_options.append(_BarCandidate(option, candidate.input_source))
+                scoped_options.append(_BarCandidate(option, candidate.input_sources))
             bar = max(
                 scoped_options,
                 key=lambda item: (
@@ -200,12 +203,12 @@ class MinuteBarBuilder:
         start: datetime,
         as_of: datetime,
     ) -> None:
-        grouped: dict[tuple[datetime, InputSource], list[StoredRecord]] = defaultdict(list)
+        grouped: dict[datetime, list[StoredRecord]] = defaultdict(list)
         for stored in view.records_as_of(instrument, DataKind.AGG_TRADE, as_of):
             record = cast(AggTradeRecord, stored.record)
             if start <= record.event_time < as_of:
-                grouped[(_minute(record.event_time), stored.input_source)].append(stored)
-        for (bucket, input_source), rows in grouped.items():
+                grouped[_minute(record.event_time)].append(stored)
+        for bucket, rows in grouped.items():
             if bucket + timedelta(minutes=1) > as_of:
                 continue
             trades = sorted(
@@ -257,7 +260,7 @@ class MinuteBarBuilder:
                         source_quality=_source_quality(batch_state),
                         source="agg_trade",
                     ),
-                    input_source,
+                    frozenset(row.input_source for row in rows),
                 )
             )
 
@@ -313,7 +316,7 @@ class MinuteBarBuilder:
                         source_quality=_source_quality(stored.batch_coverage),
                         source="candle",
                     ),
-                    stored.input_source,
+                    frozenset({stored.input_source}),
                 )
             )
 
@@ -410,6 +413,6 @@ class MinuteBarBuilder:
                         source_quality=quality,
                         source="market_statistics",
                     ),
-                    stored.input_source,
+                    frozenset({stored.input_source}),
                 )
             )

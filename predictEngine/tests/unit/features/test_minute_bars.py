@@ -14,6 +14,7 @@ from predict_engine.data import (
     MarketType,
 )
 from predict_engine.features.minute_bars import MinuteBarBuilder
+from predict_engine.features.missingness import MissingnessScenario, apply_missingness
 from predict_engine.features.point_in_time import PointInTimeView
 
 BTC = InstrumentKey(
@@ -162,6 +163,29 @@ def test_aggregates_trades_into_one_minute_bar() -> None:
     assert bars[0].coverage_ratio == 1.0
 
 
+def test_aggregates_complementary_trades_across_input_sources() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    view = PointInTimeView()
+    ingest(
+        view,
+        DataKind.AGG_TRADE,
+        (trade(start, 1, "100", "1", True),),
+        input_source=InputSource.ARCHIVE_FILE,
+    )
+    ingest(
+        view,
+        DataKind.AGG_TRADE,
+        (trade(start, 2, "102", "2", False),),
+        input_source=InputSource.HISTORIAN_SERVICE,
+    )
+
+    bar = MinuteBarBuilder().build(view, BTC, start + timedelta(minutes=1), 1)[0]
+
+    assert bar.aggregate_event_count == 2
+    assert bar.base_volume == Decimal("3")
+    assert bar.close == Decimal("102")
+
+
 def test_final_pt1m_statistics_beats_candle_for_same_minute() -> None:
     start = datetime(2026, 1, 1, tzinfo=UTC)
     view = PointInTimeView()
@@ -294,6 +318,68 @@ def test_future_gap_does_not_promote_partial_coverage_before_it_is_known() -> No
 
     assert before_cutoff.coverage_ratio == 0.5
     assert after_cutoff.coverage_ratio == 1.0
+
+
+def test_simulated_gap_does_not_promote_preexisting_partial_coverage() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    batch = MarketDataBatch(
+        input_source=InputSource.HISTORIAN_SERVICE,
+        data_type=DataKind.AGG_TRADE,
+        instrument=BTC,
+        records=(
+            trade(start, 1, "100", "1", True),
+            trade(start + timedelta(minutes=1), 2, "102", "1", False),
+        ),
+        coverage=CoverageState.PARTIAL,
+    )
+    scenario = MissingnessScenario(
+        scenario_id="second_minute_missing",
+        expected_gap_profile="partial_core_window",
+        start=start + timedelta(minutes=1),
+        end=start + timedelta(minutes=2),
+        data_types=frozenset({DataKind.AGG_TRADE}),
+    )
+    view = PointInTimeView()
+    for degraded in apply_missingness((batch,), scenario):
+        view.ingest(degraded)
+
+    first = MinuteBarBuilder().build(
+        view,
+        BTC,
+        start + timedelta(minutes=2),
+        2,
+    )[0]
+
+    assert first.coverage_ratio == 0.5
+
+
+def test_ongoing_simulated_gap_degrades_already_closed_minute() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    batch = MarketDataBatch(
+        input_source=InputSource.HISTORIAN_SERVICE,
+        data_type=DataKind.AGG_TRADE,
+        instrument=BTC,
+        records=(
+            trade(start, 1, "100", "1", True),
+            trade(start, 2, "102", "1", False),
+        ),
+        coverage=CoverageState.COMPLETE,
+    )
+    scenario = MissingnessScenario(
+        scenario_id="ongoing_trade_gap",
+        expected_gap_profile="partial_core_window",
+        start=start + timedelta(seconds=1, microseconds=500_000),
+        end=start + timedelta(minutes=2),
+        data_types=frozenset({DataKind.AGG_TRADE}),
+    )
+    view = PointInTimeView()
+    for degraded in apply_missingness((batch,), scenario):
+        view.ingest(degraded)
+
+    bar = MinuteBarBuilder().build(view, BTC, start + timedelta(minutes=1), 1)[0]
+
+    assert bar.aggregate_event_count == 1
+    assert bar.coverage_ratio == 0.5
 
 
 def test_partial_trade_minute_is_not_exposed_as_closed_bar() -> None:

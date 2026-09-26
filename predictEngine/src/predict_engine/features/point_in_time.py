@@ -45,7 +45,7 @@ def gap_available_at(
     batch_source_cutoff: UtcDateTime | None,
 ) -> datetime:
     if gap.reason.startswith("simulated:"):
-        return gap.end
+        return gap.start
     return max(gap.end, batch_source_cutoff or gap.end)
 
 
