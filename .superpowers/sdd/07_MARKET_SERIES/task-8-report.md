@@ -43,3 +43,8 @@ The existing runtime class retains its `Phase6TradeRuntime` name for API compati
 - Parent folds compute OI expected counts from complete five-minute slots and derive field availability from folded features. Nullable candle fields therefore remain unavailable if any observed child is incomplete.
 - Candle-only archive planning passes an optional trade planner to retention expansion, so archive planning and the rebuild pass both run.
 - Focused regressions cover these four blockers. From `historian/`, the expanded Phase-07 unit/composition gate passed 156 tests; the exact Phase-07 integration gate passed 45 tests against the isolated PostgreSQL fixture; additional EOL/lifespan/runtime gate passed 19 tests. Ruff check and format check passed; mypy checked 74 source files with no issues.
+
+## Final verification alignment
+
+- Updated the ingestion foundation test to assert that Binance runtime construction accepts a funding polling requirement and opens no source sessions during construction.
+- Final worktree verification from `historian/` with the isolated PostgreSQL fixture: focused regression 1 passed; full suite 555 passed; Ruff check and format check passed for the touched test file.
