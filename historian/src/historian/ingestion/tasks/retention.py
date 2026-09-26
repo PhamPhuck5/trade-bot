@@ -321,6 +321,7 @@ class RetentionExpansionRebuilder:
         planner: ArchivePlanner | None = None,
         imports: ArchiveImportRepository | None = None,
         health: DataHealth | None = None,
+        market_statistics: object | None = None,
     ) -> None:
         retention.validate()
         _require_utc(bootstrap_start)
@@ -331,6 +332,7 @@ class RetentionExpansionRebuilder:
         self._planner = planner
         self._imports = imports
         self._health = health
+        self._market_statistics = market_statistics
         self.reason_codes: tuple[str, ...] = ()
 
     async def run_once(self, now: datetime) -> int:
@@ -353,6 +355,18 @@ class RetentionExpansionRebuilder:
             end = state["eol_through"]
             if desired >= end:
                 continue
+            if self._market_statistics is not None:
+                from historian.ingestion.tasks.statistics import MarketStatisticsCoordinator
+
+                if isinstance(self._market_statistics, MarketStatisticsCoordinator):
+                    await self._market_statistics.recompute_exact_range(
+                        state["instrument_id"],
+                        desired,
+                        end,
+                        frozenset({"candles", "funding", "open_interest"}),
+                        state["feature_schema_version"],
+                        _rebuild_duration=duration,
+                    )
             if await self._statistics.lower_eol_boundary_atomically(
                 state["instrument_id"],
                 duration,

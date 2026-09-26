@@ -14,15 +14,16 @@ from websockets.asyncio.client import connect
 
 from historian.config import Settings
 from historian.db.pool import Database
-from historian.domain.market import InstrumentSnapshot, MarketType
+from historian.domain.market import FeedType, InstrumentSnapshot, MarketType
 from historian.domain.statistics import DurationCode, bucket_for
 from historian.exchanges.binance.adapter import BinanceAdapter, register_binance
-from historian.exchanges.binance.archive.catalog import BinanceArchiveCatalog
+from historian.exchanges.binance.archive.catalog import ArchiveObject, BinanceArchiveCatalog
 from historian.exchanges.binance.archive.download import (
     ArchiveDownloader,
     HttpResponse,
     ScratchBudget,
 )
+from historian.exchanges.binance.archive.kline_catalog import BinanceKlineArchiveCatalog
 from historian.exchanges.binance.archive.planner import (
     ArchivePlanner,
     ArchivePlanRequest,
@@ -34,21 +35,29 @@ from historian.exchanges.binance.ws import BinanceLiveClient, WebSocketConnectio
 from historian.exchanges.errors import ProviderConfigError, SourceUnavailable
 from historian.ingestion.base import FeedPipelineRegistry
 from historian.ingestion.tasks.archive import ArchiveWorker
+from historian.ingestion.tasks.candle_archive import CandleArchiveWorker
+from historian.ingestion.tasks.candles import CandlePipeline
+from historian.ingestion.tasks.funding import FundingPipeline
+from historian.ingestion.tasks.open_interest import OpenInterestPipeline
 from historian.ingestion.tasks.retention import (
     RawTradeRetentionWorker,
     RetentionExpansionRebuilder,
     StatisticsEolWorker,
     StatisticsReconciler,
 )
+from historian.ingestion.tasks.statistics import NAMESPACES, MarketStatisticsCoordinator
 from historian.ingestion.tasks.trades import TradeMinuteFinalizer, register_trade_pipeline
 from historian.repositories.archive_imports import (
     ArchiveImportPlanningState,
     ArchiveImportRepository,
     ArchiveRegistration,
 )
+from historian.repositories.candles import CandleBatchWriter, CandleRepository
 from historian.repositories.checkpoints import IngestionUnitOfWork
+from historian.repositories.funding import FundingBatchWriter, FundingRepository
 from historian.repositories.gaps import GapRepository
 from historian.repositories.instruments import MetadataRepository
+from historian.repositories.open_interest import OpenInterestBatchWriter, OpenInterestRepository
 from historian.repositories.statistics import StatisticsRepository
 from historian.repositories.trades import TradeBatchWriter, TradeRepository
 from historian.runtime.data_health import safe_code
@@ -144,6 +153,59 @@ class _ArchiveHTTP:
         return cast(HttpResponse, response)
 
 
+class _KlineArchiveCatalog:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        clock: Callable[[], datetime],
+        daily_publication_grace: timedelta,
+        monthly_publication_grace: timedelta,
+    ) -> None:
+        self._client = client
+        self._clock = clock
+        self._daily_publication_grace = daily_publication_grace
+        self._monthly_publication_grace = monthly_publication_grace
+
+    async def daily(
+        self,
+        *,
+        instrument_id: int,
+        market_type: MarketType,
+        exchange_symbol: str,
+        day: datetime,
+    ) -> ArchiveObject | None:
+        catalog = BinanceKlineArchiveCatalog(
+            self._client,
+            instrument_id=instrument_id,
+            market_type=market_type,
+            exchange_symbol=exchange_symbol,
+            clock=self._clock,
+            daily_publication_grace=self._daily_publication_grace,
+            monthly_publication_grace=self._monthly_publication_grace,
+        )
+        return await catalog.daily(day)
+
+    async def monthly(
+        self,
+        *,
+        instrument_id: int,
+        market_type: MarketType,
+        exchange_symbol: str,
+        month: datetime,
+    ) -> ArchiveObject | None:
+        catalog = BinanceKlineArchiveCatalog(
+            self._client,
+            instrument_id=instrument_id,
+            market_type=market_type,
+            exchange_symbol=exchange_symbol,
+            clock=self._clock,
+            daily_publication_grace=self._daily_publication_grace,
+            monthly_publication_grace=self._monthly_publication_grace,
+        )
+        return await catalog.monthly(month)
+
+
 class Phase6TradeRuntime:
     def __init__(
         self,
@@ -162,7 +224,11 @@ class Phase6TradeRuntime:
             if spec.enabled and spec.adapter == "binance"
         }
         self.retention = StatisticsRetentionPolicy(days=settings.statistics_retention_days)
-        self.statistics = StatisticsRepository(database, bootstrap_start=settings.bootstrap_start)
+        self.statistics = StatisticsRepository(
+            database,
+            bootstrap_start=settings.bootstrap_start,
+            required_namespaces=NAMESPACES,
+        )
         self.trades = TradeRepository(database)
         self.imports = ArchiveImportRepository(database)
         sources = {
@@ -182,6 +248,43 @@ class Phase6TradeRuntime:
             statistics_repository=self.statistics,
             gaps=GapRepository(database),
         )
+        self.candles = CandleRepository(database)
+        self.funding = FundingRepository(database)
+        self.open_interest = OpenInterestRepository(database)
+        for pipeline in (
+            CandlePipeline(
+                ingestion_uow=IngestionUnitOfWork(database),
+                candle_writer=CandleBatchWriter(),
+                candle_repository=self.candles,
+                gaps=GapRepository(database),
+            ),
+            FundingPipeline(
+                ingestion_uow=IngestionUnitOfWork(database),
+                writer=FundingBatchWriter(),
+                repository=self.funding,
+                gaps=GapRepository(database),
+            ),
+            OpenInterestPipeline(
+                ingestion_uow=IngestionUnitOfWork(database),
+                writer=OpenInterestBatchWriter(),
+                repository=self.open_interest,
+                gaps=GapRepository(database),
+            ),
+        ):
+            self.pipelines.register(pipeline)
+        enabled_feeds = {
+            MarketType(market.type): frozenset(
+                FeedType(name) for name, feed in market.feeds.items() if feed.enabled
+            )
+            for spec in self.specs.values()
+            for market in spec.markets
+        }
+        self.coordinator = MarketStatisticsCoordinator(
+            database,
+            self.statistics,
+            bootstrap_start=settings.bootstrap_start,
+            enabled_feeds=enabled_feeds,
+        )
         self._cold_cursor: dict[int, datetime] = {}
 
     def provider_registry(self) -> ProviderRegistry:
@@ -199,8 +302,27 @@ class Phase6TradeRuntime:
         )
         return registry
 
+    def _required_namespaces(self) -> frozenset[str]:
+        return NAMESPACES
+
+    def _archive_data_types(self) -> tuple[str, ...]:
+        enabled = {
+            feed_name
+            for spec in self.specs.values()
+            for market in spec.markets
+            for feed_name, feed in market.feeds.items()
+            if feed.enabled
+        }
+        return tuple(
+            data_type
+            for data_type, feed_name in (("aggTrades", "agg_trade"), ("klines", "candle"))
+            if feed_name in enabled
+        )
+
     @asynccontextmanager
-    async def archive_resources(self) -> AsyncIterator[tuple[ArchivePlanner, ArchiveWorker]]:
+    async def archive_resources(
+        self,
+    ) -> AsyncIterator[tuple[dict[str, ArchivePlanner], ArchiveWorker, CandleArchiveWorker]]:
         async with httpx.AsyncClient(timeout=30) as client:
             catalog = BinanceArchiveCatalog(
                 client,
@@ -221,13 +343,30 @@ class Phase6TradeRuntime:
                     self.settings.archive_min_free_ratio,
                 ),
             )
-            planner = ArchivePlanner(
-                catalog,
-                monthly_archive_max_bytes=self.settings.monthly_archive_max_bytes,
-                planning_state=ArchiveImportPlanningState(self.database, downloader),
-            )
+            planning_state = ArchiveImportPlanningState(self.database, downloader)
+            planners = {
+                "aggTrades": ArchivePlanner(
+                    catalog,
+                    monthly_archive_max_bytes=self.settings.monthly_archive_max_bytes,
+                    planning_state=planning_state,
+                ),
+                "klines": ArchivePlanner(
+                    _KlineArchiveCatalog(
+                        client,
+                        clock=now,
+                        daily_publication_grace=timedelta(
+                            hours=self.settings.archive_daily_publication_grace_hours
+                        ),
+                        monthly_publication_grace=timedelta(
+                            days=self.settings.archive_monthly_publication_grace_days
+                        ),
+                    ),
+                    monthly_archive_max_bytes=self.settings.monthly_archive_max_bytes,
+                    planning_state=planning_state,
+                ),
+            }
             yield (
-                planner,
+                {key: planners[key] for key in self._archive_data_types()},
                 ArchiveWorker(
                     self.database,
                     self.imports,
@@ -235,9 +374,10 @@ class Phase6TradeRuntime:
                     downloader,
                     retention=self.retention,
                     feature_schema_version=1,
-                    required_namespaces=frozenset({"trades"}),
+                    required_namespaces=self._required_namespaces(),
                     batch_size=min(500, self.settings.archive_statistics_batch_rows),
                 ),
+                CandleArchiveWorker(self.database, self.imports, downloader),
             )
 
     async def _instruments(self) -> tuple[Any, ...]:
@@ -265,7 +405,7 @@ class Phase6TradeRuntime:
     async def plan_archives(self) -> None:
         instant = now()
         end = instant.replace(hour=0, minute=0, second=0, microsecond=0)
-        async with self.archive_resources() as (planner, _worker):
+        async with self.archive_resources() as (planners, _worker, _candles):
             for instrument in await self._instruments():
                 origin = max(
                     self.settings.bootstrap_start,
@@ -286,37 +426,39 @@ class Phase6TradeRuntime:
                     if start >= stop:
                         continue
                     try:
-                        items = await planner.plan(
-                            ArchivePlanRequest(
-                                instrument["id"],
-                                MarketType(instrument["market_type"]),
-                                instrument["exchange_symbol"],
-                                start,
-                                stop,
-                                instant,
-                                purpose,
-                                1,
-                                self.retention,
+                        for data_type, planner in planners.items():
+                            items = await planner.plan(
+                                ArchivePlanRequest(
+                                    instrument["id"],
+                                    MarketType(instrument["market_type"]),
+                                    instrument["exchange_symbol"],
+                                    start,
+                                    stop,
+                                    instant,
+                                    purpose,
+                                    1,
+                                    self.retention,
+                                    data_type,
+                                )
                             )
-                        )
+                            for item in items:
+                                obj = item.archive
+                                await self.imports.register(
+                                    ArchiveRegistration(
+                                        obj.instrument_id,
+                                        obj.data_type,
+                                        obj.resolution,
+                                        obj.period_kind,
+                                        obj.period_start,
+                                        obj.period_end,
+                                        obj.source_url,
+                                        obj.content_length,
+                                    )
+                                )
                     except SourceUnavailable as error:
                         code = safe_code(str(error))
                         await self.readiness.degrade(code, (code,))
                         continue
-                    for item in items:
-                        obj = item.archive
-                        await self.imports.register(
-                            ArchiveRegistration(
-                                obj.instrument_id,
-                                "aggTrades",
-                                "",
-                                obj.period_kind,
-                                obj.period_start,
-                                obj.period_end,
-                                obj.source_url,
-                                obj.content_length,
-                            )
-                        )
                     if purpose is ArchivePurpose.COLD_BOOTSTRAP:
                         self._cold_cursor[instrument["id"]] = cold_end if cold_end < end else origin
             await RetentionExpansionRebuilder(
@@ -324,25 +466,40 @@ class Phase6TradeRuntime:
                 self.statistics,
                 retention=self.retention,
                 bootstrap_start=self.settings.bootstrap_start,
-                planner=planner,
+                planner=planners["aggTrades"],
                 imports=self.imports,
                 health=self.readiness,
+                market_statistics=self.coordinator,
             ).run_once(instant)
 
     async def run_archive(self) -> None:
-        async with self.archive_resources() as (_planner, worker):
+        async with self.archive_resources() as (_planners, worker, candles):
             await worker.run_once(now())
+            await candles.run_once(now())
 
     async def reconcile(self) -> None:
         instant = now()
         await TradeMinuteFinalizer(
             trade_repository=self.trades, statistics_repository=self.statistics
         ).run_once(instant)
-        reconciler = StatisticsReconciler(self.database, self.statistics, retention=self.retention)
+        reconciler = StatisticsReconciler(
+            self.database,
+            self.statistics,
+            retention=self.retention,
+            required_namespaces=self._required_namespaces(),
+        )
         for instrument in await self._instruments():
             await reconciler.recompute_range(
                 instrument["id"], instant - timedelta(days=7), instant, 1, now=instant, routine=True
             )
+        async with self.database.acquire() as connection:
+            streams = await connection.fetch(
+                "SELECT stream_key FROM collector_checkpoints WHERE feed_type IN "
+                "('candle','funding','open_interest') "
+                "AND checkpoint ? 'statistics_dirty_v1' ORDER BY stream_key"
+            )
+        for stream in streams:
+            await self.coordinator.recompute_dirty_stream(stream["stream_key"], instant)
 
     async def refresh_metadata(self) -> None:
         for key in self.specs:
@@ -353,9 +510,9 @@ class Phase6TradeRuntime:
         expired = 0
         async with self.database.acquire() as connection:
             gaps = await connection.fetch(
-                "SELECT stream_key,reason,count(*) AS count FROM ingestion_gaps "
-                "WHERE status <> 'resolved' GROUP BY stream_key,reason "
-                "ORDER BY stream_key,reason LIMIT 100"
+                "SELECT stream_key,reason,max(gap_end) AS gap_end,count(*) AS count "
+                "FROM ingestion_gaps WHERE status <> 'resolved' "
+                "GROUP BY stream_key,reason ORDER BY stream_key,reason LIMIT 100"
             )
             archives = await connection.fetch(
                 "SELECT status,last_error,count(*) AS count FROM archive_imports "
@@ -399,8 +556,23 @@ class Phase6TradeRuntime:
             )
         else:
             await self.readiness.clear_degradation("archive_bootstrap_pending")
+        requirements = {
+            requirement.stream_key: requirement
+            for spec in self.specs.values()
+            for requirement in BinanceAdapter().expand_requirements(spec)
+        }
         await self.readiness.set_hot_gaps(
-            frozenset(row["stream_key"] for row in gaps if not row["reason"].startswith("archive_"))
+            frozenset(
+                row["stream_key"]
+                for row in gaps
+                if not row["reason"].startswith("archive_")
+                and (requirement := requirements.get(row["stream_key"])) is not None
+                and row["gap_end"]
+                > instant
+                - timedelta(
+                    seconds=requirement.max_lag_seconds + requirement.disconnect_grace_seconds
+                )
+            )
         )
         await self.readiness.set_storage_details(
             {

@@ -27,7 +27,7 @@ services:
       HISTORIAN_PROVIDERS_FILE: /config/providers.json
       HISTORIAN_MCP_ALLOWED_HOSTS: '["localhost","localhost:*","127.0.0.1","127.0.0.1:*","historian","historian:*"]'
     volumes:
-      - ./providers.phase6.json:/config/providers.json:ro
+      - ./providers.phase7.json:/config/providers.json:ro
       - historian-archive:/data/archive-tmp
       - historian-exports:/data/exports
 

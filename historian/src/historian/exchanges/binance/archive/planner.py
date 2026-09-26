@@ -42,6 +42,7 @@ class ArchivePlanRequest:
     purpose: ArchivePurpose
     feature_schema_version: int
     retention: StatisticsRetentionPolicy
+    data_type: str = "aggTrades"
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +136,8 @@ class ArchivePlanner:
             request.now,
             request.retention,
         )
+        if archive.data_type == "klines":
+            desired = tuple(duration for duration in desired if duration is DurationCode.PT1M)
         purpose = request.purpose
         if self._planning_state is not None:
             snapshot = await self._planning_state.inspect(

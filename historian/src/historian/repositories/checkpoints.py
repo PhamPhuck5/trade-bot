@@ -170,6 +170,10 @@ class IngestionUnitOfWork:
                     from historian.statistics.dirty import add_dirty_range
 
                     checkpoint = add_dirty_range(checkpoint, batch.dirty_start, batch.dirty_end)
+                    generation = checkpoint.get("statistics_dirty_generation", 0)
+                    if type(generation) is not int:
+                        raise CheckpointError("checkpoint_statistics_dirty_invalid")
+                    checkpoint["statistics_dirty_generation"] = generation + 1
                 effective = CanonicalBatch(
                     batch.stream_key,
                     batch.instrument_id,

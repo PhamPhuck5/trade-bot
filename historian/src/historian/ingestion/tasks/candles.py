@@ -179,9 +179,7 @@ class CandlePipeline:
             else checkpoint.last_event_time
         )
         expected = (
-            start
-            if checkpoint is None
-            else checkpoint.last_event_time + timedelta(minutes=1)
+            start if checkpoint is None else checkpoint.last_event_time + timedelta(minutes=1)
         )
         boundary = None if checkpoint is None else checkpoint.last_event_time
         boundary_eligible = boundary is not None
@@ -250,9 +248,7 @@ class CandlePipeline:
     ) -> None:
         checkpoint = await self._candles.get_checkpoint(binding.requirement.stream_key)
         start = (
-            frontier
-            if checkpoint is None
-            else checkpoint.last_event_time + timedelta(minutes=1)
+            frontier if checkpoint is None else checkpoint.last_event_time + timedelta(minutes=1)
         )
         await self._gap(binding, start, frontier + timedelta(minutes=1), reason)
 

@@ -165,9 +165,8 @@ async def test_uow_merges_dirty_ranges_from_the_locked_checkpoint(candle_db) -> 
     )
     assert payload == {
         "cursor": "second",
-        "statistics_dirty_v1": [
-            {"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:02:00Z"}
-        ],
+        "statistics_dirty_generation": 2,
+        "statistics_dirty_v1": [{"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:02:00Z"}],
     }
 
 
@@ -203,9 +202,7 @@ async def test_uow_stale_incoming_dirty_payload_cannot_truncate_locked_range(
     )
     stale = {
         "cursor": "incoming",
-        "statistics_dirty_v1": [
-            {"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:02:00Z"}
-        ],
+        "statistics_dirty_v1": [{"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:02:00Z"}],
     }
 
     await IngestionUnitOfWork(pool).commit(
@@ -227,9 +224,7 @@ async def test_uow_stale_incoming_dirty_payload_cannot_truncate_locked_range(
     )
     assert payload == {
         "cursor": "incoming",
-        "statistics_dirty_v1": [
-            {"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:10:00Z"}
-        ],
+        "statistics_dirty_v1": [{"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:10:00Z"}],
     }
 
     await connection.execute(
@@ -298,9 +293,7 @@ def _kline_zip(path: Path, closes: tuple[str, ...]) -> VerifiedArchive:
         opened = datetime(2026, 1, 1, 0, minute, tzinfo=UTC)
         open_us = int(opened.timestamp() * 1_000_000)
         close_us = open_us + 60_000_000 - 1
-        rows.append(
-            f"{open_us},10,30,1,{close},3,{close_us},4,5,1,2,0\n"
-        )
+        rows.append(f"{open_us},10,30,1,{close},3,{close_us},4,5,1,2,0\n")
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("BTCUSDT-1m-2026-01-01.csv", "".join(rows))
     return VerifiedArchive(path=path, actual_sha256="a" * 64, byte_count=path.stat().st_size)
@@ -364,8 +357,7 @@ async def test_candle_archive_is_kline_only_and_finalizes_exact_batch_once(
     )
     by_id = {row["id"]: row for row in rows}
     identity = tuple(
-        by_id[kline_id][key]
-        for key in ("data_type", "resolution", "status", "row_count")
+        by_id[kline_id][key] for key in ("data_type", "resolution", "status", "row_count")
     )
     assert identity == (
         "klines",
@@ -408,10 +400,13 @@ async def test_same_checksum_skips_only_with_complete_closed_raw_count(
     await imports.register(registration)
     assert await worker.run_once(now + timedelta(minutes=2)) == 1
     assert downloader.fetches == 2
-    assert await connection.fetchval(
-        "SELECT count(*) FROM market_candles WHERE instrument_id=$1 AND is_closed",
-        instrument_id,
-    ) == 2
+    assert (
+        await connection.fetchval(
+            "SELECT count(*) FROM market_candles WHERE instrument_id=$1 AND is_closed",
+            instrument_id,
+        )
+        == 2
+    )
 
 
 @pytest.mark.database
@@ -430,9 +425,7 @@ async def test_changed_checksum_reconciles_but_newer_authoritative_row_wins(
     assert await worker.run_once(first_now) == 1
 
     await imports.register(registration)
-    second = ArchiveDownloader(
-        _kline_zip(tmp_path / "second.zip", ("12",)), checksum="b" * 64
-    )
+    second = ArchiveDownloader(_kline_zip(tmp_path / "second.zip", ("12",)), checksum="b" * 64)
     worker = CandleArchiveWorker(pool, imports, second)
     assert await worker.run_once(first_now + timedelta(days=1)) == 1
     assert await connection.fetchval(
@@ -450,12 +443,10 @@ async def test_changed_checksum_reconciles_but_newer_authoritative_row_wins(
     )
     await CandleBatchWriter().write(connection, [authoritative])
     await imports.register(registration)
-    third = ArchiveDownloader(
-        _kline_zip(tmp_path / "third.zip", ("13",)), checksum="c" * 64
+    third = ArchiveDownloader(_kline_zip(tmp_path / "third.zip", ("13",)), checksum="c" * 64)
+    assert (
+        await CandleArchiveWorker(pool, imports, third).run_once(first_now + timedelta(days=2)) == 1
     )
-    assert await CandleArchiveWorker(pool, imports, third).run_once(
-        first_now + timedelta(days=2)
-    ) == 1
     stored = await connection.fetchrow(
         "SELECT close,source,received_time FROM market_candles WHERE instrument_id=$1",
         instrument_id,
@@ -466,13 +457,15 @@ async def test_changed_checksum_reconciles_but_newer_authoritative_row_wins(
         authoritative.received_time,
     )
     assert await connection.fetchval("SELECT actual_sha256 FROM archive_imports") == "c" * 64
-    assert await connection.fetchval(
-        "SELECT count(*) FROM market_statistics WHERE instrument_id=$1", instrument_id
-    ) == 0
+    assert (
+        await connection.fetchval(
+            "SELECT count(*) FROM market_statistics WHERE instrument_id=$1", instrument_id
+        )
+        == 0
+    )
     dirty = json.loads(
         await connection.fetchval(
-            "SELECT checkpoint::text FROM collector_checkpoints "
-            "WHERE stream_key=$1",
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key=$1",
             f"archive:{instrument_id}:candle",
         )
     )
@@ -593,9 +586,7 @@ async def test_partial_same_checksum_progress_replays_instead_of_shortcutting(
     pool = Pool(connection)
     imports = ArchiveImportRepository(pool)
     await imports.register(_registration(instrument_id))
-    downloader = ArchiveDownloader(
-        _kline_zip(tmp_path / "candles.zip", ("11", "12", "13"))
-    )
+    downloader = ArchiveDownloader(_kline_zip(tmp_path / "candles.zip", ("11", "12", "13")))
     now = datetime(2026, 2, 1, tzinfo=UTC)
     failed = CandleArchiveWorker(
         pool,
@@ -605,9 +596,7 @@ async def test_partial_same_checksum_progress_replays_instead_of_shortcutting(
         candle_writer=FailSecondBatchWriter(),
     )
     assert await failed.run_once(now) == 0
-    partial = await connection.fetchrow(
-        "SELECT status,row_count,completed_at FROM archive_imports"
-    )
+    partial = await connection.fetchrow("SELECT status,row_count,completed_at FROM archive_imports")
     assert tuple(partial.values()) == ("failed", 2, None)
     assert await connection.fetchval("SELECT count(*) FROM market_candles") == 2
 

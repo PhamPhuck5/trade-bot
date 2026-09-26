@@ -15,6 +15,7 @@ import pytest
 from historian.db.migrations import MigrationRunner
 from historian.domain.market import (
     Candle,
+    FeedType,
     FundingSettlement,
     InstrumentSnapshot,
     MarketType,
@@ -35,12 +36,14 @@ from historian.domain.statistics import (
     TradeNamespaceWrite,
     bucket_for,
 )
+from historian.ingestion.tasks.statistics import NAMESPACES, MarketStatisticsCoordinator
 from historian.repositories.candles import CandleBatchWriter, CandleRepository
 from historian.repositories.checkpoints import (
     CheckpointError,
     CheckpointRepository,
 )
 from historian.repositories.funding import FundingBatchWriter, FundingRepository
+from historian.repositories.gaps import GapRepository, GapSpec
 from historian.repositories.instruments import MetadataRepository
 from historian.repositories.open_interest import OpenInterestBatchWriter, OpenInterestRepository
 from historian.repositories.statistics import StatisticsRepository
@@ -49,6 +52,7 @@ from historian.statistics.candles import (
     build_candle_namespace,
     fold_candle_children,
 )
+from historian.statistics.dirty import add_dirty_range, read_dirty_ranges
 from historian.statistics.sparse import (
     FundingSchedule,
     FundingScheduleResolver,
@@ -638,6 +642,193 @@ async def test_open_interest_full_slot_recompute_replaces_winner_without_future_
     assert features[2]["last_value"] is None
     assert features[3]["last_value_asof_end"] is None
     assert features[4]["last_value"] == "104"
+
+
+@pytest.mark.database
+async def test_coordinator_restart_replays_dirty_and_writes_four_namespaces(
+    market_statistics_db: tuple[asyncpg.Connection, int],
+) -> None:
+    connection, instrument_id = market_statistics_db
+    pool = _SingleConnectionPool(connection)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(minutes=1)
+    await CandleBatchWriter().write(
+        connection,
+        [
+            Candle(
+                instrument_id,
+                60,
+                start,
+                end - timedelta(microseconds=1),
+                Decimal("100"),
+                Decimal("101"),
+                Decimal("99"),
+                Decimal("100"),
+                Decimal("1"),
+                Decimal("100"),
+                1,
+                Decimal("1"),
+                Decimal("100"),
+                True,
+                "exchange_archive",
+                20,
+                end,
+            )
+        ],
+    )
+    await connection.execute(
+        "INSERT INTO collector_checkpoints(stream_key,instrument_id,feed_type,"
+        "last_event_time,checkpoint) "
+        "VALUES('test:candle',$1,'candle',$2,$3::jsonb)",
+        instrument_id,
+        start,
+        json.dumps(add_dirty_range({"statistics_dirty_generation": 1}, start, end)),
+    )
+    statistics = StatisticsRepository(pool, required_namespaces=NAMESPACES)
+    async with connection.transaction():
+        await statistics.replace_trades_namespace(
+            connection,
+            _trade_write(instrument_id, bucket_for(DurationCode.PT1M, start)),
+            required_namespaces=NAMESPACES,
+        )
+    coordinator = MarketStatisticsCoordinator(
+        pool,
+        statistics,
+        bootstrap_start=start,
+        enabled_feeds={MarketType.SPOT: frozenset({FeedType.CANDLE})},
+    )
+    original = coordinator.recompute_exact_range
+
+    async def crash(*args: object, **kwargs: object) -> int:
+        raise RuntimeError("crash_before_statistics")
+
+    coordinator.recompute_exact_range = crash  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="crash_before_statistics"):
+        await coordinator.recompute_dirty_stream("test:candle", end)
+    checkpoint = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key='test:candle'"
+        )
+    )
+    assert read_dirty_ranges(checkpoint)
+    coordinator.recompute_exact_range = original  # type: ignore[method-assign]
+    assert await coordinator.recompute_dirty_stream("test:candle", end) > 0
+    checkpoint = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key='test:candle'"
+        )
+    )
+    assert not read_dirty_ranges(checkpoint)
+    row = await connection.fetchrow(
+        "SELECT features::text AS features,coverage::text AS coverage,is_final "
+        "FROM market_statistics WHERE instrument_id=$1 AND duration_code='PT1M' AND start_time=$2",
+        instrument_id,
+        start,
+    )
+    assert set(json.loads(row["features"])) == NAMESPACES
+    coverage = json.loads(row["coverage"])
+    assert coverage["funding"]["reason_codes"] == ["not_applicable_to_market"]
+    assert coverage["open_interest"]["reason_codes"] == ["not_applicable_to_market"]
+    assert row["is_final"] is True
+
+
+@pytest.mark.database
+async def test_coordinator_keeps_concurrent_overlap_until_replayed(
+    market_statistics_db: tuple[asyncpg.Connection, int],
+) -> None:
+    connection, instrument_id = market_statistics_db
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    first_end = start + timedelta(minutes=1)
+    later_end = start + timedelta(minutes=2)
+    await connection.execute(
+        "INSERT INTO collector_checkpoints(stream_key,instrument_id,feed_type,"
+        "last_event_time,checkpoint) "
+        "VALUES('test:overlap',$1,'candle',$2,$3::jsonb)",
+        instrument_id,
+        start,
+        json.dumps(add_dirty_range({"statistics_dirty_generation": 1}, start, first_end)),
+    )
+    coordinator = MarketStatisticsCoordinator(
+        _SingleConnectionPool(connection),
+        StatisticsRepository(),
+        bootstrap_start=start,
+        enabled_feeds={MarketType.SPOT: frozenset({FeedType.CANDLE})},
+    )
+    attempts = 0
+
+    async def concurrent_append(*args: object, **kwargs: object) -> int:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            payload = json.loads(
+                await connection.fetchval(
+                    "SELECT checkpoint::text FROM collector_checkpoints "
+                    "WHERE stream_key='test:overlap'"
+                )
+            )
+            payload = add_dirty_range(payload, start + timedelta(seconds=30), later_end)
+            payload["statistics_dirty_generation"] = 2
+            await connection.execute(
+                "UPDATE collector_checkpoints SET checkpoint=$1::jsonb "
+                "WHERE stream_key='test:overlap'",
+                json.dumps(payload),
+            )
+            return 1
+        raise RuntimeError("second_pass_crash")
+
+    coordinator.recompute_exact_range = concurrent_append  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="second_pass_crash"):
+        await coordinator.recompute_dirty_stream("test:overlap", later_end)
+    payload = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key='test:overlap'"
+        )
+    )
+    assert read_dirty_ranges(payload)[0].end == later_end
+    assert attempts == 2
+
+    async def replay(*args: object, **kwargs: object) -> int:
+        return 1
+
+    coordinator.recompute_exact_range = replay  # type: ignore[method-assign]
+    await coordinator.recompute_dirty_stream("test:overlap", later_end)
+    payload = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key='test:overlap'"
+        )
+    )
+    assert not read_dirty_ranges(payload)
+
+
+@pytest.mark.database
+async def test_coordinator_marks_provider_unavailable_old_oi_history_terminal(
+    market_statistics_db: tuple[asyncpg.Connection, int],
+) -> None:
+    connection, instrument_id = market_statistics_db
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(minutes=1)
+    await GapRepository(_SingleConnectionPool(connection)).record(
+        GapSpec("test:oi", instrument_id, "open_interest", start, end, None, None),
+        "provider_history_unavailable",
+    )
+    coordinator = MarketStatisticsCoordinator(
+        _SingleConnectionPool(connection),
+        StatisticsRepository(),
+        bootstrap_start=start,
+        enabled_feeds={MarketType.USD_M_PERPETUAL: frozenset({FeedType.OPEN_INTEREST})},
+    )
+    write = await coordinator._build(
+        "open_interest",
+        instrument_id,
+        MarketType.USD_M_PERPETUAL,
+        bucket_for(DurationCode.PT1M, start),
+        1,
+        start,
+        None,
+        end,
+    )
+    assert write.coverage.terminal
+    assert write.coverage.reason_codes == ("provider_history_unavailable",)
 
 
 @pytest.mark.database

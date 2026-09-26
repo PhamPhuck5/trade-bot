@@ -8,10 +8,11 @@ from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from types import MappingProxyType
-from typing import Protocol
+from typing import Protocol, cast
 
 from historian.domain.market import FeedType, MarketRecord, MarketType
 from historian.exchanges.base import MarketCapabilities, build_stream_key
+from historian.exchanges.binance.polling import BinancePollingSource, SuccessfulQuery
 from historian.exchanges.binance.rest import BinanceRecentSource, BinanceRestClient
 from historian.exchanges.binance.ws import BinanceLiveClient, BinanceLiveSession, live_session
 from historian.exchanges.errors import (
@@ -54,7 +55,7 @@ BINANCE_CAPABILITIES = MappingProxyType(
     }
 )
 
-_EXECUTABLE_LIVE_FEEDS = frozenset({FeedType.AGG_TRADE, FeedType.CANDLE})
+_WEBSOCKET_FEEDS = frozenset({FeedType.AGG_TRADE, FeedType.CANDLE})
 RestFactory = Callable[
     [MarketType, RedactedCredentials], AbstractAsyncContextManager[BinanceRestClient]
 ]
@@ -160,6 +161,7 @@ class BinanceAdapter:
                             ),
                             max_lag_seconds=feed.max_lag_seconds,
                             disconnect_grace_seconds=spec.disconnect_grace_seconds,
+                            poll_seconds=feed.poll_seconds,
                         )
                     )
         return tuple(sorted(requirements, key=lambda item: item.stream_key))
@@ -169,9 +171,6 @@ class BinanceAdapter:
     ) -> ProviderRuntime:
         requirements = self.expand_requirements(spec)
         definitions = _binding_definitions(spec, requirements)
-        for definition in definitions:
-            if definition.feed_type not in _EXECUTABLE_LIVE_FEEDS:
-                raise ProviderConfigError("binance_live_feed_not_implemented")
         if self._metadata is None:
             raise ProviderConfigError("metadata_service_not_configured")
         if self._rest_factory is None:
@@ -241,6 +240,12 @@ class BinanceProviderRuntime:
                 raise ProviderTransientError("metadata_not_ready") from error
             raise
         bindings_by_market = _group_bindings(bindings)
+        websocket_bindings_by_market = {
+            market_type: tuple(
+                binding for binding in market_bindings if binding.feed_type in _WEBSOCKET_FEEDS
+            )
+            for market_type, market_bindings in bindings_by_market.items()
+        }
         stack = AsyncExitStack()
         await stack.__aenter__()
         primary_error: BaseException | None = None
@@ -252,18 +257,25 @@ class BinanceProviderRuntime:
                     rest_clients[market_type] = await stack.enter_async_context(
                         self._rest_factory(market_type, self._credentials)
                     )
-                    live_client = await stack.enter_async_context(
-                        self._live_factory(market_type, self._credentials)
-                    )
-                    source_sessions[market_type] = await stack.enter_async_context(
-                        live_session(live_client, bindings_by_market[market_type])
-                    )
+                    if websocket_bindings_by_market.get(market_type):
+                        live_client = await stack.enter_async_context(
+                            self._live_factory(market_type, self._credentials)
+                        )
+                        source_sessions[market_type] = await stack.enter_async_context(
+                            live_session(live_client, websocket_bindings_by_market[market_type])
+                        )
 
                 frontiers = {
                     stream_key: frontier
                     for session in source_sessions.values()
                     for stream_key, frontier in session.frontiers.items()
                 }
+                polling = BinancePollingSource(rest_clients, clock=self._clock)
+                for binding in bindings:
+                    if binding.feed_type not in _WEBSOCKET_FEEDS:
+                        frontiers[binding.requirement.stream_key] = (
+                            await polling.capture_frontier(binding)
+                        ).source_time
             except SourceUnavailable as error:
                 raise ProviderTransientError("provider_unavailable") from error
             expected = {binding.requirement.stream_key for binding in bindings}
@@ -277,6 +289,7 @@ class BinanceProviderRuntime:
                 self._clock,
                 self._live_queue_maxsize,
                 pipelines=self._pipelines,
+                polling=polling,
             )
             self._active = active
             for binding in bindings:
@@ -292,6 +305,14 @@ class BinanceProviderRuntime:
                         name=f"binance-router:{self.provider_id}:{market_type.value}",
                     )
                 )
+            for binding in bindings:
+                if binding.feed_type not in _WEBSOCKET_FEEDS:
+                    tasks.append(
+                        task_group.create_task(
+                            active.poll_source(binding),
+                            name=f"binance-poll:{self.provider_id}:{binding.requirement.stream_key}",
+                        )
+                    )
             for binding in bindings:
                 tasks.append(
                     task_group.create_task(
@@ -378,15 +399,17 @@ class _ActiveRuntime:
         live_queue_maxsize: int,
         *,
         pipelines: Mapping[FeedType, FeedPipeline] | None = None,
+        polling: BinancePollingSource | None = None,
     ) -> None:
         self.bindings = bindings
         self._pipelines = pipelines or {}
+        self._polling = polling
         self.frontiers = MappingProxyType(dict(frontiers))
         self.recent_source = recent_source
         self._progress = progress
         self._clock = clock
         self._latest: dict[str, StreamProgress] = {}
-        self._queues: dict[str, asyncio.Queue[MarketRecord | _StreamEnd]] = {
+        self._queues: dict[str, asyncio.Queue[MarketRecord | SuccessfulQuery | _StreamEnd]] = {
             binding.requirement.stream_key: asyncio.Queue(maxsize=live_queue_maxsize)
             for binding in bindings
         }
@@ -486,9 +509,44 @@ class _ActiveRuntime:
                 if stream_key not in self._disabled_streams:
                     await self._queues[stream_key].put(_STREAM_END)
 
+    async def poll_source(self, binding: StreamBinding) -> None:
+        interval = binding.requirement.poll_seconds
+        if interval is None:
+            await self._source_failed(
+                (binding,),
+                "poll_interval_missing",
+                error=SourceContractError("poll_interval_missing"),
+            )
+            return
+        try:
+            if self._polling is None:
+                raise SourceContractError("polling_source_missing")
+            async for record in self._polling.events(binding, interval):
+                if binding.requirement.stream_key in self._disabled_streams:
+                    return
+                try:
+                    self._queues[binding.requirement.stream_key].put_nowait(record)
+                except asyncio.QueueFull:
+                    pipeline = self._pipelines.get(binding.feed_type)
+                    record_gap = getattr(pipeline, "record_live_gap", None)
+                    if record_gap is not None:
+                        await record_gap(binding, self._clock(), "live_buffer_overflow")
+                    await self.report_failure(binding, "live_buffer_overflow")
+                    if binding.requirement.required_for_ready:
+                        self._set_failure(ProviderTransientError("live_buffer_overflow"))
+                    return
+        except asyncio.CancelledError:
+            raise
+        except (ProviderTransientError, SourceUnavailable, OSError, TimeoutError):
+            await self._source_failed((binding,), "provider_unavailable", retryable=True)
+        except Exception as error:
+            await self._source_failed((binding,), "source_contract_error", error=error)
+
     async def consume_pipeline(self, binding: StreamBinding, pipeline: FeedPipeline) -> None:
         try:
-            await pipeline.consume_live(binding, self._events(binding), self.report)
+            await pipeline.consume_live(
+                binding, cast(AsyncIterator[MarketRecord], self._events(binding)), self.report
+            )
         except asyncio.CancelledError:
             raise
         except (ProviderTransientError, SourceUnavailable, OSError, TimeoutError):
@@ -502,7 +560,9 @@ class _ActiveRuntime:
             if binding.requirement.required_for_ready:
                 self._set_failure(error)
 
-    async def _events(self, binding: StreamBinding) -> AsyncIterator[MarketRecord]:
+    async def _events(
+        self, binding: StreamBinding
+    ) -> AsyncIterator[MarketRecord | SuccessfulQuery]:
         queue = self._queues[binding.requirement.stream_key]
         while True:
             item = await queue.get()

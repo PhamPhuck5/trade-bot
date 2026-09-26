@@ -1,12 +1,9 @@
 from dataclasses import replace
 from pathlib import Path
 
-import pytest
-
 from historian.config import Settings
 from historian.db.pool import Database
 from historian.domain.market import FeedType
-from historian.exchanges.errors import ProviderConfigError
 from historian.runtime.providers import load_provider_configuration
 from historian.runtime.readiness import ReadinessRegistry
 
@@ -48,8 +45,7 @@ def test_default_trade_runtime_installs_real_hot_pipeline_and_owned_background_j
     assert len(providers) == 1
     assert len(providers[0].requirements) == 6
     assert runtime.pipelines.require(FeedType.AGG_TRADE).feed_type is FeedType.AGG_TRADE
-    with pytest.raises(ProviderConfigError, match="feed_pipeline_not_registered"):
-        runtime.pipelines.require(FeedType.CANDLE)
+    assert runtime.pipelines.require(FeedType.CANDLE).feed_type is FeedType.CANDLE
     assert {name for name, _, _ in runtime.background_jobs()} == {
         "archive-plan",
         "archive",

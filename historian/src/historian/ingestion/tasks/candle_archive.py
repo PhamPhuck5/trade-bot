@@ -217,9 +217,7 @@ async def _merge_archive_dirty_range(
     end: datetime,
 ) -> None:
     stream_key = f"archive:{instrument_id}:candle"
-    await connection.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", stream_key
-    )
+    await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", stream_key)
     row = await connection.fetchrow(
         "SELECT last_event_time,checkpoint::text AS checkpoint FROM collector_checkpoints "
         "WHERE stream_key=$1 FOR UPDATE",
@@ -227,6 +225,10 @@ async def _merge_archive_dirty_range(
     )
     payload = {} if row is None else json.loads(row["checkpoint"])
     payload = add_dirty_range(payload, start, end)
+    generation = payload.get("statistics_dirty_generation", 0)
+    if type(generation) is not int:
+        raise ValueError("checkpoint_statistics_dirty_invalid")
+    payload["statistics_dirty_generation"] = generation + 1
     position = end - timedelta(minutes=1)
     if row is not None and row["last_event_time"] is not None:
         position = max(position, row["last_event_time"])
