@@ -63,3 +63,15 @@ From `historian/` with
 - GREEN: `python -m pytest tests/integration/test_query_plans.py -q` — **6 passed**.
 - Focused Task 2 regression suite plus migration-discovery unit test — **25 passed**.
 - Ruff check/format and strict mypy for the Task 2 repository/migration sources remain clean.
+
+## Review fix round 2
+
+- The non-gap plan cases previously created only one row per hypertable, so disabling sequential
+  scans did not represent a meaningful populated-series plan check.
+- RED: `python -m pytest tests/integration/test_query_plans.py -k ix_trades_series -q` failed the
+  new fixture population gate with `assert 1 >= 128`.
+- The shared fixture now inserts 128 deterministic rows for trades, candles, funding, OI, and
+  statistics using set-based `generate_series` statements. Trades deliberately share event time
+  and differ by native aggregate ID; the single-time series use chronological minute identities.
+- GREEN: all **6 query-plan tests passed** in 4.42 seconds. The focused Task 2 suite remained
+  **25 passed**; Ruff check/format and strict mypy remained clean.

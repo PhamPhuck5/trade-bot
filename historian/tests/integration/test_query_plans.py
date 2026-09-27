@@ -30,34 +30,42 @@ async def plan_db() -> AsyncIterator[tuple[asyncpg.Connection, int]]:
     await connection.execute(
         "INSERT INTO market_trades(instrument_id,event_time,native_aggregate_id,price,quantity,"
         "quote_quantity,buyer_is_maker,source,received_time) "
-        "VALUES($1,$2,1,100,1,100,false,'websocket',$2)",
+        "SELECT $1,$2,sequence,100,1,100,false,'websocket',$2 "
+        "FROM generate_series(1,128) AS sequence",
         instrument_id,
         event_time,
     )
     await connection.execute(
         "INSERT INTO market_candles(instrument_id,interval_seconds,open_time,close_time,open,high,"
-        "low,close,base_volume,is_closed,source,source_priority,received_time) VALUES($1,60,"
-        "$2::timestamptz,$2::timestamptz + interval '1 minute',100,100,100,100,1,true,"
-        "'exchange_archive',20,$2::timestamptz)",
+        "low,close,base_volume,is_closed,source,source_priority,received_time) "
+        "SELECT $1,60,$2::timestamptz + sequence * interval '1 minute',"
+        "$2::timestamptz + (sequence + 1) * interval '1 minute',100,100,100,100,1,true,"
+        "'exchange_archive',20,$2::timestamptz FROM generate_series(0,127) AS sequence",
         instrument_id,
         event_time,
     )
     await connection.execute(
         "INSERT INTO funding_rates(instrument_id,funding_time,funding_rate,source,received_time) "
-        "VALUES($1,$2,0.0001,'funding_rate_rest',$2)",
+        "SELECT $1,$2::timestamptz + sequence * interval '1 minute',0.0001,"
+        "'funding_rate_rest',$2::timestamptz FROM generate_series(0,127) AS sequence",
         instrument_id,
         event_time,
     )
     await connection.execute(
         "INSERT INTO open_interest(instrument_id,resolution_seconds,sample_time,open_interest,"
-        "source,source_priority,received_time) VALUES($1,300,$2,10,'historical_rest',20,$2)",
+        "source,source_priority,received_time) SELECT $1,300,"
+        "$2::timestamptz + sequence * interval '1 minute',10,'historical_rest',20,"
+        "$2::timestamptz FROM generate_series(0,127) AS sequence",
         instrument_id,
         event_time,
     )
     await connection.execute(
         "INSERT INTO market_statistics(instrument_id,duration_code,start_time,end_time,"
-        "feature_schema_version,source_cutoff,is_final) VALUES($1,'PT1M',$2::timestamptz,"
-        "$2::timestamptz + interval '1 minute',1,$2::timestamptz + interval '1 minute',true)",
+        "feature_schema_version,source_cutoff,is_final) SELECT $1,'PT1M',"
+        "$2::timestamptz + sequence * interval '1 minute',"
+        "$2::timestamptz + (sequence + 1) * interval '1 minute',1,"
+        "$2::timestamptz + (sequence + 1) * interval '1 minute',true "
+        "FROM generate_series(0,127) AS sequence",
         instrument_id,
         event_time,
     )
@@ -89,30 +97,35 @@ def _index_names(plan: object) -> set[str]:
 
 @pytest.mark.database
 @pytest.mark.parametrize(
-    ("index_name", "query"),
+    ("index_name", "count_query", "query"),
     [
         (
             "ix_trades_series",
+            "SELECT count(*) FROM market_trades",
             "SELECT * FROM market_trades WHERE instrument_id=$1 AND event_time >= $2 "
             "ORDER BY event_time,native_aggregate_id LIMIT 2",
         ),
         (
             "ix_candles_series",
+            "SELECT count(*) FROM market_candles",
             "SELECT * FROM market_candles WHERE instrument_id=$1 AND interval_seconds=60 "
             "AND open_time >= $2 ORDER BY open_time LIMIT 2",
         ),
         (
             "ix_funding_series",
+            "SELECT count(*) FROM funding_rates",
             "SELECT * FROM funding_rates WHERE instrument_id=$1 AND funding_time >= $2 "
             "ORDER BY funding_time LIMIT 2",
         ),
         (
             "ix_oi_series",
+            "SELECT count(*) FROM open_interest",
             "SELECT * FROM open_interest WHERE instrument_id=$1 AND resolution_seconds=300 "
             "AND sample_time >= $2 ORDER BY sample_time LIMIT 2",
         ),
         (
             "ix_statistics_series",
+            "SELECT count(*) FROM market_statistics",
             "SELECT * FROM market_statistics WHERE instrument_id=$1 "
             "AND duration_code='PT1M' AND feature_schema_version=1 "
             "AND start_time >= $2 ORDER BY start_time LIMIT 2",
@@ -120,9 +133,10 @@ def _index_names(plan: object) -> set[str]:
     ],
 )
 async def test_query_indexes_are_plan_eligible(
-    plan_db: tuple[asyncpg.Connection, int], index_name: str, query: str
+    plan_db: tuple[asyncpg.Connection, int], index_name: str, count_query: str, query: str
 ) -> None:
     connection, instrument_id = plan_db
+    assert await connection.fetchval(count_query) >= 128
     async with connection.transaction():
         await connection.execute("SET LOCAL enable_seqscan=off")
         raw_plan = await connection.fetchval(
