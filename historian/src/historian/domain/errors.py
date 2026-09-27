@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 
+
 class HistorianError(Exception):
     code = "internal_error"
     public_message = "Historian request failed"

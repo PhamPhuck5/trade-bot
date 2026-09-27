@@ -96,3 +96,18 @@ def test_query_capabilities_reject_nonpositive_limits(field: str) -> None:
 def test_query_capabilities_default_limit_cannot_exceed_maximum() -> None:
     with pytest.raises(ValidationError):
         settings(query_default_limit=501, query_max_limit=500)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("query_max_limit", 5001),
+        ("query_max_symbols", 101),
+        ("query_max_gap_metadata", 101),
+        ("query_max_response_bytes", 8_388_609),
+        ("cursor_max_bytes", 2049),
+    ],
+)
+def test_query_capabilities_hard_ceiling_cannot_be_raised(field: str, value: int) -> None:
+    with pytest.raises(ValidationError):
+        settings(**{field: value})

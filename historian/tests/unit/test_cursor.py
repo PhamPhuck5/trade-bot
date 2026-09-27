@@ -246,6 +246,19 @@ def test_cursor_rejects_duplicate_noncanonical_and_malformed_json(
         decode(codec, signed(payload), state)
 
 
+def test_cursor_rejects_valid_shape_with_duplicate_key_or_whitespace(
+    codec: CursorCodec, state: CursorState
+) -> None:
+    payload = base64.urlsafe_b64decode(codec.encode(state).split(".")[0] + "==")
+    variants = (
+        payload.replace(b'"v":1}', b'"v":1,"v":1}'),
+        payload.replace(b'"v":1}', b'"v": 1}'),
+    )
+    for variant in variants:
+        with pytest.raises(InvalidCursorError, match="invalid_cursor"):
+            decode(codec, signed(variant), state)
+
+
 def test_cursor_rejects_bad_base64_shape_as_stable_error(
     codec: CursorCodec, state: CursorState
 ) -> None:
@@ -276,6 +289,14 @@ def test_cursor_encode_rejects_inconsistent_retention_state(
 ) -> None:
     with pytest.raises(InvalidCursorError, match="invalid_cursor"):
         codec.encode(replace(state, retention_boundary=utc("2026-09-10T00:00:01Z")))
+
+
+@pytest.mark.parametrize("invalid_version", [True, 1.0])
+def test_cursor_encode_never_serializes_noninteger_version(
+    codec: CursorCodec, state: CursorState, invalid_version: object
+) -> None:
+    with pytest.raises(InvalidCursorError, match="invalid_cursor"):
+        codec.encode(replace(state, version=invalid_version))  # type: ignore[arg-type]
 
 
 def test_query_fingerprint_is_stable_and_forbids_float() -> None:

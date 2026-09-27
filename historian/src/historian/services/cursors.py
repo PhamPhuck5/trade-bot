@@ -134,7 +134,24 @@ class CursorCodec:
 
     def encode(self, state: CursorState) -> str:
         try:
-            if state.version != 1 or not _HEX.fullmatch(state.query_fingerprint):
+            if (
+                type(state.version) is not int
+                or state.version != 1
+                or not _HEX.fullmatch(state.query_fingerprint)
+            ):
+                raise InvalidCursorError()
+            cutoff = state.snapshot_cutoff
+            effective = state.effective_start
+            retention = state.retention_boundary
+            if (
+                (effective is None and retention is not None)
+                or (
+                    effective is not None
+                    and (effective >= cutoff or (retention is not None and retention > effective))
+                )
+                or not state.last
+                or any(type(item) is not str for item in state.last)
+            ):
                 raise InvalidCursorError()
             document = {
                 "v": state.version,

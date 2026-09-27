@@ -88,11 +88,11 @@ class Settings(BaseSettings):
     mcp_allowed_origins: tuple[str, ...] = ()
     mcp_max_request_bytes: PositiveInt = 1_048_576
     query_default_limit: PositiveInt = 500
-    query_max_limit: PositiveInt = 5000
-    query_max_symbols: PositiveInt = 100
-    query_max_gap_metadata: PositiveInt = 100
-    query_max_response_bytes: PositiveInt = 8_388_608
-    cursor_max_bytes: PositiveInt = 2048
+    query_max_limit: Annotated[int, Field(gt=0, le=5000)] = 5000
+    query_max_symbols: Annotated[int, Field(gt=0, le=100)] = 100
+    query_max_gap_metadata: Annotated[int, Field(gt=0, le=100)] = 100
+    query_max_response_bytes: Annotated[int, Field(gt=0, le=8_388_608)] = 8_388_608
+    cursor_max_bytes: Annotated[int, Field(gt=0, le=2048)] = 2048
     query_candle_intervals_seconds: frozenset[int] = Field(default_factory=lambda: frozenset({60}))
     query_open_interest_resolutions_seconds: frozenset[int] = Field(
         default_factory=lambda: frozenset({60, 300})
