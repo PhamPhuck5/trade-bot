@@ -5,8 +5,9 @@ from __future__ import annotations
 import secrets
 from collections.abc import Awaitable, Callable
 
-from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
+
+from historian.api.errors import fixed_error
 
 AsgiApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
@@ -34,15 +35,10 @@ class ApiKeyAuthMiddleware:
             and secrets.compare_digest(parts[1], self._api_key)
         )
         if not valid:
-            response = JSONResponse(
-                {
-                    "error": {
-                        "code": "unauthorized",
-                        "message": "Unauthorized",
-                        "retryable": False,
-                        "details": {},
-                    }
-                },
+            response = fixed_error(
+                code="authentication_failed",
+                message="Authentication failed",
+                retryable=False,
                 status_code=401,
                 headers={"WWW-Authenticate": "Bearer"},
             )

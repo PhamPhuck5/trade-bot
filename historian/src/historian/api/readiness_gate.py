@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
 from historian.api.auth import AsgiApp, _protected
+from historian.api.errors import fixed_error
 from historian.runtime.readiness import ReadinessRegistry
 
 
@@ -20,15 +20,10 @@ class ReadinessGateMiddleware:
             return
         snapshot = self._readiness.snapshot()
         if not snapshot.ready:
-            response = JSONResponse(
-                {
-                    "error": {
-                        "code": "historian_not_ready",
-                        "message": "Historian data is not ready",
-                        "retryable": True,
-                        "details": {"blockers": list(snapshot.blockers)},
-                    }
-                },
+            response = fixed_error(
+                code="historian_not_ready",
+                message="Historian data is not ready",
+                retryable=True,
                 status_code=503,
                 headers={"Retry-After": "5"},
             )

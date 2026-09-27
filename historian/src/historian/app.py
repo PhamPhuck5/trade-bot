@@ -3,13 +3,21 @@
 from collections.abc import Callable, Mapping, Sequence
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 
 from historian.api.auth import ApiKeyAuthMiddleware
+from historian.api.errors import (
+    handle_historian_error,
+    handle_request_validation,
+    handle_unexpected_error,
+)
 from historian.api.readiness_gate import ReadinessGateMiddleware
+from historian.api.router import create_v1_router
 from historian.api.routes.health import create_health_router
 from historian.config import Settings, get_settings
 from historian.db.migrations import LATEST_SCHEMA_VERSION
 from historian.db.pool import Database
+from historian.domain.errors import HistorianError
 from historian.exchanges.binance.adapter import (
     BinanceAdapter,
     LiveFactory,
@@ -30,12 +38,15 @@ from historian.mcp.server import create_mcp, mount_mcp
 from historian.repositories.checkpoints import IngestionUnitOfWork
 from historian.repositories.gaps import GapRepository
 from historian.repositories.instruments import MetadataRepository
+from historian.repositories.queries import QueryRepository
 from historian.repositories.statistics import StatisticsRepository
 from historian.repositories.trades import TradeBatchWriter, TradeRepository
 from historian.runtime.providers import ProviderConfiguration, ProviderRegistry
 from historian.runtime.readiness import ReadinessRegistry
 from historian.runtime.trade_runtime import Phase6TradeRuntime
+from historian.services.cursors import CursorCodec
 from historian.services.metadata import MetadataService, MetadataSource
+from historian.services.queries import MarketDataService, MarketQueryService
 
 PipelineRegistryFactory = Callable[[Database], FeedPipelineRegistry]
 MetadataSourcesFactory = Callable[[ProviderConfiguration], Mapping[str, MetadataSource]]
@@ -97,6 +108,7 @@ def create_app(
     provider_composition: ProviderComposition | None = None,
     runtime_contexts: Sequence[RuntimeContextFactory] = (),
     background_jobs_factory: BackgroundJobsFactory | None = None,
+    market_data_service: MarketDataService | None = None,
 ) -> FastAPI:
     if provider_registry is not None and provider_composition is not None:
         raise ValueError("provider_registry_and_composition_are_mutually_exclusive")
@@ -145,7 +157,20 @@ def create_app(
     )
     app.state.settings = resolved_settings
     app.state.readiness = readiness
+    if market_data_service is None:
+        market_data_service = MarketDataService(
+            MarketQueryService(
+                QueryRepository(_ApplicationDatabase(app)),
+                CursorCodec(resolved_settings.api_key.get_secret_value().encode("utf-8")),
+                readiness,
+                {},
+                resolved_settings,
+            ),
+            max_response_bytes=resolved_settings.query_max_response_bytes,
+        )
+    app.state.market_data_service = market_data_service
     app.include_router(create_health_router(readiness))
+    app.include_router(create_v1_router())
     mount_mcp(app, mounted_mcp)
     app.state.mcp = mounted_mcp
     app.add_middleware(ReadinessGateMiddleware, readiness=readiness)
@@ -153,4 +178,17 @@ def create_app(
         ApiKeyAuthMiddleware,
         api_key=resolved_settings.api_key.get_secret_value(),
     )
+    app.add_exception_handler(HistorianError, handle_historian_error)  # type: ignore[arg-type]
+    app.add_exception_handler(RequestValidationError, handle_request_validation)  # type: ignore[arg-type]
+    app.add_exception_handler(Exception, handle_unexpected_error)
     return app
+
+
+class _ApplicationDatabase(Database):
+    """Route repositories borrow the pool created and owned by application lifespan."""
+
+    def __init__(self, app: FastAPI) -> None:
+        self._app = app
+
+    def acquire(self):  # type: ignore[no-untyped-def]
+        return self._app.state.database.acquire()

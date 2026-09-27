@@ -7,8 +7,11 @@ from types import SimpleNamespace
 from typing import cast
 from uuid import UUID
 
+import httpx
 import pytest
+from fastapi import FastAPI
 
+from historian.app import create_app
 from historian.config import Settings
 from historian.domain.errors import (
     CursorExpiredByRetentionError,
@@ -50,9 +53,15 @@ from historian.domain.statistics import DurationCode
 from historian.ingestion.base import StreamBinding
 from historian.repositories.queries import QueryRepository, ResolvedInstrument
 from historian.runtime.models import StreamPhase, StreamProgress, StreamRequirement
+from historian.runtime.providers import ProviderRegistry
 from historian.runtime.readiness import ReadinessRegistry, StreamStateSnapshot
 from historian.services.cursors import CursorCodec, encode_cursor_time, query_fingerprint
-from historian.services.queries import MarketQueryService
+from historian.services.queries import MarketDataService, MarketQueryService
+from historian.services.serialization import (
+    PublicCoverageSummary,
+    PublicPage,
+    PublicQueryMeta,
+)
 
 BASE = datetime(2026, 9, 1, tzinfo=UTC)
 
@@ -1026,3 +1035,282 @@ async def test_gap_cursor_rejects_changed_filters() -> None:
                 page=PageSpec(1, first.meta.next_cursor),
             )
         )
+
+
+class RouteServiceSpy:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, object]] = []
+        self.error: BaseException | None = None
+
+    async def _call(self, name: str, query: object) -> PublicPage[object]:
+        self.calls.append((name, query))
+        if self.error is not None:
+            raise self.error
+        return cast(PublicPage[object], _empty_public_page())
+
+    async def get_instruments(self, query: InstrumentListQuery) -> PublicPage[object]:
+        return await self._call("get_instruments", query)
+
+    async def get_latest_prices(self, query: LatestPricesQuery) -> PublicPage[object]:
+        return await self._call("get_latest_prices", query)
+
+    async def get_trades(self, query: SeriesQuery) -> PublicPage[object]:
+        return await self._call("get_trades", query)
+
+    async def get_candles(self, query: CandleQuery) -> PublicPage[object]:
+        return await self._call("get_candles", query)
+
+    async def get_funding_history(self, query: SeriesQuery) -> PublicPage[object]:
+        return await self._call("get_funding_history", query)
+
+    async def get_open_interest(self, query: OpenInterestQuery) -> PublicPage[object]:
+        return await self._call("get_open_interest", query)
+
+    async def get_market_statistics(self, query: StatisticsQuery) -> PublicPage[object]:
+        return await self._call("get_market_statistics", query)
+
+    async def check_data_freshness(self, query: FreshnessQuery) -> PublicPage[object]:
+        return await self._call("check_data_freshness", query)
+
+    async def find_data_gaps(self, query: GapsQuery) -> PublicPage[object]:
+        return await self._call("find_data_gaps", query)
+
+
+def _empty_public_page() -> PublicPage[object]:
+    return PublicPage[object](
+        data=(),
+        meta=PublicQueryMeta(
+            as_of=BASE,
+            snapshot_cutoff=BASE,
+            snapshot_consistency="bounded_event_time",
+            instrument=None,
+            next_cursor=None,
+            partial=False,
+            coverage=PublicCoverageSummary(state=QueryCoverageState.COMPLETE, reason_codes=()),
+            gaps=(),
+            gaps_truncated=False,
+            source_semantics={},
+            raw_retained_from=None,
+            statistics_retained_from=None,
+        ),
+    )
+
+
+def _route_app(service: RouteServiceSpy) -> FastAPI:
+    settings = Settings.model_validate(
+        {
+            "database_url": "postgresql://u:p@localhost/db",
+            "api_key": "route-secret",
+            "provider_config_path": __file__,
+            "mcp_allowed_hosts": ["testserver"],
+            "readiness_recovery_stable_seconds": 0,
+        }
+    )
+    return create_app(
+        settings=settings,
+        provider_registry=ProviderRegistry(),
+        market_data_service=cast(MarketDataService, service),
+    )
+
+
+async def _ready_route_app(service: RouteServiceSpy) -> FastAPI:
+    app = _route_app(service)
+    await app.state.readiness.evaluate(BASE)
+    return app
+
+
+AUTH = {"Authorization": "Bearer route-secret"}
+SERIES_RANGE = "start=2026-09-01T00%3A00%3A00Z&end=2026-09-01T01%3A00%3A00Z"
+KEY = "exchange=binance&market_type=spot&symbol=BTCUSDT"
+ROUTE_CASES = (
+    ("get_instruments", "/v1/instruments?symbol=ETHUSDT&symbol=BTCUSDT&limit=2"),
+    ("get_latest_prices", "/v1/prices/latest?exchange=binance&market_type=spot&symbol=BTCUSDT"),
+    ("get_trades", f"/v1/trades?{KEY}&{SERIES_RANGE}"),
+    ("get_candles", f"/v1/candles?{KEY}&{SERIES_RANGE}"),
+    ("get_funding_history", f"/v1/funding?{KEY}&{SERIES_RANGE}"),
+    (
+        "get_open_interest",
+        f"/v1/open-interest?{KEY}&resolution_seconds=300&{SERIES_RANGE}",
+    ),
+    (
+        "get_market_statistics",
+        f"/v1/market-statistics?{KEY}&duration_code=PT1H&{SERIES_RANGE}",
+    ),
+    ("check_data_freshness", f"/v1/data/freshness?{KEY}"),
+    (
+        "find_data_gaps",
+        f"/v1/data/gaps?{KEY}&{SERIES_RANGE}&feed_type=candle&feed_type=agg_trade"
+        "&status=failed&status=detected",
+    ),
+)
+
+
+@pytest.mark.asyncio
+async def test_rest_discovery_exposes_exact_phase_8_get_routes_and_models() -> None:
+    app = await _ready_route_app(RouteServiceSpy())
+    schema = app.openapi()
+    paths = {
+        path: tuple(sorted(operation.upper() for operation in operations))
+        for path, operations in schema["paths"].items()
+        if path.startswith("/v1/")
+    }
+
+    assert paths == {
+        "/v1/candles": ("GET",),
+        "/v1/data/freshness": ("GET",),
+        "/v1/data/gaps": ("GET",),
+        "/v1/funding": ("GET",),
+        "/v1/instruments": ("GET",),
+        "/v1/market-statistics": ("GET",),
+        "/v1/open-interest": ("GET",),
+        "/v1/prices/latest": ("GET",),
+        "/v1/trades": ("GET",),
+    }
+    assert all(not path.endswith("/") for path in paths)
+    assert not any(path.startswith("/v1/datasets") for path in schema["paths"])
+    assert "PublicQueryMeta" in schema["components"]["schemas"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "url"), ROUTE_CASES)
+async def test_rest_routes_call_shared_facade_once(method: str, url: str) -> None:
+    service = RouteServiceSpy()
+    app = await _ready_route_app(service)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.get(url, headers=AUTH)
+
+    assert response.status_code == 200
+    assert [name for name, _ in service.calls] == [method]
+    assert response.json()["meta"]["as_of"] == "2026-09-01T00:00:00.000000Z"
+
+
+@pytest.mark.asyncio
+async def test_rest_query_models_normalize_repeated_keys_and_hyphenated_routes() -> None:
+    service = RouteServiceSpy()
+    app = await _ready_route_app(service)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        instruments = await client.get(
+            "/v1/instruments?exchange=%20BINANCE%20&market_type=spot"
+            "&symbol=ethusdt&symbol=BTCUSDT&status=TRADING&limit=2",
+            headers=AUTH,
+        )
+        await client.get(ROUTE_CASES[-1][1], headers=AUTH)
+
+    assert instruments.status_code == 200
+    instrument_query = cast(InstrumentListQuery, service.calls[0][1])
+    assert instrument_query.exchange == "binance"
+    assert instrument_query.symbols == ("BTCUSDT", "ETHUSDT")
+    gap_query = cast(GapsQuery, service.calls[1][1])
+    assert gap_query.feed_types == (FeedType.AGG_TRADE, FeedType.CANDLE)
+    assert gap_query.statuses == (GapStatus.DETECTED, GapStatus.FAILED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("_method", "url"), ROUTE_CASES)
+async def test_rest_authentication_and_readiness_precede_route_validation(
+    _method: str, url: str
+) -> None:
+    service = RouteServiceSpy()
+    app = _route_app(service)
+    path = url.split("?", 1)[0]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        unauthorized = await client.get(path)
+        unready = await client.get(path, headers=AUTH)
+
+    assert unauthorized.status_code == 401
+    assert unauthorized.json() == {
+        "error": {
+            "code": "authentication_failed",
+            "message": "Authentication failed",
+            "retryable": False,
+            "details": {},
+        }
+    }
+    assert "Retry-After" not in unauthorized.headers
+    assert unready.status_code == 503
+    assert unready.headers["Retry-After"] == "5"
+    assert unready.json() == {
+        "error": {
+            "code": "historian_not_ready",
+            "message": "Historian data is not ready",
+            "retryable": True,
+            "details": {},
+        }
+    }
+    assert service.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    (
+        f"/v1/trades?{KEY}&{SERIES_RANGE}&unexpected=1",
+        f"/v1/trades?{KEY}&start=2026-09-01T00%3A00%3A00&end=2026-09-01T01%3A00%3A00Z",
+        f"/v1/open-interest?{KEY}&resolution_seconds=0&{SERIES_RANGE}",
+        "/v1/prices/latest?exchange=binance&market_type=spot",
+        f"/v1/candles?{KEY}&interval_seconds=60&interval_seconds=300&{SERIES_RANGE}",
+        "/v1/instruments?status=TRADING&status=BREAK",
+    ),
+)
+async def test_rest_request_validation_is_normalized_before_service(url: str) -> None:
+    service = RouteServiceSpy()
+    app = await _ready_route_app(service)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.get(url, headers=AUTH)
+
+    assert response.status_code == 422
+    assert response.json()["error"] == {
+        "code": "invalid_request",
+        "message": "Request is invalid",
+        "retryable": False,
+        "details": {},
+    }
+    assert "Retry-After" not in response.headers
+    assert service.calls == []
+
+
+@pytest.mark.asyncio
+async def test_rest_get_rejects_request_body_before_service() -> None:
+    service = RouteServiceSpy()
+    app = await _ready_route_app(service)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.request(
+            "GET",
+            "/v1/instruments",
+            headers=AUTH,
+            json={"exchange": "binance"},
+        )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert service.calls == []
+
+
+@pytest.mark.asyncio
+async def test_rest_maps_domain_and_unexpected_errors_without_leaking_text() -> None:
+    service = RouteServiceSpy()
+    app = await _ready_route_app(service)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://testserver",
+    ) as client:
+        service.error = NotFoundError()
+        missing = await client.get(ROUTE_CASES[2][1], headers=AUTH)
+        service.error = RuntimeError("private database detail")
+        failed = await client.get(ROUTE_CASES[2][1], headers=AUTH)
+
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "instrument_not_found"
+    assert failed.status_code == 500
+    assert failed.json()["error"]["code"] == "internal_error"
+    assert "private database detail" not in failed.text
