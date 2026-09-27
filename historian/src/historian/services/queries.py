@@ -58,6 +58,20 @@ from historian.runtime.models import StreamPhase
 from historian.runtime.readiness import ReadinessRegistry, stream_is_current
 from historian.services.coverage import EffectiveRange, apply_retention, summarize_coverage
 from historian.services.cursors import CursorCodec, encode_cursor_time, query_fingerprint
+from historian.services.serialization import (
+    PublicCandleRecord,
+    PublicFreshnessRecord,
+    PublicFundingRecord,
+    PublicGapRecord,
+    PublicInstrumentRecord,
+    PublicLatestPriceRecord,
+    PublicOpenInterestRecord,
+    PublicPage,
+    PublicStatisticsRecord,
+    PublicTradeRecord,
+    enforce_response_size,
+    serialize_page,
+)
 
 T = TypeVar("T")
 A = TypeVar("A")
@@ -840,6 +854,82 @@ class MarketQueryService:
             raw_retained_from=raw_retained_from,
             statistics_retained_from=statistics_retained_from,
         )
+
+
+class MarketDataService:
+    """Transport-facing serializer and response-boundary facade."""
+
+    def __init__(
+        self,
+        queries: MarketQueryService,
+        *,
+        max_response_bytes: int = 8_388_608,
+    ) -> None:
+        if type(max_response_bytes) is not int or max_response_bytes <= 0:
+            raise ValueError("max_response_bytes_must_be_positive")
+        self._queries = queries
+        self._max_response_bytes = max_response_bytes
+
+    async def get_instruments(
+        self, query: InstrumentListQuery
+    ) -> PublicPage[PublicInstrumentRecord]:
+        page = serialize_page(await self._queries.get_instruments(query), PublicInstrumentRecord)
+        enforce_response_size(page, self._max_response_bytes)
+        return page
+
+    async def get_latest_prices(
+        self, query: LatestPricesQuery
+    ) -> PublicPage[PublicLatestPriceRecord]:
+        page = serialize_page(await self._queries.get_latest_prices(query), PublicLatestPriceRecord)
+        enforce_response_size(page, self._max_response_bytes)
+        return page
+
+    async def get_trades(self, query: SeriesQuery) -> PublicPage[PublicTradeRecord]:
+        page = serialize_page(await self._queries.get_trades(query), PublicTradeRecord)
+        enforce_response_size(page, self._max_response_bytes)
+        return page
+
+    async def get_candles(self, query: CandleQuery) -> PublicPage[PublicCandleRecord]:
+        page = serialize_page(await self._queries.get_candles(query), PublicCandleRecord)
+        enforce_response_size(page, self._max_response_bytes)
+        return page
+
+    async def get_funding_history(self, query: SeriesQuery) -> PublicPage[PublicFundingRecord]:
+        page = serialize_page(await self._queries.get_funding_history(query), PublicFundingRecord)
+        enforce_response_size(page, self._max_response_bytes)
+        return page
+
+    async def get_open_interest(
+        self, query: OpenInterestQuery
+    ) -> PublicPage[PublicOpenInterestRecord]:
+        page = serialize_page(
+            await self._queries.get_open_interest(query), PublicOpenInterestRecord
+        )
+        enforce_response_size(page, self._max_response_bytes)
+        return page
+
+    async def get_market_statistics(
+        self, query: StatisticsQuery
+    ) -> PublicPage[PublicStatisticsRecord]:
+        page = serialize_page(
+            await self._queries.get_market_statistics(query), PublicStatisticsRecord
+        )
+        enforce_response_size(page, self._max_response_bytes)
+        return page
+
+    async def check_data_freshness(
+        self, query: FreshnessQuery
+    ) -> PublicPage[PublicFreshnessRecord]:
+        page = serialize_page(
+            await self._queries.check_data_freshness(query), PublicFreshnessRecord
+        )
+        enforce_response_size(page, self._max_response_bytes)
+        return page
+
+    async def find_data_gaps(self, query: GapsQuery) -> PublicPage[PublicGapRecord]:
+        page = serialize_page(await self._queries.find_data_gaps(query), PublicGapRecord)
+        enforce_response_size(page, self._max_response_bytes)
+        return page
 
 
 _GAP_DETECTED = GapStatus.DETECTED

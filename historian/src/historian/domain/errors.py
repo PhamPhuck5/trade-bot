@@ -1,20 +1,25 @@
 """Stable, sanitized errors for public historian queries."""
 
 from collections.abc import Mapping
+from types import MappingProxyType
 
 
 class HistorianError(Exception):
     code = "internal_error"
     public_message = "Historian request failed"
     retryable = False
+    http_status = 500
     allowed_details: frozenset[str] = frozenset()
 
     def __init__(self, details: Mapping[str, str | int | bool | None] | None = None) -> None:
-        self.details = {
-            key: value
-            for key, value in (details or {}).items()
-            if key in self.allowed_details and (value is None or type(value) in (str, int, bool))
-        }
+        self.details: Mapping[str, str | int | bool | None] = MappingProxyType(
+            {
+                key: value
+                for key, value in (details or {}).items()
+                if key in self.allowed_details
+                and (value is None or type(value) in (str, int, bool))
+            }
+        )
         super().__init__(self.code)
 
     def __str__(self) -> str:
@@ -24,6 +29,7 @@ class HistorianError(Exception):
 class ValidationError(HistorianError):
     code = "invalid_request"
     public_message = "Request is invalid"
+    http_status = 422
 
 
 class RangeLimitError(ValidationError):
@@ -59,46 +65,56 @@ class UnsupportedSchemaVersionError(ValidationError):
 class NotFoundError(HistorianError):
     code = "instrument_not_found"
     public_message = "Instrument was not found"
+    http_status = 404
 
 
 class DatabaseUnavailable(HistorianError):
     code = "database_unavailable"
     public_message = "Database is temporarily unavailable"
     retryable = True
+    http_status = 503
 
 
 class InvalidCursorError(ValidationError):
     code = "invalid_cursor"
+    public_message = "Cursor is invalid"
 
 
 class RangeNotRetainedError(HistorianError):
     code = "range_not_retained"
+    public_message = "Requested range is no longer retained"
+    http_status = 410
 
 
 class CursorExpiredByRetentionError(HistorianError):
     code = "cursor_expired_by_retention"
     public_message = "Cursor expired because retained data changed"
+    http_status = 410
 
 
 class LatestPriceNotFoundError(HistorianError):
     code = "latest_price_not_found"
     public_message = "Latest aggTrade price was not found"
+    http_status = 404
 
 
 class LatestPriceUnavailableError(HistorianError):
     code = "latest_price_unavailable"
     public_message = "Latest aggTrade price is temporarily unavailable"
     retryable = True
+    http_status = 503
 
 
 class ResponseTooLargeError(RangeLimitError):
     code = "response_too_large"
+    public_message = "Serialized response exceeds the configured size limit"
     allowed_details = frozenset({"max_response_bytes"})
 
 
 class DataInvariantError(HistorianError):
     code = "internal_error"
     public_message = "Historian request failed"
+    allowed_details = frozenset({"correlation_id"})
 
 
 class RawRetentionStateMissingError(DataInvariantError):
