@@ -21,11 +21,9 @@ _REPEATED_QUERY_KEYS = {
 
 
 async def validate_get_request(request: Request) -> None:
-    content_length = request.headers.get("content-length")
-    if (content_length is not None and content_length != "0") or request.headers.get(
-        "transfer-encoding"
-    ):
-        raise ValidationError()
+    async for chunk in request.stream():
+        if chunk:
+            raise ValidationError()
     allowed = _REPEATED_QUERY_KEYS.get(request.url.path, frozenset())
     counts = Counter(key for key, _value in request.query_params.multi_items())
     if any(count > 1 and key not in allowed for key, count in counts.items()):

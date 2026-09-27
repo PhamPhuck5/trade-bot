@@ -47,11 +47,11 @@ class QueryParams(BaseModel):
     def normalize_symbols(cls, value: str | tuple[str, ...]) -> str | tuple[str, ...]:
         if isinstance(value, str):
             normalized = value.strip().upper()
-            if not normalized:
+            if not normalized or "," in normalized:
                 raise ValueError("symbol_must_not_be_empty")
             return normalized
         normalized_values = tuple(symbol.strip().upper() for symbol in value)
-        if any(not symbol for symbol in normalized_values):
+        if any(not symbol or "," in symbol for symbol in normalized_values):
             raise ValueError("symbol_must_not_be_empty")
         return normalized_values
 

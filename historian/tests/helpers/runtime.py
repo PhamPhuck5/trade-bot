@@ -5,6 +5,8 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
+from historian.domain.market import FeedType, MarketType
+from historian.ingestion.base import StreamBinding
 from historian.runtime.models import (
     StreamPhase,
     StreamProgress,
@@ -16,8 +18,9 @@ NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 class FakeLiveSession:
-    def __init__(self, frontier: datetime) -> None:
+    def __init__(self, frontier: datetime, binding: StreamBinding) -> None:
         self._frontiers = {"fake:spot:BTCUSDT:agg_trade": frontier}
+        self.bindings = (binding,)
         self._closed = asyncio.Event()
 
     @property
@@ -49,7 +52,16 @@ class FakeProvider:
             self.transient_failures -= 1
             raise ProviderTransientError("temporary")
         self.live_active = True
-        session = FakeLiveSession(self.frontier)
+        session = FakeLiveSession(
+            self.frontier,
+            StreamBinding(
+                self.requirements[0],
+                1,
+                MarketType.SPOT,
+                "BTCUSDT",
+                FeedType.AGG_TRADE,
+            ),
+        )
         await progress(
             self.requirements[0].stream_key,
             StreamProgress(

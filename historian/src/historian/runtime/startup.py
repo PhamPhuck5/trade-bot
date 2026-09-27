@@ -8,6 +8,7 @@ import random
 from collections.abc import Callable
 from datetime import UTC, datetime
 
+from historian.runtime.bindings import ResolvedBindingCatalog
 from historian.runtime.models import StartupPhase, StreamPhase, StreamProgress
 from historian.runtime.providers import ProviderRuntime, ProviderTransientError
 from historian.runtime.readiness import ReadinessRegistry
@@ -26,6 +27,7 @@ class StartupCoordinator:
         progress_log_interval_seconds: float = 5,
         clock: Callable[[], datetime] | None = None,
         jitter: Callable[[], float] | None = None,
+        binding_catalog: ResolvedBindingCatalog | None = None,
     ) -> None:
         self._providers = providers
         self._readiness = readiness
@@ -37,6 +39,7 @@ class StartupCoordinator:
         self._last_progress_log: dict[tuple[str, str], datetime] = {}
         self._last_phase: dict[str, StreamPhase] = {}
         self._first_data_logged: set[str] = set()
+        self._binding_catalog = binding_catalog
 
     async def run(self) -> None:
         for provider in self._providers:
@@ -68,6 +71,8 @@ class StartupCoordinator:
             try:
                 await self._mark_provider(provider, StreamPhase.CONNECTING, "provider_connecting")
                 async with provider.live(self._progress) as session:
+                    if self._binding_catalog is not None:
+                        await self._binding_catalog.publish(provider.provider_id, session.bindings)
                     await self._readiness.set_startup_phase(StartupPhase.CATCHING_UP)
                     logger.info(
                         "provider catch-up started",

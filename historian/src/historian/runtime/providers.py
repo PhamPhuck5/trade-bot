@@ -10,7 +10,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
@@ -24,6 +24,9 @@ from historian.runtime.models import (
     StreamRequirement,
 )
 
+if TYPE_CHECKING:
+    from historian.ingestion.base import StreamBinding
+
 ProgressSink = Callable[[str, StreamProgress], Awaitable[None]]
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _POLLING_FEEDS = frozenset({"funding", "open_interest"})
@@ -34,6 +37,9 @@ class ProviderTransientError(RuntimeError):
 
 
 class LiveSession(Protocol):
+    @property
+    def bindings(self) -> tuple[StreamBinding, ...]: ...
+
     @property
     def frontiers(self) -> Mapping[str, datetime]: ...
 

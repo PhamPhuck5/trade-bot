@@ -41,6 +41,7 @@ from historian.repositories.instruments import MetadataRepository
 from historian.repositories.queries import QueryRepository
 from historian.repositories.statistics import StatisticsRepository
 from historian.repositories.trades import TradeBatchWriter, TradeRepository
+from historian.runtime.bindings import ResolvedBindingCatalog
 from historian.runtime.providers import ProviderConfiguration, ProviderRegistry
 from historian.runtime.readiness import ReadinessRegistry
 from historian.runtime.trade_runtime import Phase6TradeRuntime
@@ -118,6 +119,7 @@ def create_app(
     readiness = ReadinessRegistry(
         recovery_stable_seconds=resolved_settings.readiness_recovery_stable_seconds
     )
+    binding_catalog = ResolvedBindingCatalog()
     default_runtime: Phase6TradeRuntime | None = None
 
     def default_composition(
@@ -153,6 +155,7 @@ def create_app(
             runtime_contexts=runtime_contexts,
             mounted_mcp=mounted_mcp,
             background_jobs_factory=background_jobs_factory or default_background_jobs,
+            binding_catalog=binding_catalog,
         ),
     )
     app.state.settings = resolved_settings
@@ -163,12 +166,13 @@ def create_app(
                 QueryRepository(_ApplicationDatabase(app)),
                 CursorCodec(resolved_settings.api_key.get_secret_value().encode("utf-8")),
                 readiness,
-                {},
+                binding_catalog,
                 resolved_settings,
             ),
             max_response_bytes=resolved_settings.query_max_response_bytes,
         )
     app.state.market_data_service = market_data_service
+    app.state.binding_catalog = binding_catalog
     app.include_router(create_health_router(readiness))
     app.include_router(create_v1_router())
     mount_mcp(app, mounted_mcp)

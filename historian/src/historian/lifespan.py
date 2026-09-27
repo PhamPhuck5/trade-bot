@@ -15,6 +15,7 @@ from historian.db.schema import verify_schema
 from historian.exchanges.errors import ProviderConfigError
 from historian.logging import configure_logging
 from historian.mcp.server import MountedMCP
+from historian.runtime.bindings import ResolvedBindingCatalog
 from historian.runtime.models import StartupPhase
 from historian.runtime.providers import (
     ProviderConfiguration,
@@ -43,6 +44,7 @@ def create_lifespan(
     runtime_contexts: Sequence[RuntimeContextFactory],
     mounted_mcp: MountedMCP,
     background_jobs_factory: BackgroundJobsFactory,
+    binding_catalog: ResolvedBindingCatalog,
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -97,6 +99,14 @@ def create_lifespan(
                 else provider_composition(database, configuration)
             )
             providers = registry.build_all(configuration.providers, configuration.credentials)
+            await binding_catalog.configure(
+                {
+                    provider.provider_id: frozenset(
+                        requirement.stream_key for requirement in provider.requirements
+                    )
+                    for provider in providers
+                }
+            )
 
             async with AsyncExitStack() as stack:
                 await stack.enter_async_context(mounted_mcp.server.session_manager.run())
@@ -117,6 +127,7 @@ def create_lifespan(
                     retry_initial_seconds=settings.provider_retry_initial_seconds,
                     retry_max_seconds=settings.provider_retry_max_seconds,
                     progress_log_interval_seconds=(settings.startup_progress_log_interval_seconds),
+                    binding_catalog=binding_catalog,
                 )
                 supervisor.create_task(coordinator.run(), name="startup-coordinator", critical=True)
                 try:

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+import os
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from uuid import UUID
@@ -15,11 +18,13 @@ from historian.app import create_app
 from historian.config import Settings
 from historian.domain.errors import (
     CursorExpiredByRetentionError,
+    DatabaseUnavailable,
     InvalidCursorError,
     LatestPriceNotFoundError,
     LatestPriceUnavailableError,
     NotFoundError,
     RawRetentionStateMissingError,
+    ResponseTooLargeError,
     UnsupportedDurationError,
     UnsupportedIntervalError,
     UnsupportedResolutionError,
@@ -52,6 +57,7 @@ from historian.domain.query import (
 from historian.domain.statistics import DurationCode
 from historian.ingestion.base import StreamBinding
 from historian.repositories.queries import QueryRepository, ResolvedInstrument
+from historian.runtime.bindings import ResolvedBindingCatalog
 from historian.runtime.models import StreamPhase, StreamProgress, StreamRequirement
 from historian.runtime.providers import ProviderRegistry
 from historian.runtime.readiness import ReadinessRegistry, StreamStateSnapshot
@@ -62,6 +68,7 @@ from historian.services.serialization import (
     PublicPage,
     PublicQueryMeta,
 )
+from tests.helpers.runtime import FakeProvider
 
 BASE = datetime(2026, 9, 1, tzinfo=UTC)
 
@@ -1096,7 +1103,7 @@ def _empty_public_page() -> PublicPage[object]:
     )
 
 
-def _route_app(service: RouteServiceSpy) -> FastAPI:
+def _route_app(service: object) -> FastAPI:
     settings = Settings.model_validate(
         {
             "database_url": "postgresql://u:p@localhost/db",
@@ -1113,7 +1120,7 @@ def _route_app(service: RouteServiceSpy) -> FastAPI:
     )
 
 
-async def _ready_route_app(service: RouteServiceSpy) -> FastAPI:
+async def _ready_route_app(service: object) -> FastAPI:
     app = _route_app(service)
     await app.state.readiness.evaluate(BASE)
     return app
@@ -1256,6 +1263,8 @@ async def test_rest_authentication_and_readiness_precede_route_validation(
         "/v1/prices/latest?exchange=binance&market_type=spot",
         f"/v1/candles?{KEY}&interval_seconds=60&interval_seconds=300&{SERIES_RANGE}",
         "/v1/instruments?status=TRADING&status=BREAK",
+        "/v1/instruments?symbol=BTCUSDT,ETHUSDT",
+        "/v1/prices/latest?exchange=binance&market_type=spot&symbol=BTCUSDT,ETHUSDT",
     ),
 )
 async def test_rest_request_validation_is_normalized_before_service(url: str) -> None:
@@ -1297,6 +1306,45 @@ async def test_rest_get_rejects_request_body_before_service() -> None:
 
 
 @pytest.mark.asyncio
+async def test_rest_get_rejects_unframed_asgi_body_before_service() -> None:
+    service = RouteServiceSpy()
+    app = await _ready_route_app(service)
+    requests = [{"type": "http.request", "body": b"{}", "more_body": False}]
+    responses: list[dict[str, object]] = []
+
+    async def receive() -> dict[str, object]:
+        return requests.pop(0)
+
+    async def send(message: dict[str, object]) -> None:
+        responses.append(message)
+
+    await app(
+        {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/v1/instruments",
+            "raw_path": b"/v1/instruments",
+            "query_string": b"",
+            "headers": [(b"authorization", b"Bearer route-secret")],
+            "client": ("127.0.0.1", 1),
+            "server": ("testserver", 80),
+            "root_path": "",
+        },
+        receive,  # type: ignore[arg-type]
+        send,  # type: ignore[arg-type]
+    )
+
+    start_message = next(
+        message for message in responses if message["type"] == "http.response.start"
+    )
+    assert start_message["status"] == 422
+    assert service.calls == []
+
+
+@pytest.mark.asyncio
 async def test_rest_maps_domain_and_unexpected_errors_without_leaking_text() -> None:
     service = RouteServiceSpy()
     app = await _ready_route_app(service)
@@ -1314,3 +1362,221 @@ async def test_rest_maps_domain_and_unexpected_errors_without_leaking_text() -> 
     assert failed.status_code == 500
     assert failed.json()["error"]["code"] == "internal_error"
     assert "private database detail" not in failed.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "status", "code", "retryable"),
+    (
+        (DatabaseUnavailable(), 503, "database_unavailable", True),
+        (LatestPriceUnavailableError(), 503, "latest_price_unavailable", True),
+        (LatestPriceNotFoundError(), 404, "latest_price_not_found", False),
+        (ResponseTooLargeError({"max_response_bytes": 1}), 422, "response_too_large", False),
+    ),
+)
+async def test_rest_maps_stable_transport_errors_without_retry_after(
+    error: BaseException, status: int, code: str, retryable: bool
+) -> None:
+    service = RouteServiceSpy()
+    service.error = error
+    app = await _ready_route_app(service)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.get(ROUTE_CASES[2][1], headers=AUTH)
+
+    assert response.status_code == status
+    assert response.json()["error"]["code"] == code
+    assert response.json()["error"]["retryable"] is retryable
+    assert "Retry-After" not in response.headers
+
+
+@pytest.mark.asyncio
+async def test_rest_real_facade_serializes_decimal_time_cursor_and_partial_retention() -> None:
+    repository = FakeRepository()
+    repository.retention_values = [BASE + timedelta(minutes=1)]
+    service = MarketDataService(_service(repository))
+    app = await _ready_route_app(service)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.get(f"/v1/trades?{KEY}&{SERIES_RANGE}&limit=1", headers=AUTH)
+
+    payload = response.json()
+    assert response.status_code == 200
+    assert payload["data"][0]["price"] == "100"
+    assert payload["data"][0]["event_time"] == "2026-09-01T00:01:00.000000Z"
+    assert payload["meta"]["next_cursor"] is not None
+    assert payload["meta"]["partial"] is True
+    assert payload["meta"]["coverage"] == {
+        "state": "partial",
+        "reason_codes": ["raw_trade_eol"],
+    }
+    assert payload["meta"]["raw_retained_from"] == "2026-09-01T00:01:00.000000Z"
+
+
+@pytest.mark.asyncio
+async def test_rest_real_facade_maps_eol_capability_latest_and_size_boundaries() -> None:
+    class UnavailableRepository(FakeRepository):
+        async def database_now(self) -> datetime:
+            raise DatabaseUnavailable()
+
+    eol_repository = FakeRepository()
+    eol_repository.retention_values = [BASE + timedelta(hours=2)]
+    capability_repository = FakeRepository()
+    capability_settings = SimpleNamespace(
+        query_candle_intervals_seconds=frozenset({60}),
+        query_open_interest_resolutions_seconds=frozenset({60}),
+        query_statistics_durations=frozenset({DurationCode.PT1M}),
+        query_statistics_schema_versions=frozenset({1}),
+        query_max_gap_metadata=100,
+    )
+    latest_missing_repository = FakeRepository()
+    latest_unavailable_repository = FakeRepository()
+    cases = (
+        (
+            MarketDataService(_service(UnavailableRepository())),
+            f"/v1/trades?{KEY}&{SERIES_RANGE}",
+            503,
+            "database_unavailable",
+        ),
+        (
+            MarketDataService(_service(eol_repository)),
+            f"/v1/trades?{KEY}&{SERIES_RANGE}",
+            410,
+            "range_not_retained",
+        ),
+        (
+            MarketDataService(_service(capability_repository, settings=capability_settings)),
+            f"/v1/candles?{KEY}&{SERIES_RANGE}&interval_seconds=300",
+            422,
+            "unsupported_interval",
+        ),
+        (
+            MarketDataService(_service(latest_missing_repository)),
+            ROUTE_CASES[1][1],
+            404,
+            "latest_price_not_found",
+        ),
+        (
+            MarketDataService(_service(latest_unavailable_repository, current=False)),
+            ROUTE_CASES[1][1],
+            503,
+            "latest_price_unavailable",
+        ),
+        (
+            MarketDataService(_service(FakeRepository()), max_response_bytes=1),
+            f"/v1/trades?{KEY}&{SERIES_RANGE}",
+            422,
+            "response_too_large",
+        ),
+    )
+
+    for service, url, expected_status, expected_code in cases:
+        app = await _ready_route_app(service)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            response = await client.get(url, headers=AUTH)
+        assert response.status_code == expected_status
+        assert response.json()["error"]["code"] == expected_code
+
+    assert capability_repository.series_read_count == 0
+    assert capability_repository.calls == []
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_default_app_publishes_resolved_bindings_before_ready_queries() -> None:
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    import asyncpg
+
+    connection = await asyncpg.connect(dsn)
+    try:
+        await connection.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+    finally:
+        await connection.close()
+
+    frontier = datetime.now(UTC)
+    provider = FakeProvider(frontier=frontier)
+    registry = ProviderRegistry()
+    registry.register("fake", lambda _spec, _credentials: provider)
+    settings = Settings.model_validate(
+        {
+            "database_url": dsn,
+            "api_key": "route-secret",
+            "provider_config_path": Path(__file__).parents[1] / "fixtures" / "providers.json",
+            "readiness_recovery_stable_seconds": 0,
+            "mcp_allowed_hosts": ["testserver"],
+        }
+    )
+    app = create_app(settings=settings, provider_registry=registry)
+
+    async with app.router.lifespan_context(app):
+        for _ in range(200):
+            if app.state.readiness.snapshot().ready:
+                break
+            await asyncio.sleep(0.01)
+        assert app.state.readiness.snapshot().ready is True
+        async with app.state.database.acquire() as db:
+            instrument_id = await db.fetchval(
+                "INSERT INTO instruments(exchange,market_type,symbol,exchange_symbol,"
+                "base_asset,quote_asset,status) VALUES('fake','spot','BTCUSDT','BTCUSDT',"
+                "'BTC','USDT','TRADING') RETURNING id"
+            )
+            assert instrument_id == 1
+            await db.execute(
+                "INSERT INTO market_trades(instrument_id,event_time,native_aggregate_id,price,"
+                "quantity,quote_quantity,buyer_is_maker,source,received_time) "
+                "VALUES(1,$1,1,123.450000000000000000,1,123.45,false,'websocket',$1)",
+                frontier,
+            )
+            await db.execute(
+                "INSERT INTO raw_trade_retention_state(instrument_id,retained_from) VALUES(1,$1)",
+                frontier - timedelta(hours=1),
+            )
+        start = (frontier - timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
+        end = (frontier + timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
+        fake_key = "exchange=fake&market_type=spot&symbol=BTCUSDT"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            freshness = await client.get(f"/v1/data/freshness?{fake_key}", headers=AUTH)
+            trades = await client.get(
+                f"/v1/trades?{fake_key}&start={start}&end={end}", headers=AUTH
+            )
+
+    assert freshness.status_code == 200
+    assert [item["feed_type"] for item in freshness.json()["data"]] == ["agg_trade"]
+    assert trades.status_code == 200
+    assert trades.json()["data"][0]["price"] == "123.450000000000000000"
+
+
+@pytest.mark.asyncio
+async def test_binding_catalog_publishes_only_one_complete_immutable_snapshot() -> None:
+    first, _ = _binding(FeedType.AGG_TRADE)
+    second, _ = _binding(FeedType.CANDLE)
+    catalog = ResolvedBindingCatalog()
+    await catalog.configure(
+        {
+            "trade-provider": frozenset({first.requirement.stream_key}),
+            "candle-provider": frozenset({second.requirement.stream_key}),
+        }
+    )
+
+    await catalog.publish("trade-provider", (first,))
+    assert catalog.snapshot() == {}
+    await catalog.publish("candle-provider", (second,))
+    snapshot = catalog.snapshot()
+
+    assert tuple(snapshot) == tuple(
+        sorted((first.requirement.stream_key, second.requirement.stream_key))
+    )
+    with pytest.raises(TypeError):
+        snapshot[first.requirement.stream_key] = second  # type: ignore[index]
+    await catalog.publish("trade-provider", (first,))
+    assert catalog.snapshot() is snapshot
+    with pytest.raises(ValueError, match="resolved_binding_snapshot_changed"):
+        await catalog.publish("trade-provider", (replace(first, instrument_id=999),))

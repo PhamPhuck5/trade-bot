@@ -28,5 +28,14 @@
 - `app.state.market_data_service` is the authoritative shared facade object; MCP composition should inject that exact object.
 - REST routes and modules below `historian.api` import neither SQL nor repositories.
 - Existing auth comparison remains `secrets.compare_digest`; error-envelope normalization did not change gate ordering.
-- The default application facade borrows the lifespan-owned database pool through `_ApplicationDatabase`. Its stream-binding map is currently empty because the existing provider lifecycle exposes no immutable resolved-binding snapshot at application-composition time; custom compositions can inject a fully configured facade through `create_app(market_data_service=...)`. Phase 08 final composition must wire the startup-resolved binding snapshot before claiming production freshness/latest-unavailable parity.
+- The default application facade borrows the lifespan-owned database pool through `_ApplicationDatabase` and reads the application-scoped `ResolvedBindingCatalog`; Task 7 must inject this exact facade object into MCP rather than construct another query stack.
 - No plan/document file or unrelated dirty user file was modified or staged.
+
+## Review round 1
+
+- Added an application-scoped `ResolvedBindingCatalog`. Lifespan configures its complete expected provider/stream set; each live provider publishes resolved `StreamBinding` values before catch-up can mark streams current. Partial provider publications remain invisible, the complete snapshot is atomically swapped as a read-only mapping, and reconnects may only republish the identical provider snapshot.
+- The default `MarketQueryService` now observes that catalog instead of permanently copying `{}`. A DB-backed default-`create_app` lifecycle test proves readiness follows publication, freshness exposes the configured feed, and a series request reaches the real repository through the lifespan-owned pool.
+- Rejected comma-containing individual `symbol` values for instrument/latest queries; repeated `symbol` keys remain the only list encoding.
+- Replaced framing-header inference with streaming inspection of actual ASGI body chunks. A low-level no-framing ASGI regression proves a non-empty GET body is rejected before the facade.
+- Expanded REST boundary coverage for database unavailable, exact decimal/time JSON, next cursor, partial raw EOL, fully EOL range, unsupported capability before repository access, latest not-found/unavailable, and response-size enforcement.
+- Review verification: focused query-interface suite `61 passed`; focused query/lifecycle/startup suite `73 passed`; full DB-backed suite `766 passed in 79.60s`; Ruff format/check and strict mypy all clean (`88` source files).

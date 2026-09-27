@@ -111,7 +111,7 @@ class MarketQueryService:
         self._repository = repository
         self._cursors = cursors
         self._readiness = readiness
-        self._bindings = dict(bindings_by_stream)
+        self._bindings = bindings_by_stream
         self._settings = settings
 
     async def get_instruments(self, query: InstrumentListQuery) -> QueryPage[InstrumentRecord]:
