@@ -154,9 +154,7 @@ class MarketQueryService:
                 instrument=None,
                 next_cursor=next_cursor,
                 source_semantics={
-                    "kind": "instrument_metadata",
-                    "membership_timestamp": "created_at",
-                    "raw_metadata_included": False,
+                    "raw_exchange_metadata_included": False,
                     "sort": "exchange_market_type_symbol_asc",
                 },
             ),
@@ -252,10 +250,8 @@ class MarketQueryService:
                 instrument=query.key,
                 next_cursor=None,
                 source_semantics={
-                    "kind": "runtime_freshness",
-                    "membership_timestamp": "committed_watermark",
-                    "as_of_source": "database_clock",
-                    "sort": "feed_type_asc",
+                    "runtime_registry": True,
+                    "internal_stream_keys_included": False,
                 },
             ),
         )
@@ -326,9 +322,8 @@ class MarketQueryService:
                 instrument=query.key,
                 next_cursor=next_cursor,
                 source_semantics={
-                    "kind": "durable_ingestion_gap",
-                    "membership": "overlap",
-                    "synthetic_gaps_included": False,
+                    "durable_gap_rows": True,
+                    "synthetic_gaps_in_meta": True,
                     "sort": "gap_start_id_asc",
                 },
             ),

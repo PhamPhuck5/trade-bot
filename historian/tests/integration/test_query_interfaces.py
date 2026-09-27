@@ -740,6 +740,10 @@ async def test_instruments_filter_public_fields_and_page_by_natural_key() -> Non
     assert first.data[0].metadata_observed_at == BASE + timedelta(minutes=8)
     assert not hasattr(first.data[0], "metadata")
     assert first.meta.instrument is None
+    assert first.meta.source_semantics == {
+        "raw_exchange_metadata_included": False,
+        "sort": "exchange_market_type_symbol_asc",
+    }
     assert second.meta.snapshot_cutoff == BASE
     assert second.meta.as_of == BASE + timedelta(hours=1)
     assert second.meta.next_cursor is None
@@ -915,6 +919,10 @@ async def test_freshness_projects_only_public_instrument_stream_state() -> None:
     assert page.data[1].lag_seconds == 2
     assert page.data[1].stale is False
     assert page.meta.instrument == MarketKey("binance", MarketType.SPOT, "BTCUSDT")
+    assert page.meta.source_semantics == {
+        "runtime_registry": True,
+        "internal_stream_keys_included": False,
+    }
     assert all(
         not hasattr(row, "provider_id") and not hasattr(row, "stream_key") for row in page.data
     )
@@ -988,6 +996,11 @@ async def test_durable_gaps_overlap_filter_keyset_and_do_not_duplicate_meta() ->
     assert first.meta.gaps_truncated is False
     assert first.meta.coverage.state is QueryCoverageState.COMPLETE
     assert first.meta.partial is False
+    assert first.meta.source_semantics == {
+        "durable_gap_rows": True,
+        "synthetic_gaps_in_meta": True,
+        "sort": "gap_start_id_asc",
+    }
 
     all_statuses = await service.find_data_gaps(replace(query, statuses=(), page=PageSpec(10)))
     assert [gap.reason for gap in all_statuses.data] == ["first", "second", "resolved"]

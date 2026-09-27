@@ -53,3 +53,21 @@
 
 - None blocking. The production `stream_snapshots` method predated this task, so Task 4 adds its
   contract test rather than rewriting already-correct Phase-03/Task-03 code.
+
+## Review fix round 1
+
+- Added equality assertions for the complete `source_semantics` mappings of instruments,
+  freshness and durable gaps.
+- RED: all three assertions failed because the facade emitted substitute/ad-hoc descriptor keys.
+- Replaced them with the exact plan mappings:
+  - instruments: `raw_exchange_metadata_included=false`, natural-key sort;
+  - freshness: `runtime_registry=true`, `internal_stream_keys_included=false`;
+  - gaps: `durable_gap_rows=true`, `synthetic_gaps_in_meta=true`, gap keyset sort.
+- Focused GREEN: 3 regression tests passed; the full Task-4 selection passed 11 tests.
+- Reproduced RED with `uv run pytest ... -k '<three descriptor regression tests>' -q`: all three
+  failed on the exact mapping equality assertions before the facade correction.
+- Final focused GREEN: `uv run pytest tests/integration/test_query_interfaces.py -k "instrument or latest or freshness or gap" -q`
+  -> 11 passed, 11 deselected.
+- Final suite: `uv run pytest tests/unit tests/integration -q` -> 558 passed, 128 skipped.
+- Final quality checks: `uv run ruff format --check .` (147 files formatted),
+  `uv run ruff check .` (clean), and `uv run mypy src` (80 source files, clean).
