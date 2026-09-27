@@ -1,0 +1,98 @@
+"""Phase 08 query capability configuration."""
+
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from historian.config import Settings
+from historian.domain.statistics import DurationCode
+
+
+def settings(**overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "database_url": "postgresql://historian:password@localhost/historian",
+        "api_key": "test-secret",
+        "provider_config_path": Path("providers.json"),
+        "mcp_allowed_hosts": ["localhost"],
+    }
+    values.update(overrides)
+    return Settings.model_validate(values)
+
+
+def test_query_capabilities_defaults_are_locked() -> None:
+    actual = settings()
+    assert (actual.query_default_limit, actual.query_max_limit, actual.query_max_symbols) == (
+        500,
+        5000,
+        100,
+    )
+    assert (
+        actual.query_max_gap_metadata,
+        actual.query_max_response_bytes,
+        actual.cursor_max_bytes,
+    ) == (100, 8_388_608, 2048)
+    assert actual.query_candle_intervals_seconds == frozenset({60})
+    assert actual.query_open_interest_resolutions_seconds == frozenset({60, 300})
+    assert actual.query_statistics_durations == frozenset(DurationCode)
+    assert actual.query_statistics_schema_versions == frozenset({1})
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    [
+        ("query_candle_intervals_seconds", []),
+        ("query_candle_intervals_seconds", [0]),
+        ("query_candle_intervals_seconds", [300]),
+        ("query_open_interest_resolutions_seconds", []),
+        ("query_open_interest_resolutions_seconds", [-1]),
+        ("query_open_interest_resolutions_seconds", [900]),
+        ("query_statistics_durations", []),
+        ("query_statistics_durations", ["PT5M"]),
+        ("query_statistics_schema_versions", []),
+        ("query_statistics_schema_versions", [0]),
+        ("query_statistics_schema_versions", [2]),
+    ],
+)
+def test_query_capabilities_reject_invalid_allowlist(field: str, invalid: object) -> None:
+    with pytest.raises(ValidationError):
+        settings(**{field: invalid})
+
+
+def test_query_capabilities_accept_subsets_from_json_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(
+        "HISTORIAN_DATABASE_URL", "postgresql://historian:password@localhost/historian"
+    )
+    monkeypatch.setenv("HISTORIAN_API_KEY", "test-secret")
+    monkeypatch.setenv("HISTORIAN_PROVIDER_CONFIG_PATH", "providers.json")
+    monkeypatch.setenv("HISTORIAN_MCP_ALLOWED_HOSTS", '["localhost"]')
+    monkeypatch.setenv("HISTORIAN_QUERY_CANDLE_INTERVALS_SECONDS", "[60]")
+    monkeypatch.setenv("HISTORIAN_QUERY_OPEN_INTEREST_RESOLUTIONS_SECONDS", "[300]")
+    monkeypatch.setenv("HISTORIAN_QUERY_STATISTICS_DURATIONS", '["PT1M","P1D"]')
+    monkeypatch.setenv("HISTORIAN_QUERY_STATISTICS_SCHEMA_VERSIONS", "[1]")
+    actual = Settings()  # type: ignore[call-arg]
+    assert actual.query_open_interest_resolutions_seconds == frozenset({300})
+    assert actual.query_statistics_durations == frozenset({DurationCode.PT1M, DurationCode.P1D})
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "query_default_limit",
+        "query_max_limit",
+        "query_max_symbols",
+        "query_max_gap_metadata",
+        "query_max_response_bytes",
+        "cursor_max_bytes",
+    ],
+)
+def test_query_capabilities_reject_nonpositive_limits(field: str) -> None:
+    with pytest.raises(ValidationError):
+        settings(**{field: 0})
+
+
+def test_query_capabilities_default_limit_cannot_exceed_maximum() -> None:
+    with pytest.raises(ValidationError):
+        settings(query_default_limit=501, query_max_limit=500)

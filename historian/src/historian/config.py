@@ -18,6 +18,11 @@ from historian.statistics.retention import (
 
 PositiveInt = Annotated[int, Field(gt=0)]
 
+MATERIALIZED_CANDLE_INTERVALS_SECONDS = frozenset({60})
+NATIVE_OI_RESOLUTIONS_SECONDS = frozenset({60, 300})
+MATERIALIZED_STATISTICS_DURATIONS = frozenset(DurationCode)
+MATERIALIZED_STATISTICS_SCHEMA_VERSIONS = frozenset({1})
+
 
 class Settings(BaseSettings):
     """Historian settings with startup-time validation and redacted secrets."""
@@ -82,6 +87,20 @@ class Settings(BaseSettings):
     mcp_allowed_hosts: Annotated[tuple[str, ...], Field(min_length=1)]
     mcp_allowed_origins: tuple[str, ...] = ()
     mcp_max_request_bytes: PositiveInt = 1_048_576
+    query_default_limit: PositiveInt = 500
+    query_max_limit: PositiveInt = 5000
+    query_max_symbols: PositiveInt = 100
+    query_max_gap_metadata: PositiveInt = 100
+    query_max_response_bytes: PositiveInt = 8_388_608
+    cursor_max_bytes: PositiveInt = 2048
+    query_candle_intervals_seconds: frozenset[int] = Field(default_factory=lambda: frozenset({60}))
+    query_open_interest_resolutions_seconds: frozenset[int] = Field(
+        default_factory=lambda: frozenset({60, 300})
+    )
+    query_statistics_durations: frozenset[DurationCode] = Field(
+        default_factory=lambda: frozenset(DurationCode)
+    )
+    query_statistics_schema_versions: frozenset[int] = Field(default_factory=lambda: frozenset({1}))
 
     @property
     def archive_monthly_max_bytes(self) -> int:
@@ -125,6 +144,48 @@ class Settings(BaseSettings):
         StatisticsRetentionPolicy(days=value).validate()
         return value
 
+    @field_validator("query_candle_intervals_seconds")
+    @classmethod
+    def validate_query_candle_intervals(cls, value: frozenset[int]) -> frozenset[int]:
+        if (
+            not value
+            or any(type(item) is not int or item <= 0 for item in value)
+            or not value <= MATERIALIZED_CANDLE_INTERVALS_SECONDS
+        ):
+            raise ValueError("invalid query candle intervals")
+        return value
+
+    @field_validator("query_open_interest_resolutions_seconds")
+    @classmethod
+    def validate_query_oi_resolutions(cls, value: frozenset[int]) -> frozenset[int]:
+        if (
+            not value
+            or any(type(item) is not int or item <= 0 for item in value)
+            or not value <= NATIVE_OI_RESOLUTIONS_SECONDS
+        ):
+            raise ValueError("invalid query open-interest resolutions")
+        return value
+
+    @field_validator("query_statistics_durations")
+    @classmethod
+    def validate_query_statistics_durations(
+        cls, value: frozenset[DurationCode]
+    ) -> frozenset[DurationCode]:
+        if not value or not value <= MATERIALIZED_STATISTICS_DURATIONS:
+            raise ValueError("invalid query statistics durations")
+        return value
+
+    @field_validator("query_statistics_schema_versions")
+    @classmethod
+    def validate_query_statistics_schema_versions(cls, value: frozenset[int]) -> frozenset[int]:
+        if (
+            not value
+            or any(type(item) is not int or item <= 0 for item in value)
+            or not value <= MATERIALIZED_STATISTICS_SCHEMA_VERSIONS
+        ):
+            raise ValueError("invalid query statistics schema versions")
+        return value
+
     @model_validator(mode="after")
     def validate_related_limits(self) -> Settings:
         if self.db_pool_min_size > self.db_pool_max_size:
@@ -133,6 +194,8 @@ class Settings(BaseSettings):
             raise ValueError("monthly_archive_max_bytes cannot exceed archive_hard_max_bytes")
         if self.provider_retry_initial_seconds > self.provider_retry_max_seconds:
             raise ValueError("provider retry initial delay cannot exceed maximum delay")
+        if self.query_default_limit > self.query_max_limit:
+            raise ValueError("query_default_limit cannot exceed query_max_limit")
         return self
 
 
