@@ -58,7 +58,7 @@ async def test_lifespan_auto_migrates_before_starting_provider() -> None:
             await asyncio.sleep(0)
         connection = await asyncpg.connect(dsn)
         try:
-            assert await connection.fetchval("SELECT count(*) FROM schema_migrations") == 9
+            assert await connection.fetchval("SELECT count(*) FROM schema_migrations") == 10
         finally:
             await connection.close()
         assert provider.calls[:2] == ["live_enter", "catch_up"]

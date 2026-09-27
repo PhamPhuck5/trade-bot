@@ -54,7 +54,7 @@ async def test_migrations_create_exact_schema_and_are_idempotent(
     } <= table_names
     assert not {"instrument_versions", "latest_market_state"} & table_names
     assert not any(name.startswith("trade_rollup_") for name in table_names)
-    assert await clean_database.fetchval("SELECT count(*) FROM schema_migrations") == 9
+    assert await clean_database.fetchval("SELECT count(*) FROM schema_migrations") == 10
     assert (
         await clean_database.fetchval(
             "SELECT count(*) FROM timescaledb_information.hypertables "
@@ -108,7 +108,9 @@ async def test_migration_009_is_forward_only_and_idempotent(
         "WHERE conrelid='ingestion_gaps'::regclass ORDER BY conname"
     )
 
-    runner = MigrationRunner(migrations_dir)
+    migration_009 = migrations_dir / "009_raw_trade_retention_state.sql"
+    (tmp_path / migration_009.name).write_bytes(migration_009.read_bytes())
+    runner = MigrationRunner(tmp_path)
     applied = await runner.run(clean_database)
     history_after_009 = await clean_database.fetch(
         "SELECT version,name,sha256,applied_at FROM schema_migrations "
@@ -126,4 +128,39 @@ async def test_migration_009_is_forward_only_and_idempotent(
     assert history_after_009 == existing_history
     assert all(index in indexes_after_009 for index in existing_indexes)
     assert gap_constraints_after_009 == existing_gap_constraints
+    assert await runner.run(clean_database) == ()
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_migration_010_is_forward_only_and_idempotent(
+    clean_database: asyncpg.Connection, tmp_path: Path
+) -> None:
+    migrations_dir = Path(__file__).parents[2] / "migrations"
+    for path in sorted(migrations_dir.glob("00[1-9]_*.sql")):
+        (tmp_path / path.name).write_bytes(path.read_bytes())
+
+    await MigrationRunner(tmp_path).run(clean_database)
+    existing_history = await clean_database.fetch(
+        "SELECT version,name,sha256,applied_at FROM schema_migrations ORDER BY version"
+    )
+
+    runner = MigrationRunner(migrations_dir)
+    applied = await runner.run(clean_database)
+
+    assert [migration.version for migration in applied] == [10]
+    assert (
+        await clean_database.fetch(
+            "SELECT version,name,sha256,applied_at FROM schema_migrations WHERE version <= 9 "
+            "ORDER BY version"
+        )
+        == existing_history
+    )
+    assert await clean_database.fetchval(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname='public' "
+        "AND indexname='ix_ingestion_gaps_query'"
+    ) == (
+        "CREATE INDEX ix_ingestion_gaps_query ON public.ingestion_gaps USING btree "
+        "(instrument_id, gap_start, id) INCLUDE (gap_end, feed_type, status)"
+    )
     assert await runner.run(clean_database) == ()

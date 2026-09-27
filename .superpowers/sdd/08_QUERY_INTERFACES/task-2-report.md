@@ -1,0 +1,52 @@
+# Task 2 report — indexed repositories and authoritative retention boundaries
+
+## Scope and plan reconciliation
+
+- Added the read-only `QueryRepository`, including canonical instrument resolution/listing,
+  database clock, exact-capability market series, durable gap keysets, aggTrade-only latest
+  prices, and authoritative raw/statistics retention lookups.
+- Added the ingestion-gap query index and plan eligibility assertions.
+- Extended retention integration coverage for multiple affected floors and transaction rollback
+  after `drop_chunks` when the floor update fails.
+- Updated the runtime schema version and existing schema-version assertions.
+- Ruling from the controller: Phase 07 already committed migrations 008 and 009, so the planned
+  `008_query_gap_index.sql` became forward-only `010_query_gap_index.sql`. Migrations 001–009
+  remain byte-for-byte unchanged; the migration test applies 001–009, then 010, then reruns 010
+  idempotently. The index SQL and index name remain exactly as specified.
+
+## RED evidence
+
+From `historian/` with
+`TEST_DATABASE_URL=postgresql://historian:phase7-test-only@127.0.0.1:55437/historian_phase7_test`:
+
+- `python -m pytest tests/integration/test_query_repositories.py
+  tests/integration/test_query_plans.py tests/integration/test_migrations.py -k "query or
+  migration_010" -q` failed during collection with
+  `ModuleNotFoundError: historian.repositories.queries` before production implementation.
+
+## GREEN evidence
+
+- Focused repository/plan suite: **11 passed**.
+- Migration 010 gate: **1 passed, 3 deselected**.
+- Retention gate: **3 passed**.
+- Unit suite: **489 passed**.
+- Integration suite: **167 passed**.
+- Ruff check/format on every touched Python file: clean.
+- Strict mypy on `repositories/queries.py` and `db/migrations.py`: clean.
+
+## Contract decisions and concerns
+
+- SQL after-key predicates are omitted on page one and use strict tuple/single-time `>` on later
+  pages. Tests capture the generated SQL, exact `fetch_limit`, and absence of `OFFSET`.
+- Instrument resolution uses only canonical `(exchange, market_type, symbol)`; native exchange
+  symbols do not alias canonical symbols. Instrument list filters are ANDed and the cutoff is
+  exclusive.
+- Latest price reads only retained `market_trades` in one statement. A source timestamp ahead of
+  database `as_of` produces age zero; Task 4 can emit `source_time_ahead` by comparing the returned
+  `price_time` with the same `as_of`.
+- Missing retention rows remain `None`; neither lookup consults series minima, TTL settings, or
+  Timescale chunk metadata.
+- Connection loss/acquisition failures map to sanitized `DatabaseUnavailable`; schema/programming
+  failures and corrupt mapped rows map to sanitized `DataInvariantError` without chained SQL or
+  native error text.
+- No unresolved Task 2 concern remains.

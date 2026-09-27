@@ -26,7 +26,7 @@ async def test_lifespan_supervises_cold_work_after_migration_without_blocking_ap
     def jobs(database, configuration, readiness):
         async def archive() -> None:
             async with database.acquire() as connection:
-                assert await connection.fetchval("SELECT count(*) FROM schema_migrations") == 9
+                assert await connection.fetchval("SELECT count(*) FROM schema_migrations") == 10
             await readiness.degrade("archive_disk_pressure", ("archive_disk_pressure",))
             started.set()
             try:
