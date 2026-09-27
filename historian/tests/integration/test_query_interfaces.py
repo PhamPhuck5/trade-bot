@@ -12,6 +12,10 @@ import pytest
 from historian.config import Settings
 from historian.domain.errors import (
     CursorExpiredByRetentionError,
+    InvalidCursorError,
+    LatestPriceNotFoundError,
+    LatestPriceUnavailableError,
+    NotFoundError,
     RawRetentionStateMissingError,
     UnsupportedDurationError,
     UnsupportedIntervalError,
@@ -22,9 +26,14 @@ from historian.domain.market import FeedType, MarketType
 from historian.domain.query import (
     CandleQuery,
     CandleRecord,
+    FreshnessQuery,
     FundingRecord,
+    GapsQuery,
     GapStatus,
+    InstrumentListQuery,
     InstrumentRecord,
+    LatestPriceRecord,
+    LatestPricesQuery,
     MarketKey,
     OpenInterestQuery,
     OpenInterestRecord,
@@ -137,6 +146,8 @@ class FakeRepository:
         self.open_interest: list[OpenInterestRecord] = []
         self.statistics: list[StatisticsRecord] = []
         self.gaps: list[QueryGap] = []
+        self.instruments = [ResolvedInstrument(7, _record(), BASE - timedelta(days=1))]
+        self.latest_prices: dict[int, LatestPriceRecord] = {}
         self.series_read_count = 0
 
     async def database_now(self) -> datetime:
@@ -146,7 +157,64 @@ class FakeRepository:
 
     async def resolve_instrument(self, key: MarketKey) -> ResolvedInstrument | None:
         self.calls.append(("resolve", (key,), {}))
-        return ResolvedInstrument(7, _record(), BASE - timedelta(days=1))
+        return next(
+            (
+                item
+                for item in self.instruments
+                if (
+                    item.record.exchange,
+                    item.record.market_type,
+                    item.record.symbol,
+                )
+                == (key.exchange, key.market_type, key.symbol)
+            ),
+            None,
+        )
+
+    async def list_instruments(
+        self,
+        query: InstrumentListQuery,
+        cutoff: datetime,
+        after_key: tuple[str, str, str] | None,
+        fetch_limit: int,
+    ) -> list[ResolvedInstrument]:
+        self.calls.append(("instruments", (query, cutoff, after_key, fetch_limit), {}))
+        rows = [
+            item
+            for item in self.instruments
+            if item.created_at <= cutoff
+            and (query.exchange is None or item.record.exchange == query.exchange)
+            and (query.market_type is None or item.record.market_type is query.market_type)
+            and (not query.symbols or item.record.symbol in query.symbols)
+            and (query.status is None or item.record.status == query.status)
+            and (
+                after_key is None
+                or (
+                    item.record.exchange,
+                    item.record.market_type.value,
+                    item.record.symbol,
+                )
+                > after_key
+            )
+        ]
+        rows.sort(
+            key=lambda item: (
+                item.record.exchange,
+                item.record.market_type.value,
+                item.record.symbol,
+            )
+        )
+        return rows[:fetch_limit]
+
+    async def latest_trade_prices(
+        self, instruments: list[ResolvedInstrument], as_of: datetime
+    ) -> dict[int, LatestPriceRecord]:
+        self.calls.append(("latest", (tuple(instruments), as_of), {}))
+        return {
+            item.instrument_id: self.latest_prices[item.instrument_id]
+            for item in instruments
+            if item.instrument_id in self.latest_prices
+        }
 
     async def raw_trade_retained_from(self, instrument_id: int) -> datetime | None:
         self.calls.append(("raw_retention", (instrument_id,), {}))
@@ -291,7 +359,17 @@ class FakeRepository:
                 {"feed_types": feed_types, "statuses": statuses},
             )
         )
-        return self.gaps[:fetch_limit]
+        rows = [
+            gap
+            for gap in self.gaps
+            if gap.start < end
+            and gap.end > start
+            and gap.start < cutoff
+            and (not feed_types or gap.feed_type in feed_types)
+            and (not statuses or gap.status in statuses)
+            and (after is None or (gap.start, gap.gap_id or UUID(int=0)) > after)
+        ]
+        return sorted(rows, key=lambda gap: (gap.start, gap.gap_id or UUID(int=0)))[:fetch_limit]
 
 
 class FakeReadiness:
@@ -609,3 +687,329 @@ async def test_replaced_candle_between_pages_keeps_bounded_event_time_label() ->
     assert first.data[0].close == Decimal("100")
     assert second.data[0].open_time == BASE + timedelta(minutes=2)
     assert second.meta.snapshot_consistency == "bounded_event_time"
+
+
+def _instrument(
+    instrument_id: int,
+    symbol: str,
+    *,
+    exchange: str = "binance",
+    market_type: MarketType = MarketType.SPOT,
+    status: str = "TRADING",
+    created_at: datetime = BASE - timedelta(days=1),
+) -> ResolvedInstrument:
+    return ResolvedInstrument(
+        instrument_id,
+        replace(
+            _record(),
+            exchange=exchange,
+            market_type=market_type,
+            symbol=symbol,
+            exchange_symbol=symbol,
+            status=status,
+            metadata_observed_at=BASE + timedelta(minutes=instrument_id),
+        ),
+        created_at,
+    )
+
+
+@pytest.mark.asyncio
+async def test_instruments_filter_public_fields_and_page_by_natural_key() -> None:
+    repository = FakeRepository()
+    repository.now_values = [BASE, BASE + timedelta(hours=1)]
+    repository.instruments = [
+        _instrument(9, "ETHUSDT"),
+        _instrument(8, "BTCUSDT"),
+        _instrument(10, "BTCUSDT", market_type=MarketType.USD_M_PERPETUAL),
+        _instrument(11, "SOLUSDT", status="BREAK"),
+        _instrument(12, "XRPUSDT", created_at=BASE + timedelta(microseconds=1)),
+    ]
+    service = _service(repository)
+    query = InstrumentListQuery(
+        exchange=" BINANCE ",
+        market_type=MarketType.SPOT,
+        symbols=("xrpUSDT", "ethusdt", "BTCUSDT", "btcusdt"),
+        status="TRADING",
+        page=PageSpec(1),
+    )
+
+    first = await service.get_instruments(query)
+    second = await service.get_instruments(replace(query, page=PageSpec(2, first.meta.next_cursor)))
+
+    assert [row.symbol for row in first.data + second.data] == ["BTCUSDT", "ETHUSDT"]
+    assert first.data[0].metadata_observed_at == BASE + timedelta(minutes=8)
+    assert not hasattr(first.data[0], "metadata")
+    assert first.meta.instrument is None
+    assert second.meta.snapshot_cutoff == BASE
+    assert second.meta.as_of == BASE + timedelta(hours=1)
+    assert second.meta.next_cursor is None
+
+
+@pytest.mark.asyncio
+async def test_instrument_cursor_rejects_changed_filters_and_empty_page_is_valid() -> None:
+    repository = FakeRepository()
+    repository.instruments = [_instrument(8, "BTCUSDT"), _instrument(9, "ETHUSDT")]
+    service = _service(repository)
+    first = await service.get_instruments(InstrumentListQuery(page=PageSpec(1)))
+
+    with pytest.raises(InvalidCursorError, match="invalid_cursor"):
+        await service.get_instruments(
+            InstrumentListQuery(status="TRADING", page=PageSpec(1, first.meta.next_cursor))
+        )
+
+    empty = await service.get_instruments(InstrumentListQuery(symbols=("NONE",)))
+    assert empty.data == ()
+    assert empty.meta.coverage.state is QueryCoverageState.COMPLETE
+
+
+def _latest(record: ResolvedInstrument, price_time: datetime) -> LatestPriceRecord:
+    return LatestPriceRecord(
+        record.record.exchange,
+        record.record.market_type,
+        record.record.symbol,
+        Decimal("123.45"),
+        price_time,
+        "agg_trade",
+        max(0, int(((BASE + timedelta(hours=2)) - price_time).total_seconds())),
+    )
+
+
+@pytest.mark.asyncio
+async def test_latest_prices_are_agg_trade_only_atomic_and_keep_request_order() -> None:
+    repository = FakeRepository()
+    btc = _instrument(7, "BTCUSDT")
+    eth = _instrument(8, "ETHUSDT")
+    repository.instruments = [btc, eth]
+    repository.latest_prices = {
+        7: _latest(btc, BASE),
+        8: _latest(eth, BASE + timedelta(seconds=1)),
+    }
+    repository.candles = [_candle(119, "999")]
+
+    page = await _service(repository).get_latest_prices(
+        LatestPricesQuery("binance", MarketType.SPOT, ("ETHUSDT", "BTCUSDT"))
+    )
+
+    assert [row.symbol for row in page.data] == ["ETHUSDT", "BTCUSDT"]
+    assert all(row.source == "agg_trade" for row in page.data)
+    assert not any(call[0] == "candles" for call in repository.calls)
+    assert sum(call[0] == "latest" for call in repository.calls) == 1
+    assert page.meta.next_cursor is None
+
+
+@pytest.mark.asyncio
+async def test_latest_rejects_unknown_or_missing_member_without_partial_batch() -> None:
+    repository = FakeRepository()
+    btc = _instrument(7, "BTCUSDT")
+    eth = _instrument(8, "ETHUSDT")
+    repository.instruments = [btc, eth]
+    repository.latest_prices = {7: _latest(btc, BASE)}
+    btc_binding, btc_snapshot = _binding(FeedType.AGG_TRADE)
+    eth_requirement = StreamRequirement("binance:spot:ETHUSDT:agg_trade", "binance", False, 120, 30)
+    eth_binding = StreamBinding(eth_requirement, 8, MarketType.SPOT, "ETHUSDT", FeedType.AGG_TRADE)
+    eth_snapshot = StreamStateSnapshot(
+        eth_requirement.stream_key, eth_requirement, btc_snapshot.progress
+    )
+    service = MarketQueryService(
+        cast(QueryRepository, repository),
+        CursorCodec(b"test-key"),
+        cast(ReadinessRegistry, FakeReadiness((btc_snapshot, eth_snapshot))),
+        {
+            btc_binding.requirement.stream_key: btc_binding,
+            eth_binding.requirement.stream_key: eth_binding,
+        },
+        cast(Settings, SimpleNamespace(query_max_gap_metadata=100)),
+    )
+
+    with pytest.raises(NotFoundError, match="instrument_not_found"):
+        await service.get_latest_prices(
+            LatestPricesQuery("binance", MarketType.SPOT, ("BTCUSDT", "UNKNOWN"))
+        )
+    assert not any(call[0] == "latest" for call in repository.calls)
+
+    with pytest.raises(LatestPriceNotFoundError, match="latest_price_not_found"):
+        await service.get_latest_prices(
+            LatestPricesQuery("binance", MarketType.SPOT, ("BTCUSDT", "ETHUSDT"))
+        )
+
+
+@pytest.mark.asyncio
+async def test_latest_missing_trade_distinguishes_noncurrent_and_retention_invariant() -> None:
+    repository = FakeRepository()
+    repository.instruments = [_instrument(7, "BTCUSDT")]
+    repository.retention_values = [None]
+
+    with pytest.raises(LatestPriceUnavailableError, match="latest_price_unavailable"):
+        await _service(repository, current=False).get_latest_prices(
+            LatestPricesQuery("binance", MarketType.SPOT, ("BTCUSDT",))
+        )
+
+    with pytest.raises(RawRetentionStateMissingError, match="raw_retention_state_missing"):
+        await _service(repository).get_latest_prices(
+            LatestPricesQuery("binance", MarketType.SPOT, ("BTCUSDT",))
+        )
+
+
+@pytest.mark.asyncio
+async def test_latest_future_timestamp_is_zero_age_and_partial() -> None:
+    repository = FakeRepository()
+    btc = _instrument(7, "BTCUSDT")
+    repository.instruments = [btc]
+    repository.latest_prices = {7: _latest(btc, BASE + timedelta(hours=3))}
+
+    page = await _service(repository).get_latest_prices(
+        LatestPricesQuery("binance", MarketType.SPOT, ("BTCUSDT",))
+    )
+
+    assert page.data[0].age_seconds == 0
+    assert page.meta.partial is True
+    assert page.meta.coverage.reason_codes == ("source_time_ahead",)
+
+
+@pytest.mark.asyncio
+async def test_freshness_projects_only_public_instrument_stream_state() -> None:
+    repository = FakeRepository()
+    other_requirement = StreamRequirement("private:other", "secret-provider", True, 30, 5)
+    other_binding = StreamBinding(
+        other_requirement, 99, MarketType.SPOT, "OTHER", FeedType.AGG_TRADE
+    )
+    other_progress = StreamProgress(
+        StreamPhase.FAILED, False, False, False, None, None, None, "upstream-secret"
+    )
+    candle_binding, candle_snapshot = _binding(
+        FeedType.CANDLE, watermark=BASE + timedelta(hours=1, minutes=59, seconds=58)
+    )
+    trade_binding, trade_snapshot = _binding(FeedType.AGG_TRADE)
+    service = MarketQueryService(
+        cast(QueryRepository, repository),
+        CursorCodec(b"test-key"),
+        cast(
+            ReadinessRegistry,
+            FakeReadiness(
+                (
+                    StreamStateSnapshot("private:other", other_requirement, other_progress),
+                    candle_snapshot,
+                    trade_snapshot,
+                )
+            ),
+        ),
+        {
+            candle_binding.requirement.stream_key: candle_binding,
+            trade_binding.requirement.stream_key: trade_binding,
+            other_binding.requirement.stream_key: other_binding,
+        },
+        cast(Settings, SimpleNamespace(query_max_gap_metadata=100)),
+    )
+
+    page = await service.check_data_freshness(
+        FreshnessQuery(MarketKey("binance", MarketType.SPOT, "BTCUSDT"))
+    )
+
+    assert [row.feed_type for row in page.data] == [FeedType.AGG_TRADE, FeedType.CANDLE]
+    assert page.data[0].required_for_ready is False
+    assert page.data[0].phase == StreamPhase.CURRENT.value
+    assert page.data[0].source_watermark == BASE + timedelta(hours=2)
+    assert page.data[0].committed_watermark == BASE + timedelta(hours=2)
+    assert page.data[0].catchup_complete is True
+    assert page.data[0].reason_codes == ()
+    assert page.data[1].lag_seconds == 2
+    assert page.data[1].stale is False
+    assert page.meta.instrument == MarketKey("binance", MarketType.SPOT, "BTCUSDT")
+    assert all(
+        not hasattr(row, "provider_id") and not hasattr(row, "stream_key") for row in page.data
+    )
+
+
+@pytest.mark.asyncio
+async def test_freshness_without_watermark_is_stale_with_sanitized_reason() -> None:
+    repository = FakeRepository()
+    requirement = StreamRequirement("private-key", "private-provider", True, 30, 5)
+    binding = StreamBinding(requirement, 7, MarketType.SPOT, "BTCUSDT", FeedType.AGG_TRADE)
+    progress = StreamProgress(
+        StreamPhase.CONNECTING,
+        False,
+        False,
+        False,
+        None,
+        None,
+        None,
+        "raw-upstream-exception",
+    )
+    service = MarketQueryService(
+        cast(QueryRepository, repository),
+        CursorCodec(b"test-key"),
+        cast(
+            ReadinessRegistry,
+            FakeReadiness((StreamStateSnapshot("private-key", requirement, progress),)),
+        ),
+        {"private-key": binding},
+        cast(Settings, SimpleNamespace(query_max_gap_metadata=100)),
+    )
+
+    page = await service.check_data_freshness(
+        FreshnessQuery(MarketKey("binance", MarketType.SPOT, "BTCUSDT"))
+    )
+
+    assert page.data[0].lag_seconds is None
+    assert page.data[0].stale is True
+    assert page.data[0].reason_codes == ("diagnostic_redacted",)
+
+
+@pytest.mark.asyncio
+async def test_durable_gaps_overlap_filter_keyset_and_do_not_duplicate_meta() -> None:
+    repository = FakeRepository()
+    start = BASE + timedelta(minutes=10)
+    end = BASE + timedelta(minutes=20)
+    repository.gaps = [
+        replace(_gap(9, 2, "overlap-left"), end=start),
+        replace(_gap(10, 3, "first"), end=start + timedelta(minutes=2)),
+        replace(_gap(10, 4, "second"), end=start + timedelta(minutes=3)),
+        replace(_gap(20, 5, "touch-right"), end=end + timedelta(minutes=1)),
+        replace(
+            _gap(11, 6, "resolved"),
+            end=start + timedelta(minutes=4),
+            status=GapStatus.RESOLVED,
+        ),
+    ]
+    service = _service(repository)
+    query = GapsQuery(
+        MarketKey("binance", MarketType.SPOT, "BTCUSDT"),
+        TimeRange(start, end),
+        PageSpec(1),
+        (FeedType.AGG_TRADE, FeedType.AGG_TRADE),
+        (GapStatus.DETECTED, GapStatus.DETECTED),
+    )
+
+    first = await service.find_data_gaps(query)
+    second = await service.find_data_gaps(replace(query, page=PageSpec(2, first.meta.next_cursor)))
+
+    assert [gap.reason for gap in first.data + second.data] == ["first", "second"]
+    assert first.meta.gaps == ()
+    assert first.meta.gaps_truncated is False
+    assert first.meta.coverage.state is QueryCoverageState.COMPLETE
+    assert first.meta.partial is False
+
+    all_statuses = await service.find_data_gaps(replace(query, statuses=(), page=PageSpec(10)))
+    assert [gap.reason for gap in all_statuses.data] == ["first", "second", "resolved"]
+
+
+@pytest.mark.asyncio
+async def test_gap_cursor_rejects_changed_filters() -> None:
+    repository = FakeRepository()
+    repository.gaps = [_gap(1, 1, "one"), _gap(2, 2, "two")]
+    service = _service(repository)
+    query = GapsQuery(
+        MarketKey("binance", MarketType.SPOT, "BTCUSDT"),
+        TimeRange(BASE, BASE + timedelta(hours=1)),
+        PageSpec(1),
+    )
+    first = await service.find_data_gaps(query)
+
+    with pytest.raises(InvalidCursorError, match="invalid_cursor"):
+        await service.find_data_gaps(
+            replace(
+                query,
+                statuses=(GapStatus.RESOLVED,),
+                page=PageSpec(1, first.meta.next_cursor),
+            )
+        )

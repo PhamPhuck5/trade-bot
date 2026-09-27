@@ -73,3 +73,22 @@ async def test_database_loss_revokes_ready_immediately() -> None:
 
     await registry.set_component("database", healthy=False, reason_code="database_unavailable")
     assert registry.snapshot().ready is False
+
+
+@pytest.mark.asyncio
+async def test_stream_snapshots_are_sorted_and_detached_from_later_updates() -> None:
+    registry = ReadinessRegistry(recovery_stable_seconds=0)
+    second = StreamRequirement("z-stream", "provider-z", False, 30, 5)
+    first = StreamRequirement("a-stream", "provider-a", True, 30, 5)
+    await registry.register_stream(second)
+    await registry.register_stream(first)
+    await registry.update_stream(first.stream_key, progress())
+
+    before = await registry.stream_snapshots()
+    await registry.update_stream(first.stream_key, progress(phase=StreamPhase.FAILED))
+    after = await registry.stream_snapshots()
+
+    assert [item.stream_key for item in before] == ["a-stream", "z-stream"]
+    assert before[0].progress.phase is StreamPhase.CURRENT
+    assert after[0].progress.phase is StreamPhase.FAILED
+    assert before is not after

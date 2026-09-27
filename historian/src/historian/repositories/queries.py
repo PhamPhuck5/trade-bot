@@ -78,7 +78,7 @@ class QueryRepository:
     ) -> Sequence[ResolvedInstrument]:
         _require_utc(cutoff)
         _require_fetch_limit(fetch_limit)
-        conditions = ["instrument.created_at < $1"]
+        conditions = ["instrument.created_at <= $1"]
         arguments: list[object] = [cutoff]
 
         def add_condition(sql: str, value: object) -> None:

@@ -6,10 +6,14 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Generic, Literal, TypeVar
+from uuid import UUID
 
 from historian.config import Settings
 from historian.domain.errors import (
     CursorExpiredByRetentionError,
+    DataInvariantError,
+    LatestPriceNotFoundError,
+    LatestPriceUnavailableError,
     NotFoundError,
     RawRetentionStateMissingError,
     UnsupportedDurationError,
@@ -24,9 +28,17 @@ from historian.domain.query import (
     CoverageSummary,
     CursorField,
     CursorState,
+    FreshnessQuery,
+    FreshnessRecord,
     FundingRecord,
+    GapsQuery,
     GapStatus,
+    InstrumentListQuery,
+    InstrumentRecord,
     JsonValue,
+    LatestPriceRecord,
+    LatestPricesQuery,
+    MarketKey,
     OpenInterestQuery,
     OpenInterestRecord,
     PublicDataType,
@@ -41,6 +53,7 @@ from historian.domain.query import (
 )
 from historian.ingestion.base import StreamBinding
 from historian.repositories.queries import QueryRepository, ResolvedInstrument
+from historian.runtime.data_health import safe_code
 from historian.runtime.models import StreamPhase
 from historian.runtime.readiness import ReadinessRegistry, stream_is_current
 from historian.services.coverage import EffectiveRange, apply_retention, summarize_coverage
@@ -86,6 +99,240 @@ class MarketQueryService:
         self._readiness = readiness
         self._bindings = dict(bindings_by_stream)
         self._settings = settings
+
+    async def get_instruments(self, query: InstrumentListQuery) -> QueryPage[InstrumentRecord]:
+        as_of = await self._repository.database_now()
+        fingerprint = query_fingerprint(
+            "instruments",
+            {
+                "exchange": query.exchange,
+                "market_type": query.market_type.value if query.market_type is not None else None,
+                "symbols": list(query.symbols),
+                "status": query.status,
+                "sort": "exchange_market_type_symbol_asc",
+            },
+        )
+        cursor_state = (
+            self._cursors.decode(
+                query.page.cursor,
+                expected_fingerprint=fingerprint,
+                tuple_schema=("str", "str", "str"),
+                last_time_bounds=None,
+            )
+            if query.page.cursor is not None
+            else None
+        )
+        cutoff = cursor_state.snapshot_cutoff if cursor_state is not None else as_of
+        after = _decode_instrument_last(cursor_state.last) if cursor_state is not None else None
+        rows = tuple(
+            await self._repository.list_instruments(
+                query,
+                cutoff,
+                after,
+                query.page.limit + 1,
+            )
+        )
+        page_rows = rows[: query.page.limit]
+        next_cursor = None
+        if len(rows) > query.page.limit and page_rows:
+            last = page_rows[-1].record
+            next_cursor = self._cursors.encode(
+                CursorState(
+                    1,
+                    fingerprint,
+                    cutoff,
+                    None,
+                    None,
+                    (last.exchange, last.market_type.value, last.symbol),
+                )
+            )
+        return QueryPage(
+            tuple(row.record for row in page_rows),
+            _standalone_meta(
+                as_of=as_of,
+                cutoff=cutoff,
+                instrument=None,
+                next_cursor=next_cursor,
+                source_semantics={
+                    "kind": "instrument_metadata",
+                    "membership_timestamp": "created_at",
+                    "raw_metadata_included": False,
+                    "sort": "exchange_market_type_symbol_asc",
+                },
+            ),
+        )
+
+    async def get_latest_prices(self, query: LatestPricesQuery) -> QueryPage[LatestPriceRecord]:
+        as_of = await self._repository.database_now()
+        resolved: list[ResolvedInstrument] = []
+        for symbol in query.symbols:
+            instrument = await self._repository.resolve_instrument(
+                MarketKey(query.exchange, query.market_type, symbol)
+            )
+            if instrument is None:
+                raise NotFoundError() from None
+            resolved.append(instrument)
+
+        prices = await self._repository.latest_trade_prices(resolved, as_of)
+        data: list[LatestPriceRecord] = []
+        source_time_ahead = False
+        for instrument in resolved:
+            price = prices.get(instrument.instrument_id)
+            if price is None:
+                feed = await self._feed_projection(instrument, FeedType.AGG_TRADE, as_of)
+                if not feed.configured or "feed_not_current" in feed.reason_codes:
+                    raise LatestPriceUnavailableError() from None
+                if await self._repository.raw_trade_retained_from(instrument.instrument_id) is None:
+                    raise RawRetentionStateMissingError() from None
+                raise LatestPriceNotFoundError() from None
+            source_time_ahead = source_time_ahead or price.price_time > as_of
+            data.append(price)
+
+        coverage = CoverageSummary(
+            QueryCoverageState.PARTIAL if source_time_ahead else QueryCoverageState.COMPLETE,
+            ("source_time_ahead",) if source_time_ahead else (),
+        )
+        return QueryPage(
+            tuple(data),
+            _standalone_meta(
+                as_of=as_of,
+                cutoff=as_of,
+                instrument=None,
+                next_cursor=None,
+                source_semantics={
+                    "kind": "agg_trade",
+                    "membership_timestamp": "event_time",
+                    "fallback": False,
+                    "synchronized_snapshot": False,
+                    "sort": "request_order",
+                },
+                coverage=coverage,
+            ),
+        )
+
+    async def check_data_freshness(self, query: FreshnessQuery) -> QueryPage[FreshnessRecord]:
+        as_of = await self._repository.database_now()
+        resolved = await self._repository.resolve_instrument(query.key)
+        if resolved is None:
+            raise NotFoundError() from None
+        snapshots = {item.stream_key: item for item in await self._readiness.stream_snapshots()}
+        records: list[FreshnessRecord] = []
+        for stream_key, binding in self._bindings.items():
+            if binding.instrument_id != resolved.instrument_id:
+                continue
+            snapshot = snapshots.get(stream_key)
+            if snapshot is None:
+                raise DataInvariantError() from None
+            progress = snapshot.progress
+            watermark = progress.committed_watermark
+            lag_seconds = (
+                None if watermark is None else max(0, int((as_of - watermark).total_seconds()))
+            )
+            records.append(
+                FreshnessRecord(
+                    feed_type=binding.feed_type,
+                    required_for_ready=snapshot.requirement.required_for_ready,
+                    phase=progress.phase.value,
+                    source_watermark=progress.source_watermark,
+                    committed_watermark=watermark,
+                    lag_seconds=lag_seconds,
+                    stale=not stream_is_current(snapshot.requirement, progress, as_of),
+                    catchup_complete=progress.catchup_complete,
+                    reason_codes=(safe_code(progress.reason_code),)
+                    if progress.reason_code is not None
+                    else (),
+                )
+            )
+        records.sort(key=lambda record: record.feed_type.value)
+        return QueryPage(
+            tuple(records),
+            _standalone_meta(
+                as_of=as_of,
+                cutoff=as_of,
+                instrument=query.key,
+                next_cursor=None,
+                source_semantics={
+                    "kind": "runtime_freshness",
+                    "membership_timestamp": "committed_watermark",
+                    "as_of_source": "database_clock",
+                    "sort": "feed_type_asc",
+                },
+            ),
+        )
+
+    async def find_data_gaps(self, query: GapsQuery) -> QueryPage[QueryGap]:
+        as_of = await self._repository.database_now()
+        resolved = await self._repository.resolve_instrument(query.key)
+        if resolved is None:
+            raise NotFoundError() from None
+        fingerprint = query_fingerprint(
+            "data_gaps",
+            {
+                "instrument_id": resolved.instrument_id,
+                "range": {
+                    "start": encode_cursor_time(query.time_range.start),
+                    "end": encode_cursor_time(query.time_range.end),
+                },
+                "feed_types": [feed.value for feed in query.feed_types],
+                "statuses": [status.value for status in query.statuses],
+                "sort": "gap_start_id_asc",
+            },
+        )
+        cursor_state = (
+            self._cursors.decode(
+                query.page.cursor,
+                expected_fingerprint=fingerprint,
+                tuple_schema=("time", "uuid"),
+                last_time_bounds=None,
+            )
+            if query.page.cursor is not None
+            else None
+        )
+        cutoff = cursor_state.snapshot_cutoff if cursor_state is not None else as_of
+        after = _decode_gap_last(cursor_state.last) if cursor_state is not None else None
+        rows = tuple(
+            await self._repository.read_gaps(
+                resolved.instrument_id,
+                query.time_range.start,
+                query.time_range.end,
+                cutoff,
+                after,
+                query.page.limit + 1,
+                feed_types=query.feed_types,
+                statuses=query.statuses,
+            )
+        )
+        data = rows[: query.page.limit]
+        next_cursor = None
+        if len(rows) > query.page.limit and data:
+            last = data[-1]
+            if last.gap_id is None:
+                raise DataInvariantError() from None
+            next_cursor = self._cursors.encode(
+                CursorState(
+                    1,
+                    fingerprint,
+                    cutoff,
+                    None,
+                    None,
+                    (encode_cursor_time(last.start), str(last.gap_id)),
+                )
+            )
+        return QueryPage(
+            data,
+            _standalone_meta(
+                as_of=as_of,
+                cutoff=cutoff,
+                instrument=query.key,
+                next_cursor=next_cursor,
+                source_semantics={
+                    "kind": "durable_ingestion_gap",
+                    "membership": "overlap",
+                    "synthetic_gaps_included": False,
+                    "sort": "gap_start_id_asc",
+                },
+            ),
+        )
 
     async def get_trades(self, query: SeriesQuery) -> QueryPage[TradeRecord]:
         async def read(
@@ -616,6 +863,41 @@ def _csv_str(values: Iterable[str]) -> str:
 
 def _decode_time(value: str) -> datetime:
     return datetime.fromisoformat(value[:-1] + "+00:00")
+
+
+def _decode_gap_last(value: tuple[str, ...]) -> tuple[datetime, UUID]:
+    return _decode_time(value[0]), UUID(value[1])
+
+
+def _decode_instrument_last(value: tuple[str, ...]) -> tuple[str, str, str]:
+    first, second, third = value
+    return first, second, third
+
+
+def _standalone_meta(
+    *,
+    as_of: datetime,
+    cutoff: datetime,
+    instrument: MarketKey | None,
+    next_cursor: str | None,
+    source_semantics: Mapping[str, JsonValue],
+    coverage: CoverageSummary | None = None,
+) -> QueryMeta:
+    summary = coverage or CoverageSummary(QueryCoverageState.COMPLETE, ())
+    return QueryMeta(
+        as_of=as_of,
+        snapshot_cutoff=cutoff,
+        snapshot_consistency="bounded_event_time",
+        instrument=instrument,
+        next_cursor=next_cursor,
+        partial=summary.state in {QueryCoverageState.PARTIAL, QueryCoverageState.UNAVAILABLE},
+        coverage=summary,
+        gaps=(),
+        gaps_truncated=False,
+        source_semantics=source_semantics,
+        raw_retained_from=None,
+        statistics_retained_from=None,
+    )
 
 
 def _merge_gaps(*groups: Sequence[QueryGap]) -> tuple[QueryGap, ...]:
