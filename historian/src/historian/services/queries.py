@@ -41,8 +41,8 @@ from historian.domain.query import (
 )
 from historian.ingestion.base import StreamBinding
 from historian.repositories.queries import QueryRepository, ResolvedInstrument
-from historian.runtime.models import StreamPhase, StreamProgress
-from historian.runtime.readiness import ReadinessRegistry
+from historian.runtime.models import StreamPhase
+from historian.runtime.readiness import ReadinessRegistry, stream_is_current
 from historian.services.coverage import EffectiveRange, apply_retention, summarize_coverage
 from historian.services.cursors import CursorCodec, encode_cursor_time, query_fingerprint
 
@@ -377,7 +377,7 @@ class MarketQueryService:
             if cursor_state is not None
             else min(query.time_range.end, as_of)
         )
-        feed = await self._feed_projection(resolved, spec.feed_type)
+        feed = await self._feed_projection(resolved, spec.feed_type, as_of)
         if not feed.configured:
             effective = EffectiveRange(query.time_range, query.time_range, None, ())
             coverage = summarize_coverage(
@@ -514,7 +514,10 @@ class MarketQueryService:
         )
 
     async def _feed_projection(
-        self, resolved: ResolvedInstrument, feed_type: FeedType | None
+        self,
+        resolved: ResolvedInstrument,
+        feed_type: FeedType | None,
+        as_of: datetime,
     ) -> _FeedProjection:
         bindings = tuple(
             binding
@@ -525,16 +528,16 @@ class MarketQueryService:
         if not bindings:
             return _FeedProjection(False, False, ("feed_not_configured",))
         snapshots = {item.stream_key: item for item in await self._readiness.stream_snapshots()}
-        progresses = tuple(
-            snapshots[binding.requirement.stream_key].progress
+        states = tuple(
+            (binding.requirement, snapshots[binding.requirement.stream_key].progress)
             for binding in bindings
             if binding.requirement.stream_key in snapshots
         )
-        if len(progresses) != len(bindings):
+        if len(states) != len(bindings):
             return _FeedProjection(True, False, ("feed_not_current",))
         reasons: set[str] = set()
-        for progress in progresses:
-            if not _is_current(progress):
+        for requirement, progress in states:
+            if not stream_is_current(requirement, progress, as_of):
                 reasons.add("feed_not_current")
             if progress.phase is StreamPhase.CATCHING_UP:
                 reasons.add("bootstrap_in_progress")
@@ -545,7 +548,7 @@ class MarketQueryService:
                 reasons.add(progress.reason_code)
         return _FeedProjection(
             True,
-            all(progress.catchup_complete for progress in progresses),
+            all(progress.catchup_complete for _, progress in states),
             tuple(sorted(reasons)),
         )
 
@@ -601,18 +604,6 @@ _GAP_DETECTED = GapStatus.DETECTED
 _GAP_QUEUED = GapStatus.QUEUED
 _GAP_REPAIRING = GapStatus.REPAIRING
 _GAP_FAILED = GapStatus.FAILED
-
-
-def _is_current(progress: StreamProgress) -> bool:
-    return (
-        progress.phase is StreamPhase.CURRENT
-        and progress.subscribed
-        and progress.first_valid_persisted
-        and progress.catchup_complete
-        and progress.source_watermark is not None
-        and progress.committed_watermark is not None
-        and progress.committed_watermark >= progress.source_watermark
-    )
 
 
 def _csv_int(values: Iterable[int]) -> str:

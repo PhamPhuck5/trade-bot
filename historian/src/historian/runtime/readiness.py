@@ -23,6 +23,31 @@ class StreamStateSnapshot:
     progress: StreamProgress
 
 
+def stream_is_current(
+    requirement: StreamRequirement, progress: StreamProgress, now: datetime
+) -> bool:
+    """Apply the runtime's complete current-and-fresh stream predicate."""
+
+    return (
+        _has_current_evidence(progress)
+        and progress.committed_watermark is not None
+        and (now - progress.committed_watermark).total_seconds()
+        <= requirement.max_lag_seconds + requirement.disconnect_grace_seconds
+    )
+
+
+def _has_current_evidence(progress: StreamProgress) -> bool:
+    return (
+        progress.phase is StreamPhase.CURRENT
+        and progress.subscribed
+        and progress.first_valid_persisted
+        and progress.catchup_complete
+        and progress.committed_watermark is not None
+        and progress.source_watermark is not None
+        and progress.committed_watermark >= progress.source_watermark
+    )
+
+
 class ReadinessRegistry:
     def __init__(self, *, recovery_stable_seconds: int) -> None:
         self._lock = asyncio.Lock()
@@ -114,19 +139,10 @@ class ReadinessRegistry:
                 if key in self._hot_gaps:
                     blockers.append(f"stream_hot_gap:{key}")
                     continue
-                if state is None or not (
-                    state.phase is StreamPhase.CURRENT
-                    and state.subscribed
-                    and state.first_valid_persisted
-                    and state.catchup_complete
-                    and state.committed_watermark is not None
-                    and state.source_watermark is not None
-                    and state.committed_watermark >= state.source_watermark
-                ):
+                if state is None or not _has_current_evidence(state):
                     blockers.append(f"stream_not_current:{key}")
                     continue
-                lag = (now - state.committed_watermark).total_seconds()
-                if lag > requirement.max_lag_seconds + requirement.disconnect_grace_seconds:
+                if not stream_is_current(requirement, state, now):
                     blockers.append(f"stream_stale:{key}")
                     continue
                 required_current += 1

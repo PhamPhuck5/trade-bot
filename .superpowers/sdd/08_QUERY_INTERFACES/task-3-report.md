@@ -81,3 +81,33 @@ The first broad suite exposed numeric capability details sorted lexicographicall
 - `historian/src/historian/runtime/readiness.py`
 - `historian/tests/unit/test_query_coverage.py`
 - `historian/tests/integration/test_query_interfaces.py`
+
+## Review fix round 1
+
+Finding: query coverage reused the readiness evidence flags but omitted its watermark freshness
+threshold, so a `CURRENT` optional stream could incorrectly report complete coverage after becoming
+stale.
+
+### RED
+
+Added `test_current_optional_feed_with_stale_watermark_is_partial_at_database_as_of`. With a
+151-second lag against a 120-second maximum plus 30-second disconnect grace, it failed with
+`page.meta.partial is False`.
+
+### Fix
+
+- Extracted `stream_is_current(requirement, progress, now)` in the readiness module.
+- `ReadinessRegistry.evaluate` and `MarketQueryService` now share that exact evidence/freshness
+  predicate.
+- Query projection receives database `as_of`; it does not consult process wall clock.
+
+### Verification
+
+- Regression + readiness-focused suites: `5 passed`.
+- Task-3/readiness focused suite: `74 passed`.
+- Ruff check/format: passed.
+- Mypy strict over all `src`: `80 source files`, passed.
+- First full-suite attempt: `674 passed, 1 error`; the error was a PostgreSQL `DROP SCHEMA`
+  deadlock caused by concurrent use of the shared test database, not an assertion failure.
+- The affected test passed alone immediately afterward: `1 passed`.
+- Clean full-suite rerun after contention cleared: `675 passed in 61.94s`.

@@ -302,7 +302,12 @@ class FakeReadiness:
         return self._snapshots
 
 
-def _binding(feed: FeedType, *, current: bool = True) -> tuple[StreamBinding, StreamStateSnapshot]:
+def _binding(
+    feed: FeedType,
+    *,
+    current: bool = True,
+    watermark: datetime = BASE + timedelta(hours=2),
+) -> tuple[StreamBinding, StreamStateSnapshot]:
     key = f"binance:spot:BTCUSDT:{feed.value}"
     requirement = StreamRequirement(key, "binance", False, 120, 30)
     binding = StreamBinding(requirement, 7, MarketType.SPOT, "BTCUSDT", feed)
@@ -311,9 +316,9 @@ def _binding(feed: FeedType, *, current: bool = True) -> tuple[StreamBinding, St
         subscribed=True,
         first_valid_persisted=current,
         catchup_complete=current,
-        source_watermark=BASE + timedelta(hours=1),
-        committed_watermark=BASE + timedelta(hours=1) if current else BASE,
-        last_success_at=BASE + timedelta(hours=1),
+        source_watermark=watermark,
+        committed_watermark=watermark if current else BASE,
+        last_success_at=watermark,
         reason_code=None,
     )
     return binding, StreamStateSnapshot(key, requirement, progress)
@@ -324,9 +329,10 @@ def _service(
     *,
     feeds: tuple[FeedType, ...] = tuple(FeedType),
     current: bool = True,
+    watermark: datetime = BASE + timedelta(hours=2),
     settings: object | None = None,
 ) -> MarketQueryService:
-    pairs = [_binding(feed, current=current) for feed in feeds]
+    pairs = [_binding(feed, current=current, watermark=watermark) for feed in feeds]
     configuration = settings or SimpleNamespace(
         query_candle_intervals_seconds=frozenset({60}),
         query_open_interest_resolutions_seconds=frozenset({60, 300}),
@@ -451,6 +457,25 @@ async def test_optional_feed_catching_up_returns_rows_with_partial_coverage() ->
     assert page.meta.coverage.state is QueryCoverageState.PARTIAL
     assert "feed_not_current" in page.meta.coverage.reason_codes
     assert "bootstrap_in_progress" in page.meta.coverage.reason_codes
+
+
+@pytest.mark.asyncio
+async def test_current_optional_feed_with_stale_watermark_is_partial_at_database_as_of() -> None:
+    repository = FakeRepository()
+    repository.now_values = [BASE + timedelta(hours=2)]
+    service = _service(
+        repository,
+        feeds=(FeedType.AGG_TRADE,),
+        watermark=BASE + timedelta(hours=1, minutes=57, seconds=29),
+    )
+
+    page = await service.get_trades(_series())
+
+    assert page.data
+    assert page.meta.as_of == BASE + timedelta(hours=2)
+    assert page.meta.partial is True
+    assert page.meta.coverage.state is QueryCoverageState.PARTIAL
+    assert page.meta.coverage.reason_codes == ("feed_not_current",)
 
 
 @pytest.mark.asyncio
