@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import UUID
 
 import asyncpg
 import pytest
@@ -116,11 +117,6 @@ def _index_names(plan: object) -> set[str]:
             "AND duration_code='PT1M' AND feature_schema_version=1 "
             "AND start_time >= $2 ORDER BY start_time LIMIT 2",
         ),
-        (
-            "ix_ingestion_gaps_query",
-            "SELECT * FROM ingestion_gaps WHERE instrument_id=$1 AND gap_start >= $2 "
-            "ORDER BY gap_start,id LIMIT 2",
-        ),
     ],
 )
 async def test_query_indexes_are_plan_eligible(
@@ -136,3 +132,50 @@ async def test_query_indexes_are_plan_eligible(
         )
     used_indexes = _index_names(raw_plan)
     assert any(name == index_name or name.endswith(f"_{index_name}") for name in used_indexes)
+
+
+@pytest.mark.database
+async def test_gap_overlap_cutoff_keyset_query_uses_gap_index(
+    plan_db: tuple[asyncpg.Connection, int],
+) -> None:
+    connection, instrument_id = plan_db
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(hours=2)
+    cutoff = end - timedelta(minutes=1)
+    await connection.executemany(
+        "INSERT INTO ingestion_gaps(stream_key,instrument_id,feed_type,gap_start,gap_end,status,"
+        "reason) VALUES($1,$2,'agg_trade',$3,$4,'detected','sequence_gap')",
+        [
+            (
+                f"plan-gap-{offset}",
+                instrument_id,
+                start + timedelta(seconds=offset),
+                start + timedelta(seconds=offset + 120),
+            )
+            for offset in range(1, 257)
+        ],
+    )
+    query = (
+        "SELECT id,feed_type,gap_start,gap_end,first_sequence,last_sequence,status,reason "
+        "FROM ingestion_gaps WHERE instrument_id=$1 AND gap_start < $3 AND gap_end > $2 "
+        "AND gap_start < $4 AND (gap_start,id) > ($5,$6) "
+        "ORDER BY gap_start ASC,id ASC LIMIT $7"
+    )
+    assert "gap_start < $3 AND gap_end > $2" in query
+    assert "gap_start < $4" in query
+    assert "(gap_start,id) > ($5,$6)" in query
+
+    async with connection.transaction():
+        await connection.execute("SET LOCAL enable_seqscan=off")
+        raw_plan = await connection.fetchval(
+            f"EXPLAIN (FORMAT JSON) {query}",  # noqa: S608 - fixed test-only SQL shape
+            instrument_id,
+            start,
+            end,
+            cutoff,
+            start,
+            UUID(int=0),
+            101,
+        )
+
+    assert "ix_ingestion_gaps_query" in _index_names(raw_plan)

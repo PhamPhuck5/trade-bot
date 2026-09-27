@@ -50,3 +50,16 @@ From `historian/` with
   failures and corrupt mapped rows map to sanitized `DataInvariantError` without chained SQL or
   native error text.
 - No unresolved Task 2 concern remains.
+
+## Review fix round 1
+
+- The initial gap EXPLAIN used a simpler lower-bound query and therefore did not prove index
+  eligibility for the repository's real overlap semantics.
+- RED: `python -m pytest tests/integration/test_query_plans.py -k ingestion_gaps -q` failed because
+  the test query lacked `gap_start < end`, `gap_end > start`, and tuple keyset predicates.
+- The gap plan case now seeds 256 durable gaps and explains the repository shape with overlap,
+  snapshot cutoff, strict `(gap_start,id)` keyset, chronological order, and bound limit. It still
+  checks only index-name eligibility, not costs, estimates, or a rigid plan tree.
+- GREEN: `python -m pytest tests/integration/test_query_plans.py -q` — **6 passed**.
+- Focused Task 2 regression suite plus migration-discovery unit test — **25 passed**.
+- Ruff check/format and strict mypy for the Task 2 repository/migration sources remain clean.
