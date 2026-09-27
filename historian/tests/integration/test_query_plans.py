@@ -3,14 +3,36 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 from uuid import UUID
 
 import asyncpg
 import pytest
 
 from historian.db.migrations import MigrationRunner
+from historian.domain.statistics import DurationCode
+from historian.repositories.queries import QueryRepository
+
+
+class _CaptureConnection:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[object, ...]]] = []
+
+    async def fetch(self, sql: str, *arguments: object) -> list[dict[str, object]]:
+        self.calls.append((sql, arguments))
+        return []
+
+
+class _CapturePool:
+    def __init__(self, connection: _CaptureConnection) -> None:
+        self.connection = connection
+
+    @asynccontextmanager
+    async def acquire(self) -> AsyncIterator[asyncpg.Connection]:
+        yield cast(asyncpg.Connection, self.connection)
 
 
 @pytest.fixture
@@ -97,52 +119,131 @@ def _index_names(plan: object) -> set[str]:
 
 @pytest.mark.database
 @pytest.mark.parametrize(
-    ("index_name", "count_query", "query"),
+    ("index_name", "count_query", "operation", "expected_fragments"),
     [
         (
             "ix_trades_series",
             "SELECT count(*) FROM market_trades",
-            "SELECT * FROM market_trades WHERE instrument_id=$1 AND event_time >= $2 "
-            "ORDER BY event_time,native_aggregate_id LIMIT 2",
+            "trades",
+            (
+                "event_time >= $2 AND event_time < $3 AND event_time < $4",
+                "(event_time,native_aggregate_id) > ($5,$6)",
+                "ORDER BY event_time ASC,native_aggregate_id ASC",
+                "LIMIT $7",
+            ),
         ),
         (
             "ix_candles_series",
             "SELECT count(*) FROM market_candles",
-            "SELECT * FROM market_candles WHERE instrument_id=$1 AND interval_seconds=60 "
-            "AND open_time >= $2 ORDER BY open_time LIMIT 2",
+            "candles",
+            (
+                "open_time >= $2 AND open_time < $3 AND open_time < $4",
+                "interval_seconds=$5 AND ($6 OR is_closed)",
+                "open_time > $7",
+                "ORDER BY open_time ASC",
+                "LIMIT $8",
+            ),
         ),
         (
             "ix_funding_series",
             "SELECT count(*) FROM funding_rates",
-            "SELECT * FROM funding_rates WHERE instrument_id=$1 AND funding_time >= $2 "
-            "ORDER BY funding_time LIMIT 2",
+            "funding",
+            (
+                "funding_time >= $2 AND funding_time < $3 AND funding_time < $4",
+                "funding_time > $5",
+                "ORDER BY funding_time ASC",
+                "LIMIT $6",
+            ),
         ),
         (
             "ix_oi_series",
             "SELECT count(*) FROM open_interest",
-            "SELECT * FROM open_interest WHERE instrument_id=$1 AND resolution_seconds=300 "
-            "AND sample_time >= $2 ORDER BY sample_time LIMIT 2",
+            "open_interest",
+            (
+                "sample_time >= $2 AND sample_time < $3 AND sample_time < $4",
+                "resolution_seconds=$5",
+                "sample_time > $6",
+                "ORDER BY sample_time ASC",
+                "LIMIT $7",
+            ),
         ),
         (
             "ix_statistics_series",
             "SELECT count(*) FROM market_statistics",
-            "SELECT * FROM market_statistics WHERE instrument_id=$1 "
-            "AND duration_code='PT1M' AND feature_schema_version=1 "
-            "AND start_time >= $2 ORDER BY start_time LIMIT 2",
+            "statistics",
+            (
+                "start_time >= $2 AND start_time < $3 AND start_time < $4",
+                "duration_code=$5 AND feature_schema_version=$6",
+                "start_time > $7",
+                "ORDER BY start_time ASC",
+                "LIMIT $8",
+            ),
         ),
     ],
 )
 async def test_query_indexes_are_plan_eligible(
-    plan_db: tuple[asyncpg.Connection, int], index_name: str, count_query: str, query: str
+    plan_db: tuple[asyncpg.Connection, int],
+    index_name: str,
+    count_query: str,
+    operation: str,
+    expected_fragments: tuple[str, ...],
 ) -> None:
     connection, instrument_id = plan_db
     assert await connection.fetchval(count_query) >= 128
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(hours=4)
+    cutoff = end - timedelta(minutes=1)
+    after = start - timedelta(microseconds=1)
+    captured = _CaptureConnection()
+    repository = QueryRepository(_CapturePool(captured))
+    if operation == "trades":
+        await repository.read_trades(instrument_id, start, end, cutoff, (after, 0), 101)
+    elif operation == "candles":
+        await repository.read_candles(
+            instrument_id,
+            start,
+            end,
+            cutoff,
+            after,
+            101,
+            interval_seconds=60,
+            include_open=False,
+        )
+    elif operation == "funding":
+        await repository.read_funding(instrument_id, start, end, cutoff, after, 101)
+    elif operation == "open_interest":
+        await repository.read_open_interest(
+            instrument_id,
+            start,
+            end,
+            cutoff,
+            after,
+            101,
+            resolution_seconds=300,
+        )
+    elif operation == "statistics":
+        await repository.read_statistics(
+            instrument_id,
+            start,
+            end,
+            cutoff,
+            after,
+            101,
+            duration_code=DurationCode.PT1M,
+            feature_schema_version=1,
+        )
+    else:  # pragma: no cover - parameter table is closed above
+        raise AssertionError(operation)
+
+    assert len(captured.calls) == 1
+    query, arguments = captured.calls[0]
+    assert all(fragment in query for fragment in expected_fragments)
+    assert arguments[-1] == 101
     async with connection.transaction():
         await connection.execute("SET LOCAL enable_seqscan=off")
         raw_plan = await connection.fetchval(
-            f"EXPLAIN (FORMAT JSON) {query}",  # noqa: S608 - fixed test-only SQL table
-            instrument_id,
-            datetime(2026, 1, 1, tzinfo=UTC),
+            f"EXPLAIN (FORMAT JSON) {query}",  # noqa: S608 - captured repository SQL
+            *arguments,
         )
     used_indexes = _index_names(raw_plan)
     assert any(name == index_name or name.endswith(f"_{index_name}") for name in used_indexes)
