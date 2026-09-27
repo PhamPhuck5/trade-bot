@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from historian.runtime.models import (
@@ -13,6 +14,13 @@ from historian.runtime.models import (
     StreamProgress,
     StreamRequirement,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class StreamStateSnapshot:
+    stream_key: str
+    requirement: StreamRequirement
+    progress: StreamProgress
 
 
 class ReadinessRegistry:
@@ -148,6 +156,31 @@ class ReadinessRegistry:
 
     def snapshot(self) -> ReadinessSnapshot:
         return self._snapshot
+
+    async def stream_snapshots(self) -> tuple[StreamStateSnapshot, ...]:
+        """Return a lock-consistent, detached view of every configured stream."""
+
+        async with self._lock:
+            return tuple(
+                StreamStateSnapshot(
+                    stream_key=key,
+                    requirement=requirement,
+                    progress=self._progress.get(
+                        key,
+                        StreamProgress(
+                            phase=StreamPhase.DECLARED,
+                            subscribed=False,
+                            first_valid_persisted=False,
+                            catchup_complete=False,
+                            source_watermark=None,
+                            committed_watermark=None,
+                            last_success_at=None,
+                            reason_code=None,
+                        ),
+                    ),
+                )
+                for key, requirement in sorted(self._requirements.items())
+            )
 
     def data_health(self) -> DataHealthSnapshot:
         optional_failed = sum(

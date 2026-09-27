@@ -1,0 +1,655 @@
+"""Retention-aware application query service shared by REST and MCP."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Generic, Literal, TypeVar
+
+from historian.config import Settings
+from historian.domain.errors import (
+    CursorExpiredByRetentionError,
+    NotFoundError,
+    RawRetentionStateMissingError,
+    UnsupportedDurationError,
+    UnsupportedIntervalError,
+    UnsupportedResolutionError,
+    UnsupportedSchemaVersionError,
+)
+from historian.domain.market import FeedType
+from historian.domain.query import (
+    CandleQuery,
+    CandleRecord,
+    CoverageSummary,
+    CursorField,
+    CursorState,
+    FundingRecord,
+    GapStatus,
+    JsonValue,
+    OpenInterestQuery,
+    OpenInterestRecord,
+    PublicDataType,
+    QueryCoverageState,
+    QueryGap,
+    QueryMeta,
+    QueryPage,
+    SeriesQuery,
+    StatisticsQuery,
+    StatisticsRecord,
+    TradeRecord,
+)
+from historian.ingestion.base import StreamBinding
+from historian.repositories.queries import QueryRepository, ResolvedInstrument
+from historian.runtime.models import StreamPhase, StreamProgress
+from historian.runtime.readiness import ReadinessRegistry
+from historian.services.coverage import EffectiveRange, apply_retention, summarize_coverage
+from historian.services.cursors import CursorCodec, encode_cursor_time, query_fingerprint
+
+T = TypeVar("T")
+A = TypeVar("A")
+
+
+@dataclass(frozen=True, slots=True)
+class _FeedProjection:
+    configured: bool
+    catchup_complete: bool
+    reason_codes: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _SeriesSpec(Generic[T, A]):  # noqa: UP046 - mirrors public generic style
+    operation: str
+    membership_timestamp: str
+    tuple_schema: tuple[CursorField, ...]
+    feed_type: FeedType | None
+    public_feed_type: PublicDataType
+    retention_reason: Literal["raw_trade_eol", "statistics_eol"] | None
+    fingerprint_fields: Mapping[str, JsonValue]
+    source_semantics: Mapping[str, JsonValue]
+    reader: Callable[[int, datetime, datetime, datetime, A | None, int], Awaitable[Sequence[T]]]
+    encode_last: Callable[[T], tuple[str, ...]]
+    decode_last: Callable[[tuple[str, ...]], A]
+
+
+class MarketQueryService:
+    def __init__(
+        self,
+        repository: QueryRepository,
+        cursors: CursorCodec,
+        readiness: ReadinessRegistry,
+        bindings_by_stream: Mapping[str, StreamBinding],
+        settings: Settings,
+    ) -> None:
+        self._repository = repository
+        self._cursors = cursors
+        self._readiness = readiness
+        self._bindings = dict(bindings_by_stream)
+        self._settings = settings
+
+    async def get_trades(self, query: SeriesQuery) -> QueryPage[TradeRecord]:
+        async def read(
+            instrument_id: int,
+            start: datetime,
+            end: datetime,
+            cutoff: datetime,
+            after: tuple[datetime, int] | None,
+            fetch_limit: int,
+        ) -> Sequence[TradeRecord]:
+            return await self._repository.read_trades(
+                instrument_id, start, end, cutoff, after, fetch_limit
+            )
+
+        return await self._run_series(
+            query,
+            _SeriesSpec(
+                operation="trades",
+                membership_timestamp="event_time",
+                tuple_schema=("time", "int"),
+                feed_type=FeedType.AGG_TRADE,
+                public_feed_type=FeedType.AGG_TRADE,
+                retention_reason="raw_trade_eol",
+                fingerprint_fields={"sort": "event_time_native_id_asc"},
+                source_semantics={
+                    "kind": "agg_trade",
+                    "membership_timestamp": "event_time",
+                    "raw_scope": "hot_retained_only",
+                    "archive_history": "external_binance_public_archive",
+                    "historian_export": False,
+                    "fallback": False,
+                    "sort": "event_time_native_id_asc",
+                },
+                reader=read,
+                encode_last=lambda row: (
+                    encode_cursor_time(row.event_time),
+                    str(row.native_aggregate_id),
+                ),
+                decode_last=lambda last: (_decode_time(last[0]), int(last[1])),
+            ),
+        )
+
+    async def get_candles(self, query: CandleQuery) -> QueryPage[CandleRecord]:
+        supported = self._settings.query_candle_intervals_seconds
+        if query.interval_seconds not in supported:
+            raise UnsupportedIntervalError(
+                {
+                    "interval_seconds": query.interval_seconds,
+                    "supported_interval_seconds": _csv_int(supported),
+                }
+            )
+
+        async def read(
+            instrument_id: int,
+            start: datetime,
+            end: datetime,
+            cutoff: datetime,
+            after: datetime | None,
+            fetch_limit: int,
+        ) -> Sequence[CandleRecord]:
+            return await self._repository.read_candles(
+                instrument_id,
+                start,
+                end,
+                cutoff,
+                after,
+                fetch_limit,
+                interval_seconds=query.interval_seconds,
+                include_open=query.include_open,
+            )
+
+        return await self._run_series(
+            query,
+            _SeriesSpec(
+                operation="candles",
+                membership_timestamp="open_time",
+                tuple_schema=("time",),
+                feed_type=FeedType.CANDLE,
+                public_feed_type=FeedType.CANDLE,
+                retention_reason=None,
+                fingerprint_fields={
+                    "interval_seconds": query.interval_seconds,
+                    "include_open": query.include_open,
+                    "sort": "open_time_asc",
+                },
+                source_semantics={
+                    "kind": "exchange_candle",
+                    "membership_timestamp": "open_time",
+                    "interval_seconds": query.interval_seconds,
+                    "open_rows_included": query.include_open,
+                    "fallback": False,
+                    "sort": "open_time_asc",
+                },
+                reader=read,
+                encode_last=lambda row: (encode_cursor_time(row.open_time),),
+                decode_last=lambda last: _decode_time(last[0]),
+            ),
+        )
+
+    async def get_funding_history(self, query: SeriesQuery) -> QueryPage[FundingRecord]:
+        async def read(
+            instrument_id: int,
+            start: datetime,
+            end: datetime,
+            cutoff: datetime,
+            after: datetime | None,
+            fetch_limit: int,
+        ) -> Sequence[FundingRecord]:
+            return await self._repository.read_funding(
+                instrument_id, start, end, cutoff, after, fetch_limit
+            )
+
+        return await self._run_series(
+            query,
+            _SeriesSpec(
+                operation="funding",
+                membership_timestamp="funding_time",
+                tuple_schema=("time",),
+                feed_type=FeedType.FUNDING,
+                public_feed_type=FeedType.FUNDING,
+                retention_reason=None,
+                fingerprint_fields={"sort": "funding_time_asc"},
+                source_semantics={
+                    "kind": "settled_funding",
+                    "membership_timestamp": "funding_time",
+                    "estimates_included": False,
+                    "fallback": False,
+                    "sort": "funding_time_asc",
+                },
+                reader=read,
+                encode_last=lambda row: (encode_cursor_time(row.funding_time),),
+                decode_last=lambda last: _decode_time(last[0]),
+            ),
+        )
+
+    async def get_open_interest(self, query: OpenInterestQuery) -> QueryPage[OpenInterestRecord]:
+        supported = self._settings.query_open_interest_resolutions_seconds
+        if query.resolution_seconds not in supported:
+            raise UnsupportedResolutionError(
+                {
+                    "resolution_seconds": query.resolution_seconds,
+                    "supported_resolution_seconds": _csv_int(supported),
+                }
+            )
+
+        async def read(
+            instrument_id: int,
+            start: datetime,
+            end: datetime,
+            cutoff: datetime,
+            after: datetime | None,
+            fetch_limit: int,
+        ) -> Sequence[OpenInterestRecord]:
+            return await self._repository.read_open_interest(
+                instrument_id,
+                start,
+                end,
+                cutoff,
+                after,
+                fetch_limit,
+                resolution_seconds=query.resolution_seconds,
+            )
+
+        return await self._run_series(
+            query,
+            _SeriesSpec(
+                operation="open_interest",
+                membership_timestamp="sample_time",
+                tuple_schema=("time",),
+                feed_type=FeedType.OPEN_INTEREST,
+                public_feed_type=FeedType.OPEN_INTEREST,
+                retention_reason=None,
+                fingerprint_fields={
+                    "resolution_seconds": query.resolution_seconds,
+                    "sort": "sample_time_asc",
+                },
+                source_semantics={
+                    "kind": "observed_open_interest",
+                    "membership_timestamp": "sample_time",
+                    "resolution_seconds": query.resolution_seconds,
+                    "selection": "source_precedence_then_latest_sample",
+                    "source_precedence": ["historical_rest", "current_poll"],
+                    "interpolated": False,
+                    "fallback": False,
+                    "sort": "sample_time_asc",
+                },
+                reader=read,
+                encode_last=lambda row: (encode_cursor_time(row.sample_time),),
+                decode_last=lambda last: _decode_time(last[0]),
+            ),
+        )
+
+    async def get_market_statistics(self, query: StatisticsQuery) -> QueryPage[StatisticsRecord]:
+        durations = self._settings.query_statistics_durations
+        if query.duration_code not in durations:
+            raise UnsupportedDurationError(
+                {
+                    "duration_code": query.duration_code.value,
+                    "supported_duration_codes": _csv_str(item.value for item in durations),
+                }
+            )
+        schemas = self._settings.query_statistics_schema_versions
+        if query.feature_schema_version not in schemas:
+            raise UnsupportedSchemaVersionError(
+                {
+                    "feature_schema_version": query.feature_schema_version,
+                    "supported_schema_versions": _csv_int(schemas),
+                }
+            )
+
+        async def read(
+            instrument_id: int,
+            start: datetime,
+            end: datetime,
+            cutoff: datetime,
+            after: datetime | None,
+            fetch_limit: int,
+        ) -> Sequence[StatisticsRecord]:
+            return await self._repository.read_statistics(
+                instrument_id,
+                start,
+                end,
+                cutoff,
+                after,
+                fetch_limit,
+                duration_code=query.duration_code,
+                feature_schema_version=query.feature_schema_version,
+            )
+
+        return await self._run_series(
+            query,
+            _SeriesSpec(
+                operation="market_statistics",
+                membership_timestamp="start_time",
+                tuple_schema=("time",),
+                feed_type=None,
+                public_feed_type="market_statistics",
+                retention_reason="statistics_eol",
+                fingerprint_fields={
+                    "duration_code": query.duration_code.value,
+                    "feature_schema_version": query.feature_schema_version,
+                    "sort": "start_time_asc",
+                },
+                source_semantics={
+                    "kind": "application_statistics",
+                    "membership_timestamp": "start_time",
+                    "duration_code": query.duration_code.value,
+                    "feature_schema_version": query.feature_schema_version,
+                    "sparse_policy": "option_c",
+                    "fallback": False,
+                    "sort": "start_time_asc",
+                },
+                reader=read,
+                encode_last=lambda row: (encode_cursor_time(row.start_time),),
+                decode_last=lambda last: _decode_time(last[0]),
+            ),
+        )
+
+    async def _run_series(self, query: SeriesQuery, spec: _SeriesSpec[T, A]) -> QueryPage[T]:
+        as_of = await self._repository.database_now()
+        resolved = await self._repository.resolve_instrument(query.key)
+        if resolved is None:
+            raise NotFoundError() from None
+
+        fingerprint = query_fingerprint(
+            spec.operation,
+            {
+                "instrument_id": resolved.instrument_id,
+                "range": {
+                    "start": encode_cursor_time(query.time_range.start),
+                    "end": encode_cursor_time(query.time_range.end),
+                },
+                "membership_timestamp": spec.membership_timestamp,
+                **spec.fingerprint_fields,
+            },
+        )
+        cursor_state = (
+            self._cursors.decode(
+                query.page.cursor,
+                expected_fingerprint=fingerprint,
+                tuple_schema=spec.tuple_schema,
+                last_time_bounds=query.time_range,
+            )
+            if query.page.cursor is not None
+            else None
+        )
+        cutoff = (
+            cursor_state.snapshot_cutoff
+            if cursor_state is not None
+            else min(query.time_range.end, as_of)
+        )
+        feed = await self._feed_projection(resolved, spec.feed_type)
+        if not feed.configured:
+            effective = EffectiveRange(query.time_range, query.time_range, None, ())
+            coverage = summarize_coverage(
+                effective_range=effective,
+                durable_gaps=(),
+                provider_reason_codes=feed.reason_codes,
+            )
+            return QueryPage(
+                (),
+                self._meta(
+                    as_of=as_of,
+                    cutoff=cutoff,
+                    query=query,
+                    coverage=coverage,
+                    gaps=(),
+                    gaps_truncated=False,
+                    semantics=spec.source_semantics,
+                    next_cursor=None,
+                    raw_retained_from=None,
+                    statistics_retained_from=None,
+                ),
+            )
+
+        current_retention = await self._retention_boundary(resolved, query, spec)
+        if (
+            spec.feed_type is FeedType.AGG_TRADE
+            and feed.catchup_complete
+            and current_retention is None
+        ):
+            raise RawRetentionStateMissingError() from None
+
+        if cursor_state is None:
+            effective = (
+                apply_retention(
+                    query.time_range,
+                    current_retention,
+                    feed_type=spec.public_feed_type,
+                    reason=spec.retention_reason,
+                )
+                if spec.retention_reason is not None
+                else EffectiveRange(query.time_range, query.time_range, None, ())
+            )
+            signed_retention = current_retention if spec.retention_reason is not None else None
+        else:
+            if (
+                current_retention is not None
+                and cursor_state.effective_start is not None
+                and current_retention > cursor_state.effective_start
+            ):
+                raise CursorExpiredByRetentionError() from None
+            signed_retention = cursor_state.retention_boundary
+            effective = (
+                apply_retention(
+                    query.time_range,
+                    signed_retention,
+                    feed_type=spec.public_feed_type,
+                    reason=spec.retention_reason,
+                )
+                if spec.retention_reason is not None
+                else EffectiveRange(query.time_range, query.time_range, None, ())
+            )
+
+        after = spec.decode_last(cursor_state.last) if cursor_state is not None else None
+        rows = tuple(
+            await spec.reader(
+                resolved.instrument_id,
+                effective.effective.start,
+                query.time_range.end,
+                cutoff,
+                after,
+                query.page.limit + 1,
+            )
+        )
+        data = rows[: query.page.limit]
+        next_cursor = None
+        if len(rows) > query.page.limit and data:
+            next_cursor = self._cursors.encode(
+                CursorState(
+                    1,
+                    fingerprint,
+                    cutoff,
+                    effective.effective.start,
+                    signed_retention,
+                    spec.encode_last(data[-1]),
+                )
+            )
+
+        gap_feed_types = () if spec.feed_type is None else (spec.feed_type,)
+        durable = tuple(
+            await self._repository.read_gaps(
+                resolved.instrument_id,
+                query.time_range.start,
+                query.time_range.end,
+                cutoff,
+                None,
+                self._settings.query_max_gap_metadata + 1,
+                feed_types=gap_feed_types,
+                statuses=(
+                    # Resolved rows remain available through the dedicated endpoint only.
+                    # Series metadata carries active gaps.
+                    _GAP_DETECTED,
+                    _GAP_QUEUED,
+                    _GAP_REPAIRING,
+                    _GAP_FAILED,
+                ),
+            )
+        )
+        merged = _merge_gaps(effective.synthetic_gaps, durable)
+        maximum = self._settings.query_max_gap_metadata
+        gaps = merged[:maximum]
+        coverage = summarize_coverage(
+            effective_range=effective,
+            durable_gaps=durable,
+            provider_reason_codes=feed.reason_codes,
+        )
+        return QueryPage(
+            data,
+            self._meta(
+                as_of=as_of,
+                cutoff=cutoff,
+                query=query,
+                coverage=coverage,
+                gaps=gaps,
+                gaps_truncated=len(merged) > maximum,
+                semantics=spec.source_semantics,
+                next_cursor=next_cursor,
+                raw_retained_from=signed_retention
+                if spec.retention_reason == "raw_trade_eol"
+                else None,
+                statistics_retained_from=signed_retention
+                if spec.retention_reason == "statistics_eol"
+                else None,
+            ),
+        )
+
+    async def _feed_projection(
+        self, resolved: ResolvedInstrument, feed_type: FeedType | None
+    ) -> _FeedProjection:
+        bindings = tuple(
+            binding
+            for binding in self._bindings.values()
+            if binding.instrument_id == resolved.instrument_id
+            and (feed_type is None or binding.feed_type is feed_type)
+        )
+        if not bindings:
+            return _FeedProjection(False, False, ("feed_not_configured",))
+        snapshots = {item.stream_key: item for item in await self._readiness.stream_snapshots()}
+        progresses = tuple(
+            snapshots[binding.requirement.stream_key].progress
+            for binding in bindings
+            if binding.requirement.stream_key in snapshots
+        )
+        if len(progresses) != len(bindings):
+            return _FeedProjection(True, False, ("feed_not_current",))
+        reasons: set[str] = set()
+        for progress in progresses:
+            if not _is_current(progress):
+                reasons.add("feed_not_current")
+            if progress.phase is StreamPhase.CATCHING_UP:
+                reasons.add("bootstrap_in_progress")
+            if progress.reason_code in {
+                "provider_history_unavailable",
+                "bootstrap_in_progress",
+            }:
+                reasons.add(progress.reason_code)
+        return _FeedProjection(
+            True,
+            all(progress.catchup_complete for progress in progresses),
+            tuple(sorted(reasons)),
+        )
+
+    async def _retention_boundary(
+        self,
+        resolved: ResolvedInstrument,
+        query: SeriesQuery,
+        spec: _SeriesSpec[T, A],
+    ) -> datetime | None:
+        if spec.retention_reason == "raw_trade_eol":
+            return await self._repository.raw_trade_retained_from(resolved.instrument_id)
+        if spec.retention_reason == "statistics_eol":
+            if not isinstance(query, StatisticsQuery):
+                raise RawRetentionStateMissingError() from None
+            return await self._repository.statistics_retained_from(
+                resolved.instrument_id,
+                query.duration_code,
+                query.feature_schema_version,
+            )
+        return None
+
+    @staticmethod
+    def _meta(
+        *,
+        as_of: datetime,
+        cutoff: datetime,
+        query: SeriesQuery,
+        coverage: CoverageSummary,
+        gaps: tuple[QueryGap, ...],
+        gaps_truncated: bool,
+        semantics: Mapping[str, JsonValue],
+        next_cursor: str | None,
+        raw_retained_from: datetime | None,
+        statistics_retained_from: datetime | None,
+    ) -> QueryMeta:
+        return QueryMeta(
+            as_of=as_of,
+            snapshot_cutoff=cutoff,
+            snapshot_consistency="bounded_event_time",
+            instrument=query.key,
+            next_cursor=next_cursor,
+            partial=coverage.state in {QueryCoverageState.PARTIAL, QueryCoverageState.UNAVAILABLE},
+            coverage=coverage,
+            gaps=gaps,
+            gaps_truncated=gaps_truncated,
+            source_semantics=semantics,
+            raw_retained_from=raw_retained_from,
+            statistics_retained_from=statistics_retained_from,
+        )
+
+
+_GAP_DETECTED = GapStatus.DETECTED
+_GAP_QUEUED = GapStatus.QUEUED
+_GAP_REPAIRING = GapStatus.REPAIRING
+_GAP_FAILED = GapStatus.FAILED
+
+
+def _is_current(progress: StreamProgress) -> bool:
+    return (
+        progress.phase is StreamPhase.CURRENT
+        and progress.subscribed
+        and progress.first_valid_persisted
+        and progress.catchup_complete
+        and progress.source_watermark is not None
+        and progress.committed_watermark is not None
+        and progress.committed_watermark >= progress.source_watermark
+    )
+
+
+def _csv_int(values: Iterable[int]) -> str:
+    return ",".join(str(value) for value in sorted(values))
+
+
+def _csv_str(values: Iterable[str]) -> str:
+    return ",".join(sorted(values))
+
+
+def _decode_time(value: str) -> datetime:
+    return datetime.fromisoformat(value[:-1] + "+00:00")
+
+
+def _merge_gaps(*groups: Sequence[QueryGap]) -> tuple[QueryGap, ...]:
+    unique = {
+        (
+            gap.gap_id,
+            gap.feed_type,
+            gap.start,
+            gap.end,
+            gap.first_sequence,
+            gap.last_sequence,
+            gap.status,
+            gap.reason,
+        ): gap
+        for group in groups
+        for gap in group
+    }
+    return tuple(
+        sorted(
+            unique.values(),
+            key=lambda gap: (
+                gap.start,
+                gap.end,
+                gap.feed_type.value if isinstance(gap.feed_type, FeedType) else gap.feed_type,
+                "" if gap.gap_id is None else str(gap.gap_id),
+            ),
+        )
+    )
