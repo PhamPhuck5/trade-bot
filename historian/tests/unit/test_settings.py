@@ -111,3 +111,33 @@ def test_query_capabilities_default_limit_cannot_exceed_maximum() -> None:
 def test_query_capabilities_hard_ceiling_cannot_be_raised(field: str, value: int) -> None:
     with pytest.raises(ValidationError):
         settings(**{field: value})
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "query_candle_intervals_seconds",
+        "query_open_interest_resolutions_seconds",
+        "query_statistics_schema_versions",
+    ],
+)
+@pytest.mark.parametrize("invalid", [True, 1.0, "1"])
+def test_query_capabilities_reject_coercible_numeric_values(field: str, invalid: object) -> None:
+    with pytest.raises(ValidationError):
+        settings(**{field: [invalid]})
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("HISTORIAN_QUERY_CANDLE_INTERVALS_SECONDS", "[60.0]"),
+        ("HISTORIAN_QUERY_OPEN_INTEREST_RESOLUTIONS_SECONDS", '["300"]'),
+        ("HISTORIAN_QUERY_STATISTICS_SCHEMA_VERSIONS", "[true]"),
+    ],
+)
+def test_query_capabilities_reject_coercible_json_array_members(
+    monkeypatch: pytest.MonkeyPatch, field: str, value: str
+) -> None:
+    monkeypatch.setenv(field, value)
+    with pytest.raises(ValidationError):
+        settings()

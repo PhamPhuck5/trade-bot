@@ -13,7 +13,10 @@ from historian.domain.errors import (
     DatabaseUnavailable,
     InvalidCursorError,
     RangeLimitError,
+    UnsupportedDurationError,
     UnsupportedIntervalError,
+    UnsupportedResolutionError,
+    UnsupportedSchemaVersionError,
     ValidationError,
 )
 from historian.domain.market import FeedType, MarketType
@@ -127,6 +130,13 @@ def signed(raw_payload: bytes) -> str:
         + "."
         + base64.urlsafe_b64encode(signature).decode().rstrip("=")
     )
+
+
+def signed_state(codec: CursorCodec, state: CursorState, **changes: object) -> str:
+    payload = base64.urlsafe_b64decode(codec.encode(state).split(".")[0] + "==")
+    document = json.loads(payload)
+    document.update(changes)
+    return signed(json.dumps(document, sort_keys=True, separators=(",", ":")).encode())
 
 
 def test_cursor_is_deterministic_padding_free_and_bound_to_query(
@@ -299,6 +309,83 @@ def test_cursor_encode_never_serializes_noninteger_version(
         codec.encode(replace(state, version=invalid_version))  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"e": "2026-09-09T23:59:59.000000Z", "r": None},
+        {"e": "2026-09-10T13:00:00.000000Z", "r": None},
+        {"e": "2026-09-10T00:01:00.000000Z", "r": None},
+        {"e": "2026-09-10T00:00:00.000000Z", "r": "2026-09-10T00:01:00.000000Z"},
+    ],
+)
+def test_cursor_rejects_impossible_series_effective_start(
+    codec: CursorCodec, state: CursorState, change: dict[str, object]
+) -> None:
+    with pytest.raises(InvalidCursorError, match="^invalid_cursor$"):
+        decode(codec, signed_state(codec, state, **change), state)
+
+
+def test_cursor_accepts_retention_clipped_series_page(
+    codec: CursorCodec, state: CursorState
+) -> None:
+    clipped = replace(
+        state,
+        effective_start=utc("2026-09-10T01:00:00Z"),
+        retention_boundary=utc("2026-09-10T01:00:00Z"),
+    )
+    assert decode(codec, codec.encode(clipped), state) == clipped
+
+
+@pytest.mark.parametrize("kind", ["instrument", "gap"])
+def test_cursor_rejects_retention_state_for_nonseries_page(
+    codec: CursorCodec, state: CursorState, kind: str
+) -> None:
+    if kind == "instrument":
+        page = replace(
+            state,
+            effective_start=None,
+            retention_boundary=None,
+            last=("binance", "spot", "BTCUSDT"),
+        )
+        schema = ("str", "str", "str")
+    else:
+        page = replace(
+            state,
+            effective_start=None,
+            retention_boundary=None,
+            last=("2026-09-09T23:59:00.000000Z", "11111111-1111-1111-1111-111111111111"),
+        )
+        schema = ("time", "uuid")
+    token = signed_state(codec, page, e="2026-09-10T00:00:00.000000Z")
+    with pytest.raises(InvalidCursorError, match="^invalid_cursor$"):
+        codec.decode(
+            token,
+            expected_fingerprint=state.query_fingerprint,
+            tuple_schema=schema,
+            last_time_bounds=None,
+        )
+
+
+def test_cursor_allows_overlapping_gap_before_request_start(
+    codec: CursorCodec, state: CursorState
+) -> None:
+    gap = replace(
+        state,
+        effective_start=None,
+        retention_boundary=None,
+        last=("2026-09-09T23:59:00.000000Z", "11111111-1111-1111-1111-111111111111"),
+    )
+    assert (
+        codec.decode(
+            codec.encode(gap),
+            expected_fingerprint=state.query_fingerprint,
+            tuple_schema=("time", "uuid"),
+            last_time_bounds=None,
+        )
+        == gap
+    )
+
+
 def test_query_fingerprint_is_stable_and_forbids_float() -> None:
     one = query_fingerprint("trades", {"range": {"start": "a", "end": "b"}, "instrument_id": 4})
     two = query_fingerprint("trades", {"instrument_id": 4, "range": {"end": "b", "start": "a"}})
@@ -316,3 +403,42 @@ def test_errors_expose_only_operation_specific_safe_details() -> None:
         "interval_seconds": 90
     }
     assert DatabaseUnavailable({"limit": 5001}).details == {}
+
+
+@pytest.mark.parametrize(
+    ("error_type", "requested_key", "requested", "supported_key", "supported"),
+    [
+        (UnsupportedIntervalError, "interval_seconds", 90, "supported_interval_seconds", "60"),
+        (
+            UnsupportedResolutionError,
+            "resolution_seconds",
+            900,
+            "supported_resolution_seconds",
+            "60,300",
+        ),
+        (
+            UnsupportedDurationError,
+            "duration_code",
+            "PT5M",
+            "supported_duration_codes",
+            "P1D,PT1M",
+        ),
+        (
+            UnsupportedSchemaVersionError,
+            "feature_schema_version",
+            2,
+            "supported_schema_versions",
+            "1",
+        ),
+    ],
+)
+def test_unsupported_errors_keep_requested_and_supported_scalar_details(
+    error_type: type[ValidationError],
+    requested_key: str,
+    requested: str | int,
+    supported_key: str,
+    supported: str,
+) -> None:
+    error = error_type({requested_key: requested, supported_key: supported, "token": "secret"})
+    assert error.details == {requested_key: requested, supported_key: supported}
+    assert "secret" not in repr(error)

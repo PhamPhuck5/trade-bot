@@ -220,7 +220,23 @@ class CursorCodec:
             ):
                 raise InvalidCursorError()
             last = _validate_last(document["l"], tuple_schema, cutoff, last_time_bounds)
-            if last_time_bounds is not None and effective is None:
+            if last_time_bounds is None:
+                if tuple_schema not in (("str", "str", "str"), ("time", "uuid")):
+                    raise InvalidCursorError()
+                if effective is not None or retention is not None:
+                    raise InvalidCursorError()
+            elif tuple_schema in (("time",), ("time", "int")):
+                expected_start = (
+                    max(last_time_bounds.start, retention) if retention else last_time_bounds.start
+                )
+                if (
+                    effective is None
+                    or not last_time_bounds.start <= effective < last_time_bounds.end
+                    or effective != expected_start
+                    or _parse_time(last[0]) < effective
+                ):
+                    raise InvalidCursorError()
+            else:
                 raise InvalidCursorError()
             return CursorState(1, fingerprint, cutoff, effective, retention, last)
         except (ValueError, TypeError, UnicodeError, AttributeError, OverflowError, KeyError):

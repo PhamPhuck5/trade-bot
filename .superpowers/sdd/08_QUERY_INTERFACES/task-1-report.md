@@ -34,3 +34,23 @@ All commands ran from `historian/` with `UV_PROJECT_ENVIRONMENT=.venv-phase8-run
 - Configured hard limits may be lowered, while the public ceilings (5,000 rows, 100 symbols/gaps, 8 MiB response, 2,048-byte cursor) cannot be raised.
 - Runtime retention movement belongs to the later query service. This task defines `cursor_expired_by_retention` but does not query retention state.
 - No known failing checks remain within Task 1 scope.
+
+## Review round 1 resolution
+
+- Cursor decode now uses the locked tuple schemas and `last_time_bounds` to distinguish series, gaps, and instruments. Series `e` must be in the original range, equal `max(request.start, r)` (or request start without `r`), and no later than the last returned time. Gap and instrument cursors require null `e` and `r`; an overlapping gap may still begin before request start.
+- The three numeric capability arrays validate exact `int` members before Pydantic conversion. Boolean, float, and numeric-string members fail for direct settings and JSON-array environment values.
+- Unsupported-capability errors keep requested scalar keys plus `supported_interval_seconds`, `supported_resolution_seconds`, `supported_duration_codes`, or `supported_schema_versions`. Their supported values are comma-separated strings; Task 3 should emit numeric values in ascending order and durations in value order.
+
+RED commands (from `historian/`, with `UV_PROJECT_ENVIRONMENT=.venv-phase8-run`):
+
+- `uv run pytest tests/unit/test_cursor.py -k 'impossible_series_effective_start or retention_state_for_nonseries or unsupported_errors_keep' -q`: **9 failed, 1 passed**. The failures showed signed impossible series states and non-series retention state were accepted, and supported detail keys were dropped.
+- `uv run pytest tests/unit/test_settings.py -k coercible -q`: **6 failed, 6 passed**. The failures showed Pydantic accepted coercible numeric array members.
+
+GREEN commands after the fixes:
+
+- `uv run pytest tests/unit/test_cursor.py tests/unit/test_settings.py tests/unit/test_config.py -q`: **126 passed**.
+- `uv run pytest tests/unit -q`: **489 passed**.
+- `uv run ruff check` and `uv run ruff format --check` on the four Task 1 source and two test files: **all checks passed; six files formatted**.
+- `uv run mypy` on the four Task 1 source files: **no issues found**.
+
+No additional concerns beyond the Task 3 supported-list ordering handoff above.

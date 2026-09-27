@@ -35,25 +35,25 @@ class RangeLimitError(ValidationError):
 class UnsupportedIntervalError(ValidationError):
     code = "unsupported_interval"
     public_message = "Requested candle interval is not supported"
-    allowed_details = frozenset({"interval_seconds"})
+    allowed_details = frozenset({"interval_seconds", "supported_interval_seconds"})
 
 
 class UnsupportedResolutionError(ValidationError):
     code = "unsupported_resolution"
     public_message = "Requested open-interest resolution is not supported"
-    allowed_details = frozenset({"resolution_seconds"})
+    allowed_details = frozenset({"resolution_seconds", "supported_resolution_seconds"})
 
 
 class UnsupportedDurationError(ValidationError):
     code = "unsupported_duration"
     public_message = "Requested statistics duration is not supported"
-    allowed_details = frozenset({"duration_code"})
+    allowed_details = frozenset({"duration_code", "supported_duration_codes"})
 
 
 class UnsupportedSchemaVersionError(ValidationError):
     code = "unsupported_schema_version"
     public_message = "Requested statistics schema version is not supported"
-    allowed_details = frozenset({"feature_schema_version"})
+    allowed_details = frozenset({"feature_schema_version", "supported_schema_versions"})
 
 
 class NotFoundError(HistorianError):

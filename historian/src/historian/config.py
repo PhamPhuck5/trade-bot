@@ -144,6 +144,20 @@ class Settings(BaseSettings):
         StatisticsRetentionPolicy(days=value).validate()
         return value
 
+    @field_validator(
+        "query_candle_intervals_seconds",
+        "query_open_interest_resolutions_seconds",
+        "query_statistics_schema_versions",
+        mode="before",
+    )
+    @classmethod
+    def validate_numeric_query_capabilities_raw(cls, value: object) -> object:
+        if not isinstance(value, (list, tuple, set, frozenset)) or any(
+            type(item) is not int for item in value
+        ):
+            raise ValueError("query capability values must be integers")
+        return value
+
     @field_validator("query_candle_intervals_seconds")
     @classmethod
     def validate_query_candle_intervals(cls, value: frozenset[int]) -> frozenset[int]:
