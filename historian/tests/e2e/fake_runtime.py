@@ -94,6 +94,7 @@ class FakeRuntimeControlState:
         seed: int,
         replay_boundary: int = 3,
         limits: CounterSnapshot = DEFAULT_LIMITS,
+        initially_connected: bool = True,
     ) -> None:
         if isinstance(seed, bool) or seed < 0:
             raise ValueError("seed_must_be_nonnegative")
@@ -104,7 +105,8 @@ class FakeRuntimeControlState:
         self.replay_boundary = replay_boundary
         self.limits = limits
         self._connected = asyncio.Event()
-        self._connected.set()
+        if initially_connected:
+            self._connected.set()
         self._running = asyncio.Event()
         self._running.set()
         self._cursor = 0

@@ -35,7 +35,11 @@ def create_app() -> FastAPI:
     settings = get_settings()
     token = os.environ.get("HISTORIAN_E2E_CONTROL_TOKEN", "")
     harness = E2EHarness(
-        state=FakeRuntimeControlState(clock=ManualClock(_START), seed=0xA10),
+        state=FakeRuntimeControlState(
+            clock=ManualClock(_START),
+            seed=0xA10,
+            initially_connected=(os.environ.get("HISTORIAN_E2E_START_DISCONNECTED") != "1"),
+        ),
         archive=FixtureArchiveSource(Path(__file__).with_name("fixtures") / "archive_records.json"),
     )
     database_holder: dict[str, Database] = {}

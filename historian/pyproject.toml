@@ -40,7 +40,11 @@ packages = ["src/historian"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
-markers = ["database: requires TEST_DATABASE_URL"]
+addopts = "-m 'not e2e'"
+markers = [
+    "database: requires TEST_DATABASE_URL",
+    "e2e: requires the isolated Docker Compose acceptance harness",
+]
 
 [tool.ruff]
 target-version = "py313"
