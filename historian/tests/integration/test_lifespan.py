@@ -355,7 +355,8 @@ async def test_runtime_teardown_shares_deadline_and_resumes_remaining_contexts(
     finally:
         await reset.close()
 
-    canceled = asyncio.Event()
+    hanging_canceled = asyncio.Event()
+    following_canceled = asyncio.Event()
     events: list[str] = []
     never = asyncio.Event()
 
@@ -372,7 +373,7 @@ async def test_runtime_teardown_shares_deadline_and_resumes_remaining_contexts(
                 else:
                     await asyncio.sleep(5)
             except asyncio.CancelledError:
-                canceled.set()
+                hanging_canceled.set()
                 raise
             return False
 
@@ -383,6 +384,11 @@ async def test_runtime_teardown_shares_deadline_and_resumes_remaining_contexts(
 
         async def __aexit__(self, *_exc: object) -> bool:
             events.append("following_exit")
+            try:
+                await never.wait()
+            except asyncio.CancelledError:
+                following_canceled.set()
+                raise
             return False
 
     provider = FakeProvider(frontier=datetime.now(UTC))
@@ -420,7 +426,8 @@ async def test_runtime_teardown_shares_deadline_and_resumes_remaining_contexts(
     elapsed = asyncio.get_running_loop().time() - began
 
     assert elapsed < 1.5
-    assert canceled.is_set()
+    assert hanging_canceled.is_set()
+    assert following_canceled.is_set()
     assert events.index("hanging_exit") < events.index("following_exit")
     assert events.index("following_exit") < events.index("database_close")
     assert events.count("hanging_exit") == 1
@@ -434,3 +441,205 @@ async def test_runtime_teardown_shares_deadline_and_resumes_remaining_contexts(
     assert "StreamableHTTP session manager shutting down" in log_output
     assert "runtime-exit-test-secret" not in log_output
     assert "phase7-test-only" not in log_output
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_behavior", ["suppress", "replace"])
+async def test_runtime_context_exit_preserves_exception_suppression_and_replacement(
+    exit_behavior: str,
+) -> None:
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    reset = await asyncpg.connect(dsn)
+    try:
+        await reset.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+    finally:
+        await reset.close()
+    seen: list[tuple[type[BaseException] | None, BaseException | None]] = []
+
+    class ObserveContext:
+        async def __aenter__(self) -> object:
+            return self
+
+        async def __aexit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc: BaseException | None,
+            _tb: object,
+        ) -> bool:
+            seen.append((exc_type, exc))
+            return False
+
+    class ChangeContext:
+        async def __aenter__(self) -> object:
+            return self
+
+        async def __aexit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc: BaseException | None,
+            _tb: object,
+        ) -> bool:
+            seen.append((exc_type, exc))
+            if exit_behavior == "suppress":
+                return True
+            raise LookupError("replacement failure")
+
+    provider = FakeProvider(frontier=datetime.now(UTC))
+    registry = ProviderRegistry()
+    registry.register("fake", lambda _spec, _credentials: provider)
+    settings = Settings.model_validate(
+        {
+            "database_url": dsn,
+            "api_key": "runtime-exit-test-secret",
+            "provider_config_path": Path(__file__).parents[1] / "fixtures" / "providers.json",
+            "mcp_allowed_hosts": ["testserver"],
+            "readiness_recovery_stable_seconds": 0,
+            "shutdown_timeout_seconds": 1,
+        }
+    )
+    app = create_app(
+        settings=settings,
+        provider_registry=registry,
+        runtime_contexts=(ObserveContext, ChangeContext),
+    )
+    lifespan = app.router.lifespan_context(app)
+    if exit_behavior == "suppress":
+        async with lifespan:
+            raise ValueError("body failure")
+    else:
+        with pytest.raises(ExceptionGroup):
+            async with lifespan:
+                raise ValueError("body failure")
+
+    expected_exception_types = (
+        [ValueError, None] if exit_behavior == "suppress" else [ValueError, LookupError]
+    )
+    assert [item[0] for item in seen] == expected_exception_types
+    assert isinstance(seen[0][1], ValueError)
+    if exit_behavior == "replace":
+        assert isinstance(seen[1][1], LookupError)
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_outer_cancellation_reaches_context_exit_and_is_reraised() -> None:
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    reset = await asyncpg.connect(dsn)
+    try:
+        await reset.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+    finally:
+        await reset.close()
+    entered = asyncio.Event()
+    seen: list[tuple[type[BaseException] | None, BaseException | None]] = []
+
+    class ObserveCancellationContext:
+        async def __aenter__(self) -> object:
+            return self
+
+        async def __aexit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc: BaseException | None,
+            _tb: object,
+        ) -> bool:
+            seen.append((exc_type, exc))
+            return False
+
+    provider = FakeProvider(frontier=datetime.now(UTC))
+    registry = ProviderRegistry()
+    registry.register("fake", lambda _spec, _credentials: provider)
+    settings = Settings.model_validate(
+        {
+            "database_url": dsn,
+            "api_key": "runtime-exit-test-secret",
+            "provider_config_path": Path(__file__).parents[1] / "fixtures" / "providers.json",
+            "mcp_allowed_hosts": ["testserver"],
+            "readiness_recovery_stable_seconds": 0,
+            "shutdown_timeout_seconds": 1,
+        }
+    )
+    app = create_app(
+        settings=settings,
+        provider_registry=registry,
+        runtime_contexts=(ObserveCancellationContext,),
+    )
+    never = asyncio.Event()
+
+    async def serve() -> None:
+        async with app.router.lifespan_context(app):
+            entered.set()
+            await never.wait()
+
+    serving = asyncio.create_task(serve())
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    serving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await serving
+    assert len(seen) == 1
+    assert seen[0][0] is asyncio.CancelledError
+    assert isinstance(seen[0][1], asyncio.CancelledError)
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_startup_context_enter_failure_unwinds_previously_entered_contexts() -> None:
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    reset = await asyncpg.connect(dsn)
+    try:
+        await reset.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+    finally:
+        await reset.close()
+    seen: list[tuple[type[BaseException] | None, BaseException | None]] = []
+
+    class EnteredContext:
+        async def __aenter__(self) -> object:
+            return self
+
+        async def __aexit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc: BaseException | None,
+            _tb: object,
+        ) -> bool:
+            seen.append((exc_type, exc))
+            return False
+
+    class FailingContext:
+        async def __aenter__(self) -> object:
+            raise RuntimeError("runtime context startup failed")
+
+        async def __aexit__(self, *_exc: object) -> bool:
+            raise AssertionError("context exit registered before enter succeeded")
+
+    provider = FakeProvider(frontier=datetime.now(UTC))
+    registry = ProviderRegistry()
+    registry.register("fake", lambda _spec, _credentials: provider)
+    settings = Settings.model_validate(
+        {
+            "database_url": dsn,
+            "api_key": "runtime-exit-test-secret",
+            "provider_config_path": Path(__file__).parents[1] / "fixtures" / "providers.json",
+            "mcp_allowed_hosts": ["testserver"],
+            "readiness_recovery_stable_seconds": 0,
+            "shutdown_timeout_seconds": 1,
+        }
+    )
+    app = create_app(
+        settings=settings,
+        provider_registry=registry,
+        runtime_contexts=(EnteredContext, FailingContext),
+    )
+    with pytest.raises(ExceptionGroup):
+        async with app.router.lifespan_context(app):
+            pytest.fail("startup should fail before yielding")
+    assert len(seen) == 1
+    assert seen[0][0] is RuntimeError
+    assert isinstance(seen[0][1], RuntimeError)
+    assert await app.state.database.is_available() is False

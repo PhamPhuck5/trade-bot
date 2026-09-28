@@ -30,11 +30,13 @@
   shutdown with active REST and official MCP queries. The stuck REST case reaches the configured
   one-second deadline, terminates its checked-out pool connection, leaves no request/supervisor
   task behind, and emits only a sanitized timeout event; MCP shutdown also completes within the
-  same configured deadline. A shared deadline now also bounds supervisor stop, full LIFO runtime/
-  MCP `AsyncExitStack` teardown, and database close. Regression cases cover runtime `__aexit__`
-  that never releases and one that exceeds the deadline: teardown is canceled, remaining exits
-  are resumed in order, sanitized timeout evidence is logged, and the DB pool close is attempted
-  with the exhausted remaining budget.
+  same configured deadline. One absolute deadline now bounds supervisor stop, individually invoked
+  LIFO runtime/MCP `__aexit__` callbacks, and database close. Each exit receives the active
+  exception triple and retains standard exception replacement/suppression behavior. Regression
+  cases cover two consecutive exits that hang or exceed the deadline: each is canceled in the
+  original task, later exits still run in order, sanitized timeout evidence is logged, and the DB
+  pool close is attempted with the exhausted remaining budget. Outer cancellation is re-raised
+  when unsuppressed, and startup-enter failure still unwinds contexts already entered.
 - Added a full offline ASGI smoke with a current fake provider, migration/startup/readiness,
   authenticated REST trade/statistics queries, MCP discovery and equivalent calls, unsupported
   resolution, signed-cursor tamper, retention movement expiry, candle non-fallback for latest,
@@ -57,7 +59,7 @@ and `uv run --offline`:
 
 1. Focused changed acceptance files:
    `uv run --offline pytest tests/integration/test_transport_parity.py tests/integration/test_query_interfaces.py tests/integration/test_mcp_auth_readiness.py tests/integration/test_lifespan.py -q`
-   — 110 passed.
+   — 114 passed.
 2. Phase-08 unit gate:
    `uv run --offline pytest tests/unit/test_cursor.py tests/unit/test_query_coverage.py tests/unit/test_public_serialization.py tests/unit/test_settings.py -q`
    — 139 passed.
@@ -66,11 +68,11 @@ and `uv run --offline`:
    — 110 passed.
 4. MCP/auth/lifecycle gate:
    `uv run --offline pytest tests/integration/test_mcp_mount.py tests/integration/test_mcp_auth_readiness.py tests/integration/test_mcp_protocol.py tests/integration/test_lifespan.py tests/integration/test_startup_lifecycle.py -q`
-   — 23 passed.
+   — 27 passed.
    The plan's `test_mcp_lifespan.py` does not exist; its lifecycle checks are covered by
    `test_lifespan.py`, `test_mcp_protocol.py` and `test_startup_lifecycle.py` in this gate.
 5. Full historian suite (fresh final run):
-   `uv run --offline pytest -q` — 816 passed in 113.27 seconds.
+   `uv run --offline pytest -q` — 820 passed in 90.69 seconds.
 6. `uv run --offline ruff format --check .` — 159 files already formatted.
 7. `uv run --offline ruff check .` — all checks passed.
 8. `uv run --offline mypy src` — no issues in 90 source files.
