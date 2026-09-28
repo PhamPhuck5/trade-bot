@@ -158,7 +158,7 @@ class ExportRepository:
                 UPDATE dataset_exports
                 SET status='failed',last_error='export_worker_abandoned',
                     next_attempt_at=CASE WHEN attempt_count < $2
-                                         THEN clock_timestamp() ELSE NULL END,
+                                         THEN $1 ELSE NULL END,
                     updated_at=clock_timestamp()
                 WHERE status='running' AND heartbeat_at < $1
                 """,

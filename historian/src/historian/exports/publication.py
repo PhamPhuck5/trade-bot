@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 from pathlib import Path
 from uuid import UUID
 
@@ -22,8 +23,16 @@ class ExportPublication:
     def final_dir(self, export_id: UUID) -> Path:
         return resolve_under(self.root, Path(str(export_id)))
 
+    def initialize(self) -> None:
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            raise ExportStorageUnavailableError({"reason": "export_path_invalid"}) from None
+        if is_link_like(self.root) or not self.root.is_dir():
+            raise ExportStorageUnavailableError({"reason": "export_path_invalid"})
+
     def prepare(self, export_id: UUID) -> Path:
-        self.root.mkdir(parents=True, exist_ok=True)
+        self.initialize()
         staging = self.staging_dir(export_id)
         final = self.final_dir(export_id)
         if staging.exists() or final.exists():
@@ -73,14 +82,40 @@ class ExportPublication:
 
 
 def resolve_under(root: Path, relative: Path) -> Path:
+    if (
+        relative.is_absolute()
+        or not relative.parts
+        or any(part in {"", ".", ".."} for part in relative.parts)
+    ):
+        raise ExportStorageUnavailableError({"reason": "export_path_invalid"})
     try:
         resolved_root = root.resolve(strict=True)
-        candidate = (resolved_root / relative).resolve(strict=False)
+        candidate = resolved_root / relative
+        current = resolved_root
+        for part in relative.parts:
+            current /= part
+            if is_link_like(current):
+                raise ExportStorageUnavailableError({"reason": "export_path_invalid"})
+        resolved_candidate = candidate.resolve(strict=False)
+    except ExportStorageUnavailableError:
+        raise
     except OSError:
         raise ExportStorageUnavailableError({"reason": "export_path_invalid"}) from None
-    if candidate == resolved_root or resolved_root not in candidate.parents:
+    if resolved_candidate == resolved_root or resolved_root not in resolved_candidate.parents:
         raise ExportStorageUnavailableError({"reason": "export_path_invalid"})
     return candidate
+
+
+def is_link_like(path: Path) -> bool:
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raise ExportStorageUnavailableError({"reason": "export_path_invalid"}) from None
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    attributes = getattr(metadata, "st_file_attributes", 0)
+    return stat.S_ISLNK(metadata.st_mode) or bool(reparse and attributes & reparse)
 
 
 def _sha256(path: Path) -> str:

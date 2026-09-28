@@ -45,6 +45,20 @@ def test_resolve_under_rejects_escape(tmp_path: Path) -> None:
         resolve_under(tmp_path, Path("../escape"))
 
 
+def test_resolve_under_rejects_symlinked_job_directory(tmp_path: Path) -> None:
+    target = tmp_path / str(uuid4())
+    target.mkdir()
+    sentinel = target / "sentinel"
+    sentinel.write_text("keep", encoding="utf-8")
+    linked_job = tmp_path / str(uuid4())
+    linked_job.symlink_to(target, target_is_directory=True)
+
+    with pytest.raises(ExportStorageUnavailableError):
+        resolve_under(tmp_path, linked_job.relative_to(tmp_path) / "sentinel")
+
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+
 def test_publication_atomically_moves_staging_and_recovers(tmp_path: Path) -> None:
     value = manifest()
     publication = ExportPublication(tmp_path)

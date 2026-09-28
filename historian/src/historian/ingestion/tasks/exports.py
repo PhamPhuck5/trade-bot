@@ -41,7 +41,7 @@ from historian.domain.exports import (
     TrainingExportRequest,
     validate_export_request,
 )
-from historian.exports.publication import ExportPublication
+from historian.exports.publication import ExportPublication, is_link_like
 from historian.exports.schemas import ExportSchemaRegistry
 from historian.exports.writer import PartitionedParquetWriter, WriterLimits
 from historian.repositories.export_data import ExportDataRepository
@@ -76,6 +76,7 @@ class ExportWorker:
         fetch_rows: int,
         max_attempts: int,
         retry_base_seconds: int,
+        claim_stale_after: timedelta,
         jitter: Callable[[], float],
     ) -> None:
         if type(fetch_rows) is not int or fetch_rows <= 0:
@@ -84,6 +85,8 @@ class ExportWorker:
             raise ValueError("export_max_attempts_must_be_positive")
         if type(retry_base_seconds) is not int or retry_base_seconds <= 0:
             raise ValueError("export_retry_base_must_be_positive")
+        if claim_stale_after <= timedelta(0):
+            raise ValueError("export_claim_stale_after_must_be_positive")
         self._pool = pool
         self._jobs = jobs
         self._data = data
@@ -94,12 +97,15 @@ class ExportWorker:
         self._fetch_rows = fetch_rows
         self._max_attempts = max_attempts
         self._retry_base_seconds = retry_base_seconds
+        self._claim_stale_after = claim_stale_after
         self._jitter = jitter
         self.last_error_code: str | None = None
 
     async def run_once(self, now: datetime) -> int:
         self.last_error_code = None
-        claim = await self._jobs.claim_due(_utc(now))
+        instant = _utc(now)
+        await self._jobs.recover_stale(instant - self._claim_stale_after)
+        claim = await self._jobs.claim_due(instant)
         if claim is None:
             return 0
         try:
@@ -129,6 +135,7 @@ class ExportWorker:
 
     async def _execute(self, claim: ExportClaim) -> None:
         export_id = claim.job.id
+        await asyncio.to_thread(self._publication.initialize)
         recovered = await asyncio.to_thread(
             self._recover_or_remove_corrupt,
             export_id,
@@ -435,7 +442,7 @@ class ExportCleanupWorker:
         removed = 0
         for child in await asyncio.to_thread(lambda: tuple(root.iterdir())):
             parsed = _export_child(child.name)
-            if parsed is None or child.is_symlink():
+            if parsed is None or is_link_like(child):
                 continue
             export_id, staging = parsed
             safe = (

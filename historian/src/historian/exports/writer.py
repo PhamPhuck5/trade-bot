@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import shutil
+import threading
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -65,6 +66,8 @@ class _Part:
     minimum: datetime | None = None
     maximum: datetime | None = None
     buffer: list[dict[str, object]] = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    closed: bool = False
 
 
 class PartitionedParquetWriter:
@@ -127,7 +130,7 @@ class PartitionedParquetWriter:
                     await self._flush(part)
         except BaseException:
             if part is not None:
-                await asyncio.to_thread(part.writer.close)
+                await asyncio.to_thread(_close_part, part)
             raise
         if part is not None:
             artifacts.append(await self._finish_part(part, selection))
@@ -187,7 +190,7 @@ class PartitionedParquetWriter:
         rows = part.buffer
         part.buffer = []
         table = await asyncio.to_thread(pa.Table.from_pylist, rows, schema=part.schema.arrow)
-        await asyncio.to_thread(part.writer.write_table, table, self._limits.row_group_rows)
+        await asyncio.to_thread(_write_table, part, table, self._limits.row_group_rows)
         times = [item[part.schema.membership_field] for item in rows]
         if any(not isinstance(value, datetime) for value in times):
             raise DataInvariantError()
@@ -198,7 +201,7 @@ class PartitionedParquetWriter:
 
     async def _finish_part(self, part: _Part, selection: ResolvedExportSelection) -> StagedArtifact:
         await self._flush(part)
-        await asyncio.to_thread(part.writer.close)
+        await asyncio.to_thread(_close_part, part)
         await asyncio.to_thread(_fsync_file, part.path)
         if part.rows <= 0 or part.minimum is None or part.maximum is None:
             raise DataInvariantError()
@@ -289,3 +292,18 @@ def _sha256(path: Path) -> str:
 def _fsync_file(path: Path) -> None:
     with path.open("rb+") as handle:
         os.fsync(handle.fileno())
+
+
+def _write_table(part: _Part, table: pa.Table, row_group_rows: int) -> None:
+    with part.lock:
+        if part.closed:
+            raise ExportStorageUnavailableError({"reason": "export_writer_closed"})
+        part.writer.write_table(table, row_group_rows)
+
+
+def _close_part(part: _Part) -> None:
+    with part.lock:
+        if part.closed:
+            return
+        part.writer.close()
+        part.closed = True

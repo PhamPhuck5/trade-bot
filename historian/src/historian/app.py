@@ -222,6 +222,7 @@ def create_app(
             fetch_rows=resolved_settings.export_fetch_rows,
             max_attempts=resolved_settings.export_max_attempts,
             retry_base_seconds=resolved_settings.export_retry_base_seconds,
+            claim_stale_after=timedelta(seconds=resolved_settings.export_claim_stale_seconds),
             jitter=random.random,
         )
         cleanup_worker = ExportCleanupWorker(

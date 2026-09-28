@@ -139,6 +139,7 @@ def worker(
         fetch_rows=1,
         max_attempts=3,
         retry_base_seconds=1,
+        claim_stale_after=timedelta(minutes=5),
         jitter=lambda: 0.0,
     )
 
@@ -405,6 +406,118 @@ async def test_restart_recovers_renamed_directory_with_original_snapshot(
     assert completed.manifest_summary is not None
     assert completed.manifest_summary.snapshot_started_at == manifest.snapshot_started_at
     assert manifest.artifacts == ()
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_worker_initializes_a_missing_export_root(
+    export_service: ExportHarness,
+    tmp_path: Path,
+) -> None:
+    harness = export_service
+    root = tmp_path / "fresh" / "exports"
+    harness.publication = ExportPublication(root)
+    pending = await harness.service.request_export(candle_request())
+
+    assert not root.exists()
+    assert await worker(harness).run_once(datetime.now(UTC)) == 1
+
+    assert root.is_dir()
+    assert harness.publication.final_dir(pending.export_id).is_dir()
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_worker_recovers_and_reclaims_an_abandoned_job(
+    export_service: ExportHarness,
+) -> None:
+    harness = export_service
+    pending = await harness.service.request_export(candle_request())
+    now = datetime.now(UTC)
+    claim = await harness.jobs.claim_due(now - timedelta(minutes=10))
+    assert claim is not None and claim.job.id == pending.export_id
+
+    assert await worker(harness).run_once(now) == 1
+
+    completed = await harness.service.get_export(pending.export_id)
+    assert completed.status is ExportStatus.COMPLETED
+    assert completed.attempt_count == 2
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_worker_never_removes_a_cross_export_symlink_target(
+    export_service: ExportHarness,
+) -> None:
+    harness = export_service
+    pending = await harness.service.request_export(candle_request())
+    other_id = uuid4()
+    other = harness.publication.root / str(other_id)
+    other.mkdir()
+    sentinel = other / "sentinel"
+    sentinel.write_text("keep", encoding="utf-8")
+    linked = harness.publication.root / str(pending.export_id)
+    linked.symlink_to(other, target_is_directory=True)
+
+    assert await worker(harness).run_once(datetime.now(UTC)) == 0
+
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_delete_never_removes_a_cross_export_symlink_target(
+    export_service: ExportHarness,
+) -> None:
+    harness = export_service
+    pending = await harness.service.request_export(candle_request())
+    claim = await harness.jobs.claim_due(datetime.now(UTC))
+    assert claim is not None
+    await harness.jobs.mark_failed(pending.export_id, error_code="injected")
+    other = harness.publication.root / str(uuid4())
+    other.mkdir()
+    sentinel = other / "sentinel"
+    sentinel.write_text("keep", encoding="utf-8")
+    linked = harness.publication.root / str(pending.export_id)
+    linked.symlink_to(other, target_is_directory=True)
+
+    with pytest.raises(ExportStorageUnavailableError):
+        await harness.service.delete_export(pending.export_id)
+
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_download_rejects_a_symlinked_export_directory(
+    export_service: ExportHarness,
+) -> None:
+    harness = export_service
+    start = candle_request().start
+    instrument_id = await harness.pool.fetchval(
+        "SELECT id FROM instruments WHERE market_type='spot'"
+    )
+    await harness.pool.execute(
+        "INSERT INTO market_candles(instrument_id,interval_seconds,open_time,close_time,"
+        "open,high,low,close,base_volume,is_closed,source,source_priority,received_time) "
+        "VALUES($1,60,$2::timestamptz,$2::timestamptz + interval '1 minute',"
+        "10,11,9,10,1,true,'exchange_archive',20,$2::timestamptz)",
+        instrument_id,
+        start,
+    )
+    pending = await harness.service.request_export(candle_request())
+    assert await worker(harness).run_once(datetime.now(UTC)) == 1
+    manifest = await harness.service.get_manifest(pending.export_id)
+    artifact = manifest.artifacts[0]
+    final = harness.publication.final_dir(pending.export_id)
+    other = harness.publication.root / str(uuid4())
+    final.rename(other)
+    final.symlink_to(other, target_is_directory=True)
+
+    with pytest.raises(ExportStorageUnavailableError):
+        await harness.service.get_artifact(pending.export_id, artifact.id)
+
+    assert other.is_dir()
 
 
 @pytest.mark.database
