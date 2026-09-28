@@ -166,7 +166,9 @@ async def test_heartbeat_retry_and_stale_recovery(
     assert (await repository.get(created.id)).last_error == "database_unavailable"  # type: ignore[union-attr]
 
     second = await repository.create(request())
-    await repository.claim_due(now + timedelta(seconds=6))
+    second_claim = await repository.claim_due(now + timedelta(seconds=4))
+    assert second_claim is not None
+    assert second_claim.job.id == second.id
     async with pool.acquire() as connection:
         await connection.execute(
             "UPDATE dataset_exports SET heartbeat_at=$2 WHERE id=$1",

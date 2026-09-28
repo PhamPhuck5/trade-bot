@@ -84,9 +84,11 @@ async def test_snapshot_cutoff_finality_and_ordered_closed_candles(
     await connection.execute(
         "INSERT INTO market_candles(instrument_id,interval_seconds,open_time,close_time,"
         "open,high,low,close,base_volume,is_closed,source,source_priority,received_time) "
-        "VALUES($1,60,$2,$2 + interval '1 minute',1,1,1,1,1,true,'rest',20,$2),"
-        "($1,60,$2 + interval '1 minute',$2 + interval '2 minute',1,1,1,1,1,true,"
-        "'rest',20,$2)",
+        "VALUES($1,60,$2::timestamptz,$2::timestamptz + interval '1 minute',"
+        "1,1,1,1,1,true,'exchange_archive',20,$2::timestamptz),"
+        "($1,60,$2::timestamptz + interval '1 minute',"
+        "$2::timestamptz + interval '2 minute',1,1,1,1,1,true,"
+        "'exchange_archive',20,$2::timestamptz)",
         selection.instrument_id,
         start,
     )
