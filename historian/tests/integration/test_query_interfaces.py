@@ -20,8 +20,6 @@ from mcp.client.streamable_http import streamable_http_client
 
 from historian.app import create_app
 from historian.config import Settings
-from historian.db.migrations import MigrationRunner
-from historian.db.pool import Database
 from historian.domain.errors import (
     CursorExpiredByRetentionError,
     DatabaseUnavailable,
@@ -476,6 +474,368 @@ def _series(*, limit: int = 2, cursor: str | None = None) -> SeriesQuery:
         TimeRange(BASE, BASE + timedelta(hours=3)),
         PageSpec(limit, cursor),
     )
+
+
+def _transport_settings(**overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "database_url": "postgresql://user:password@localhost/historian",
+        "api_key": "secret",
+        "provider_config_path": Path("providers.json"),
+        "mcp_allowed_hosts": ["testserver"],
+        "readiness_recovery_stable_seconds": 0,
+    }
+    values.update(overrides)
+    return Settings.model_validate(values)
+
+
+def _transport_app(repository: FakeRepository, query_settings: Settings | None = None) -> FastAPI:
+    settings = _transport_settings()
+    queries = _service(repository, settings=query_settings or settings)
+    service = MarketDataService(queries, max_response_bytes=settings.query_max_response_bytes)
+    return create_app(
+        settings=settings,
+        provider_registry=ProviderRegistry(),
+        market_data_service=service,
+    )
+
+
+def _mcp_error_payload(result: object) -> dict[str, object]:
+    text = result.content[0].text  # type: ignore[attr-defined,union-attr]
+    object_start = text.find("{")
+    assert object_start >= 0, text
+    return cast(dict[str, object], json.loads(text[object_start:]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("route", "tool", "params", "arguments", "error_code", "settings_update"),
+    (
+        (
+            "/v1/candles",
+            "get_candles",
+            {"interval_seconds": 90},
+            {"interval_seconds": 90},
+            "unsupported_interval",
+            {},
+        ),
+        (
+            "/v1/open-interest",
+            "get_open_interest",
+            {"resolution_seconds": 900},
+            {"resolution_seconds": 900},
+            "unsupported_resolution",
+            {},
+        ),
+        (
+            "/v1/market-statistics",
+            "get_market_statistics",
+            {"duration_code": "PT1H"},
+            {"duration_code": "PT1H"},
+            "unsupported_duration",
+            {"query_statistics_durations": ["PT1M"]},
+        ),
+        (
+            "/v1/market-statistics",
+            "get_market_statistics",
+            {"duration_code": "PT1M", "feature_schema_version": 2},
+            {"duration_code": "PT1M", "feature_schema_version": 2},
+            "unsupported_schema_version",
+            {},
+        ),
+    ),
+)
+async def test_rest_and_official_mcp_reject_disabled_capabilities_before_repository_access(
+    route: str,
+    tool: str,
+    params: dict[str, object],
+    arguments: dict[str, object],
+    error_code: str,
+    settings_update: dict[str, object],
+) -> None:
+    repository = FakeRepository()
+    restricted = _transport_settings(**settings_update)
+    app = _transport_app(repository, restricted)
+    await app.state.readiness.evaluate(BASE + timedelta(hours=2))
+    key_params: dict[str, object] = {
+        "exchange": "binance",
+        "market_type": "spot",
+        "symbol": "BTCUSDT",
+        "start": BASE.isoformat().replace("+00:00", "Z"),
+        "end": (BASE + timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+        **params,
+    }
+    tool_arguments = {
+        "exchange": "binance",
+        "market_type": "spot",
+        "symbol": "BTCUSDT",
+        "start": key_params["start"],
+        "end": key_params["end"],
+        **arguments,
+    }
+
+    async with app.state.mcp.server.session_manager.run():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as rest:
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                base_url="http://testserver",
+                headers={"Authorization": "Bearer secret"},
+            ) as mcp_http:
+                async with streamable_http_client(
+                    "http://testserver/mcp", http_client=mcp_http
+                ) as streams:
+                    async with ClientSession(*streams) as mcp:
+                        await mcp.initialize()
+                        response = await rest.get(
+                            route, params=key_params, headers={"Authorization": "Bearer secret"}
+                        )
+                        result = await mcp.call_tool(tool, tool_arguments)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == error_code
+    assert result.is_error is True
+    assert _mcp_error_payload(result)["error"]["code"] == error_code
+    assert repository.calls == []
+
+
+@pytest.mark.asyncio
+async def test_rest_and_official_mcp_latest_price_never_falls_back_to_candle() -> None:
+    repository = FakeRepository()
+    repository.candles = [_candle(1, "999")]
+    # With no aggTrade binding, a closed candle cannot be a latest-price source.
+    settings = _transport_settings()
+    service = MarketDataService(
+        _service(repository, feeds=(FeedType.CANDLE,), settings=settings),
+        max_response_bytes=settings.query_max_response_bytes,
+    )
+    app = create_app(
+        settings=settings,
+        provider_registry=ProviderRegistry(),
+        market_data_service=service,
+    )
+    await app.state.readiness.evaluate(BASE + timedelta(hours=2))
+    parameters = {
+        "exchange": "binance",
+        "market_type": "spot",
+        "symbol": "BTCUSDT",
+    }
+
+    async with app.state.mcp.server.session_manager.run():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as rest:
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                base_url="http://testserver",
+                headers={"Authorization": "Bearer secret"},
+            ) as mcp_http:
+                async with streamable_http_client(
+                    "http://testserver/mcp", http_client=mcp_http
+                ) as streams:
+                    async with ClientSession(*streams) as mcp:
+                        await mcp.initialize()
+                        response = await rest.get(
+                            "/v1/prices/latest",
+                            params=parameters,
+                            headers={"Authorization": "Bearer secret"},
+                        )
+                        result = await mcp.call_tool(
+                            "get_latest_prices", {**parameters, "symbol": ["BTCUSDT"]}
+                        )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "latest_price_unavailable"
+    assert result.is_error is True
+    assert _mcp_error_payload(result)["error"]["code"] == "latest_price_unavailable"
+    assert sum(call[0] == "latest" for call in repository.calls) == 2
+    assert not any(call[0] == "candles" for call in repository.calls)
+
+
+@pytest.mark.asyncio
+async def test_rest_and_official_mcp_exact_unaligned_bounds_membership_and_empty_pages() -> None:
+    repository = FakeRepository()
+    before = BASE + timedelta(seconds=20)
+    inside = BASE + timedelta(minutes=1)
+    at_end = BASE + timedelta(minutes=2)
+    repository.trades = [
+        replace(_trade(1, 1), event_time=before),
+        replace(_trade(1, 2), event_time=inside),
+        replace(_trade(2, 3), event_time=at_end),
+    ]
+    repository.candles = [
+        replace(_candle(1), open_time=before),
+        _candle(1),
+        replace(_candle(2), open_time=at_end),
+    ]
+    repository.funding = [
+        FundingRecord(value, Decimal("0.001"), None, None, None, "rest", value)
+        for value in (before, inside, at_end)
+    ]
+    repository.open_interest = [
+        OpenInterestRecord(300, value, Decimal("10"), None, "rest", value)
+        for value in (before, inside, at_end)
+    ]
+    repository.statistics = [
+        StatisticsRecord(
+            DurationCode.PT1M,
+            value,
+            value + timedelta(minutes=1),
+            1,
+            value + timedelta(minutes=1),
+            value + timedelta(minutes=1),
+            True,
+            {"value": "1"},
+            {"complete": True},
+        )
+        for value in (before, inside, at_end)
+    ]
+    app = _transport_app(repository)
+    await app.state.readiness.evaluate(BASE + timedelta(hours=2))
+    start = BASE + timedelta(seconds=30)
+    end = at_end
+    wire_start = start.isoformat().replace("+00:00", "Z")
+    wire_end = end.isoformat().replace("+00:00", "Z")
+    cases = (
+        ("/v1/trades", "get_trades", {}, {}, "event_time"),
+        (
+            "/v1/candles",
+            "get_candles",
+            {"interval_seconds": 60},
+            {"interval_seconds": 60},
+            "open_time",
+        ),
+        ("/v1/funding", "get_funding_history", {}, {}, "funding_time"),
+        (
+            "/v1/open-interest",
+            "get_open_interest",
+            {"resolution_seconds": 300},
+            {"resolution_seconds": 300},
+            "sample_time",
+        ),
+        (
+            "/v1/market-statistics",
+            "get_market_statistics",
+            {"duration_code": "PT1M"},
+            {"duration_code": "PT1M"},
+            "start_time",
+        ),
+    )
+    calls_before = len(repository.calls)
+
+    async with app.state.mcp.server.session_manager.run():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as rest:
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                base_url="http://testserver",
+                headers={"Authorization": "Bearer secret"},
+            ) as mcp_http:
+                async with streamable_http_client(
+                    "http://testserver/mcp", http_client=mcp_http
+                ) as streams:
+                    async with ClientSession(*streams) as mcp:
+                        await mcp.initialize()
+                        for route, tool, extra_params, extra_args, timestamp_name in cases:
+                            common = {
+                                "exchange": "binance",
+                                "market_type": "spot",
+                                "symbol": "BTCUSDT",
+                                "start": wire_start,
+                                "end": wire_end,
+                            }
+                            response = await rest.get(
+                                route,
+                                params={**common, **extra_params},
+                                headers={"Authorization": "Bearer secret"},
+                            )
+                            result = await mcp.call_tool(tool, {**common, **extra_args})
+                            assert response.status_code == 200
+                            assert response.json() == result.structured_content
+                            assert response.json()["data"][0][timestamp_name] == (
+                                inside.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+                            )
+
+                        repository.trades = []
+                        repository.funding = []
+                        for route, tool in (
+                            ("/v1/trades", "get_trades"),
+                            ("/v1/funding", "get_funding_history"),
+                        ):
+                            common = {
+                                "exchange": "binance",
+                                "market_type": "spot",
+                                "symbol": "BTCUSDT",
+                                "start": wire_start,
+                                "end": wire_end,
+                            }
+                            response = await rest.get(
+                                route,
+                                params=common,
+                                headers={"Authorization": "Bearer secret"},
+                            )
+                            result = await mcp.call_tool(tool, common)
+                            assert response.status_code == 200
+                            assert response.json() == result.structured_content
+                            assert response.json()["data"] == []
+                            assert response.json()["meta"]["coverage"]["state"] == "complete"
+
+    series_calls = repository.calls[calls_before:]
+    for name in ("trades", "candles", "funding", "open_interest", "statistics"):
+        matching = [call for call in series_calls if call[0] == name]
+        assert len(matching) == (4 if name in {"trades", "funding"} else 2)
+        assert all(call[1][1:3] == (start, end) for call in matching)
+
+
+@pytest.mark.asyncio
+async def test_rest_and_mcp_auth_readiness_reject_before_facade_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = FakeRepository()
+    app = _transport_app(repository)
+    facade_calls: list[str] = []
+    service = app.state.market_data_service
+    original_get_trades = service.get_trades
+
+    async def observe_get_trades(query: SeriesQuery) -> object:
+        facade_calls.append("get_trades")
+        return await original_get_trades(query)
+
+    monkeypatch.setattr(service, "get_trades", observe_get_trades)
+    rest_payload = {
+        "exchange": "binance",
+        "market_type": "spot",
+        "symbol": "BTCUSDT",
+        "start": BASE.isoformat().replace("+00:00", "Z"),
+        "end": (BASE + timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+    }
+    mcp_payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "get_trades", "arguments": rest_payload},
+    }
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as rest:
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://testserver"
+        ) as mcp:
+            for authorization, expected_status in (
+                (None, 401),
+                ("Bearer wrong", 401),
+                ("Bearer secret", 503),
+            ):
+                headers = {} if authorization is None else {"Authorization": authorization}
+                response = await rest.get("/v1/trades", params=rest_payload, headers=headers)
+                tool_response = await mcp.post("/mcp", json=mcp_payload, headers=headers)
+                assert response.status_code == expected_status
+                assert tool_response.status_code == expected_status
+                assert response.json()["error"]["code"] == tool_response.json()["error"]["code"]
+    assert facade_calls == []
+    assert repository.calls == []
 
 
 @pytest.mark.asyncio
@@ -2010,7 +2370,9 @@ async def test_binding_catalog_atomically_adds_complete_provider_snapshots() -> 
 
 @pytest.mark.database
 @pytest.mark.asyncio
-async def test_parallel_and_cancelled_repository_reads_release_pool_without_writes() -> None:
+async def test_parallel_and_cancelled_repository_reads_release_pool_without_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     dsn = os.getenv("TEST_DATABASE_URL")
     if not dsn:
         pytest.skip("TEST_DATABASE_URL is not set")
@@ -2019,60 +2381,151 @@ async def test_parallel_and_cancelled_repository_reads_release_pool_without_writ
     setup = await asyncpg.connect(dsn)
     try:
         await setup.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
-        await MigrationRunner(Path(__file__).parents[2] / "migrations").run(setup)
     finally:
         await setup.close()
-
-    database = Database(dsn, min_size=1, max_size=10, command_timeout=60)
-    await database.connect()
-    mutation_sql = (
-        "SELECT (SELECT count(*) FROM collector_checkpoints) + "
-        "(SELECT count(*) FROM dataset_exports) + "
-        "(SELECT count(*) FROM dataset_artifacts) + "
-        "(SELECT count(*) FROM market_trades) + "
-        "(SELECT count(*) FROM market_candles) + "
-        "(SELECT count(*) FROM funding_rates) + "
-        "(SELECT count(*) FROM open_interest) + "
-        "(SELECT count(*) FROM market_statistics)"
+    provider = FakeProvider(frontier=datetime.now(UTC))
+    registry = ProviderRegistry()
+    registry.register("fake", lambda _spec, _credentials: provider)
+    settings = Settings.model_validate(
+        {
+            "database_url": dsn,
+            "api_key": "parallel-query-test-secret",
+            "provider_config_path": Path(__file__).parents[1] / "fixtures" / "providers.json",
+            "mcp_allowed_hosts": ["testserver"],
+            "readiness_recovery_stable_seconds": 0,
+            "db_pool_min_size": 1,
+            "db_pool_max_size": 10,
+            "db_command_timeout_seconds": 60,
+        }
     )
+    app = create_app(
+        settings=settings,
+        provider_registry=registry,
+        background_jobs_factory=lambda *_args: (),
+    )
+    start = datetime.now(UTC) - timedelta(minutes=5)
+    end = datetime.now(UTC) + timedelta(minutes=1)
+    parameters = {
+        "exchange": "fake",
+        "market_type": "spot",
+        "symbol": "BTCUSDT",
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+    }
+    auth = {"Authorization": "Bearer parallel-query-test-secret"}
+    tables = (
+        "schema_migrations",
+        "instruments",
+        "instrument_metadata_observations",
+        "collector_checkpoints",
+        "ingestion_gaps",
+        "archive_imports",
+        "statistics_retention_state",
+        "raw_trade_retention_state",
+        "dataset_exports",
+        "dataset_artifacts",
+        "market_trades",
+        "market_candles",
+        "funding_rates",
+        "open_interest",
+        "market_statistics",
+    )
+
+    async def mutation_snapshot(connection: asyncpg.Connection) -> tuple[tuple[str, int, int], ...]:
+        result: list[tuple[str, int, int]] = []
+        for table in tables:
+            row = await connection.fetchrow(
+                "SELECT count(*) AS row_count, "
+                "coalesce(bit_xor(hashtextextended(to_jsonb(t)::text, 0)), 0) AS row_digest "
+                f"FROM {table} AS t"
+            )
+            result.append((table, row["row_count"], row["row_digest"]))
+        return tuple(result)
+
     try:
-        async with database.acquire() as connection:
-            writes_before = await connection.fetchval(mutation_sql)
-
-        async def read_once(value: int) -> int:
-            async with database.acquire() as connection:
-                result = await connection.fetchval("SELECT $1::integer FROM pg_sleep(0.02)", value)
-                return cast(int, result)
-
-        assert await asyncio.gather(*(read_once(index) for index in range(20))) == list(range(20))
-
-        acquired = asyncio.Event()
-
-        async def slow_repository_call() -> datetime:
-            async with database.acquire() as connection:
-                acquired.set()
-                return cast(
-                    datetime,
-                    await connection.fetchval("SELECT clock_timestamp() FROM pg_sleep(30)"),
+        async with app.router.lifespan_context(app):
+            for _ in range(200):
+                if app.state.readiness.snapshot().ready:
+                    break
+                await asyncio.sleep(0.01)
+            assert app.state.readiness.snapshot().ready is True
+            async with app.state.database.acquire() as connection:
+                instrument_id = await connection.fetchval(
+                    "INSERT INTO instruments(exchange,market_type,symbol,exchange_symbol,"
+                    "base_asset,quote_asset,status) VALUES('fake','spot','BTCUSDT','BTCUSDT',"
+                    "'BTC','USDT','TRADING') RETURNING id"
                 )
+                await connection.execute(
+                    "INSERT INTO raw_trade_retention_state(instrument_id,retained_from) "
+                    "VALUES($1,$2)",
+                    instrument_id,
+                    start - timedelta(minutes=1),
+                )
+                await connection.executemany(
+                    "INSERT INTO market_trades(instrument_id,event_time,native_aggregate_id,price,"
+                    "quantity,quote_quantity,buyer_is_maker,source,received_time) "
+                    "VALUES($1,$2,$3,123.45,1,123.45,false,'websocket',$2)",
+                    [
+                        (instrument_id, start + timedelta(seconds=1), 1),
+                        (instrument_id, start + timedelta(seconds=2), 2),
+                    ],
+                )
+                writes_before = await mutation_snapshot(connection)
 
-        cancelled = asyncio.create_task(slow_repository_call())
-        await asyncio.wait_for(acquired.wait(), timeout=2)
-        cancelled.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await cancelled
+            pool = app.state.database._pool
+            assert pool is not None
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+            ) as client:
+                responses = await asyncio.gather(
+                    *(client.get("/v1/trades", params=parameters, headers=auth) for _ in range(20))
+                )
+                assert all(response.status_code == 200 for response in responses)
+                assert all(len(response.json()["data"]) == 2 for response in responses)
+                assert pool.get_size() <= 10
+                assert pool.get_idle_size() == pool.get_size()
 
-        async with database.acquire() as connection:
-            assert await connection.fetchval("SELECT 1") == 1
-            writes_after = await connection.fetchval(mutation_sql)
-        assert writes_after == writes_before == 0
+                locker = await asyncpg.connect(dsn)
+                try:
+                    await locker.execute("BEGIN")
+                    await locker.execute("LOCK TABLE market_trades IN ACCESS EXCLUSIVE MODE")
+                    repository_read_started = asyncio.Event()
+                    repository = app.state.market_data_service._queries._repository
+                    original_read_trades = repository.read_trades
 
-        pool = database._pool  # noqa: SLF001 - acceptance evidence for pool ownership
-        assert pool is not None
-        assert pool.get_idle_size() == pool.get_size()
-        assert pool.get_size() <= 10
+                    async def observe_repository_read(*args: object, **kwargs: object):
+                        repository_read_started.set()
+                        return await original_read_trades(*args, **kwargs)  # type: ignore[arg-type]
+
+                    monkeypatch.setattr(repository, "read_trades", observe_repository_read)
+                    cancelled = asyncio.create_task(
+                        client.get("/v1/trades", params=parameters, headers=auth)
+                    )
+                    await asyncio.wait_for(repository_read_started.wait(), timeout=2)
+                    for _ in range(200):
+                        if pool.get_idle_size() < pool.get_size():
+                            break
+                        await asyncio.sleep(0.01)
+                    assert pool.get_idle_size() < pool.get_size()
+                    cancelled.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await cancelled
+                finally:
+                    await locker.execute("ROLLBACK")
+                    await locker.close()
+
+                for _ in range(100):
+                    if pool.get_idle_size() == pool.get_size():
+                        break
+                    await asyncio.sleep(0.01)
+                assert pool.get_idle_size() == pool.get_size()
+                async with app.state.database.acquire() as connection:
+                    assert await connection.fetchval("SELECT 1") == 1
+                    writes_after = await mutation_snapshot(connection)
+                assert writes_after == writes_before
     finally:
-        await database.close()
+        if app.state.database._pool is not None:
+            await app.state.database.close()
 
 
 @pytest.mark.database

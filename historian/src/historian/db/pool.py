@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from contextlib import AbstractAsyncContextManager
 from typing import cast
 
 import asyncpg
+
+logger = logging.getLogger(__name__)
 
 
 class Database:
@@ -28,10 +32,24 @@ class Database:
             command_timeout=self._command_timeout,
         )
 
-    async def close(self) -> None:
+    async def close(self, *, grace_period: float | None = None) -> None:
         pool, self._pool = self._pool, None
         if pool is not None:
-            await pool.close()
+            try:
+                if grace_period is None:
+                    await pool.close()
+                else:
+                    async with asyncio.timeout(grace_period):
+                        await pool.close()
+            except TimeoutError:
+                logger.warning(
+                    "database pool graceful shutdown timed out",
+                    extra={"event": "database_pool_shutdown_timeout"},
+                )
+                pool.terminate()
+            except asyncio.CancelledError:
+                pool.terminate()
+                raise
 
     def acquire(self) -> AbstractAsyncContextManager[asyncpg.Connection]:
         if self._pool is None:

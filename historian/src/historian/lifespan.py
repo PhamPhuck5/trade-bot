@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
@@ -58,6 +59,13 @@ def create_lifespan(
             command_timeout=settings.db_command_timeout_seconds,
         )
         supervisor = Supervisor()
+        shutdown_deadline: float | None = None
+
+        def shutdown_time_left() -> float:
+            if shutdown_deadline is None:
+                return float(settings.shutdown_timeout_seconds)
+            return max(0.0, shutdown_deadline - asyncio.get_running_loop().time())
+
         app.state.database = database
         app.state.supervisor = supervisor
         for component in ("database", "schema", "mcp_runtime", "supervisor"):
@@ -133,17 +141,24 @@ def create_lifespan(
                 try:
                     yield
                 finally:
+                    shutdown_deadline = (
+                        asyncio.get_running_loop().time() + settings.shutdown_timeout_seconds
+                    )
                     await readiness.set_component(
                         "mcp_runtime", healthy=False, reason_code="runtime_stopping"
                     )
                     await readiness.set_component(
                         "supervisor", healthy=False, reason_code="runtime_stopping"
                     )
-                    await supervisor.stop(timeout=settings.shutdown_timeout_seconds)
+                    await supervisor.stop(timeout=shutdown_time_left())
         except BaseException:
             await readiness.set_startup_phase(StartupPhase.FAILED)
             raise
         finally:
+            if shutdown_deadline is None:
+                shutdown_deadline = (
+                    asyncio.get_running_loop().time() + settings.shutdown_timeout_seconds
+                )
             logger.info(
                 "startup shutdown started",
                 extra={"event": "startup_shutdown_started", "startup_phase": "stopping"},
@@ -152,8 +167,8 @@ def create_lifespan(
             await readiness.set_component(
                 "supervisor", healthy=False, reason_code="runtime_stopping"
             )
-            await supervisor.stop(timeout=settings.shutdown_timeout_seconds)
-            await database.close()
+            await supervisor.stop(timeout=shutdown_time_left())
+            await database.close(grace_period=shutdown_time_left())
             logger.info(
                 "startup shutdown completed",
                 extra={"event": "startup_shutdown_completed", "startup_phase": "stopping"},

@@ -16,14 +16,21 @@
   envelope. `historian.mcp.tools.market._execute_query` now serializes ordinary unexpected
   `Exception` values through the same safe serializer as REST. It intentionally does not catch
   `BaseException`, so `asyncio.CancelledError` still propagates.
-- Added exact `[start,end)` membership tests for trade `event_time`, candle `open_time`, funding
-  `funding_time`, OI `sample_time` and statistics `start_time`, using unaligned UTC bounds.
-  Valid empty trade/funding ranges remain complete pages.
-- Added a real Timescale acceptance test for 20 concurrent reads through a pool capped at ten,
-  cancellation of a checked-out slow read, pool return/idle state and zero mutations across
-  checkpoints, export jobs/artifacts and all market data tables.
+- Added exact-semantics acceptance through REST and the official MCP client: disabled capabilities
+  fail before repository access, candle-only latest never falls back, unaligned `[start,end)`
+  membership uses each series' timestamp unchanged, and empty trade/funding ranges remain complete
+  pages. Missing/wrong auth and valid-but-unready requests do not invoke the service/facade.
+- Added a real Timescale acceptance test for 20 concurrent REST reads through
+  `MarketDataService`/`MarketQueryService`/`QueryRepository` with a pool capped at ten, cancellation
+  of a checked-out repository read, pool return/idle state and before/after row-count plus digest
+  snapshots over all 15 migration tables (metadata, checkpoints, gaps, archive/import, retention,
+  exports/artifacts, market series, and migration state).
 - Added lifecycle regressions for two fresh MCP instances with exactly eleven unique tools,
-  single-use session-manager startup and pool close waiting for an active read.
+  single-use session-manager startup, pool close waiting for an active read, and bounded real app
+  shutdown with active REST and official MCP queries. The stuck REST case reaches the configured
+  one-second deadline, terminates its checked-out pool connection, leaves no request/supervisor
+  task behind, and emits only a sanitized timeout event; MCP shutdown also completes within the
+  same configured deadline.
 - Added a full offline ASGI smoke with a current fake provider, migration/startup/readiness,
   authenticated REST trade/statistics queries, MCP discovery and equivalent calls, unsupported
   resolution, signed-cursor tamper, retention movement expiry, candle non-fallback for latest,
@@ -46,20 +53,20 @@ and `uv run --offline`:
 
 1. Focused changed acceptance files:
    `uv run --offline pytest tests/integration/test_transport_parity.py tests/integration/test_query_interfaces.py tests/integration/test_mcp_auth_readiness.py tests/integration/test_lifespan.py -q`
-   — 98 passed.
+   — 108 passed.
 2. Phase-08 unit gate:
    `uv run --offline pytest tests/unit/test_cursor.py tests/unit/test_query_coverage.py tests/unit/test_public_serialization.py tests/unit/test_settings.py -q`
    — 139 passed.
 3. Query repository/plan/interface/parity gate:
    `uv run --offline pytest tests/integration/test_query_repositories.py tests/integration/test_query_plans.py tests/integration/test_query_interfaces.py tests/integration/test_transport_parity.py -q`
-   — 103 passed.
+   — 110 passed.
 4. MCP/auth/lifecycle gate:
    `uv run --offline pytest tests/integration/test_mcp_mount.py tests/integration/test_mcp_auth_readiness.py tests/integration/test_mcp_protocol.py tests/integration/test_lifespan.py tests/integration/test_startup_lifecycle.py -q`
-   — 18 passed.
+   — 21 passed.
    The plan's `test_mcp_lifespan.py` does not exist; its lifecycle checks are covered by
    `test_lifespan.py`, `test_mcp_protocol.py` and `test_startup_lifecycle.py` in this gate.
 5. Full historian suite (fresh final run):
-   `uv run --offline pytest -q` — 804 passed in 89.06 seconds.
+   `uv run --offline pytest -q` — 814 passed in 134.47 seconds.
 6. `uv run --offline ruff format --check .` — 159 files already formatted.
 7. `uv run --offline ruff check .` — all checks passed.
 8. `uv run --offline mypy src` — no issues in 90 source files.
@@ -111,11 +118,16 @@ closed-world, read-only, idempotent annotations from the Task-07 implementation.
 
 ## Intentional deviations
 
+- Phase-08's planned `008_query_gap_index.sql` was already renumbered by the controller to
+  forward-only `010_query_gap_index.sql` because migrations 008-009 are owned by Phase 07. Task 8
+  does not alter any migration; it verifies the existing `ix_ingestion_gaps_query` through the
+  query-plan gate.
 - The source plan names `tests/integration/test_mcp_lifespan.py`, but that file does not exist in
   this repository. Equivalent lifecycle coverage is in `test_lifespan.py`,
   `test_mcp_protocol.py` and `test_startup_lifecycle.py`; all were run in the MCP lifecycle gate.
 - Per the controller ruling and user instruction, no file under `historian/document` was edited.
-  This report replaces the plan's requested update to `document/99_MODEL_HANDOFF_TEMPLATE.md`.
+  This report at `.superpowers/sdd/08_QUERY_INTERFACES/task-8-report.md` replaces the plan's
+  requested update to `document/99_MODEL_HANDOFF_TEMPLATE.md`.
 - The plan allows `as_of` to differ across transport calls. The deterministic parity fixture
   freezes it, so the acceptance test compares every field, which is stricter than required.
 

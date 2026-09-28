@@ -6,15 +6,23 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
+import asyncpg
+import httpx
+import httpx2
 import pytest
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
+from historian.app import create_app
 from historian.config import Settings
 from historian.db.pool import Database
 from historian.mcp.context import BuildInfo, MCPApplicationContext
 from historian.mcp.server import create_mcp
 from historian.runtime.models import StreamPhase, StreamProgress, StreamRequirement
+from historian.runtime.providers import ProviderRegistry
 from historian.runtime.readiness import ReadinessRegistry
 from historian.services.queries import MarketDataService
+from tests.helpers.runtime import FakeProvider
 
 
 @pytest.mark.asyncio
@@ -131,3 +139,200 @@ async def test_shutdown_pool_waits_for_active_database_read_before_close() -> No
     await asyncio.wait_for(reader, timeout=2)
     await asyncio.wait_for(shutdown, timeout=2)
     assert await database.is_available() is False
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_cancelled_pool_close_terminates_and_propagates_cancellation() -> None:
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    database = Database(dsn, min_size=1, max_size=1, command_timeout=5)
+    await database.connect()
+    pool = database._pool
+    assert pool is not None
+    lease = database.acquire()
+    await lease.__aenter__()
+    shutdown = asyncio.create_task(database.close(grace_period=30))
+    try:
+        for _ in range(100):
+            if pool.is_closing():
+                break
+            await asyncio.sleep(0.01)
+        assert pool.is_closing()
+        shutdown.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await shutdown
+        assert pool.is_closing()
+        assert await database.is_available() is False
+    finally:
+        if not shutdown.done():
+            shutdown.cancel()
+            await asyncio.gather(shutdown, return_exceptions=True)
+        pool.terminate()
+        await lease.__aexit__(None, None, None)
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["rest", "mcp"])
+async def test_app_shutdown_bounds_stuck_rest_and_mcp_queries(
+    transport: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    reset = await asyncpg.connect(dsn)
+    try:
+        await reset.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+    finally:
+        await reset.close()
+    provider = FakeProvider(frontier=datetime.now(UTC))
+    registry = ProviderRegistry()
+    registry.register("fake", lambda _spec, _credentials: provider)
+    settings = Settings.model_validate(
+        {
+            "database_url": dsn,
+            "api_key": "shutdown-test-secret",
+            "provider_config_path": Path(__file__).parents[1] / "fixtures" / "providers.json",
+            "mcp_allowed_hosts": ["testserver"],
+            "readiness_recovery_stable_seconds": 0,
+            "shutdown_timeout_seconds": 1,
+        }
+    )
+    app = create_app(settings=settings, provider_registry=registry)
+    lifespan = app.router.lifespan_context(app)
+    await lifespan.__aenter__()
+    request_task: asyncio.Task[object] | None = None
+    pool = None
+    lifespan_exited = False
+    try:
+        for _ in range(200):
+            if app.state.readiness.snapshot().ready:
+                break
+            await asyncio.sleep(0.01)
+        assert app.state.readiness.snapshot().ready is True
+        async with app.state.database.acquire() as db:
+            instrument_id = await db.fetchval(
+                "INSERT INTO instruments(exchange,market_type,symbol,exchange_symbol,"
+                "base_asset,quote_asset,status) VALUES('fake','spot','BTCUSDT','BTCUSDT',"
+                "'BTC','USDT','TRADING') RETURNING id"
+            )
+            await db.execute(
+                "INSERT INTO raw_trade_retention_state(instrument_id,retained_from) "
+                "VALUES($1,clock_timestamp() - interval '1 hour')",
+                instrument_id,
+            )
+
+        entered_repository = asyncio.Event()
+        repository = app.state.market_data_service._queries._repository
+
+        async def held_repository_read(*_args: object) -> list[object]:
+            async with app.state.database.acquire() as connection:
+                entered_repository.set()
+                return await connection.fetch("SELECT clock_timestamp() FROM pg_sleep(30)")
+
+        monkeypatch.setattr(repository, "read_trades", held_repository_read)
+        start = datetime.now(UTC) - timedelta(minutes=1)
+        end = datetime.now(UTC) + timedelta(minutes=1)
+        query = {
+            "exchange": "fake",
+            "market_type": "spot",
+            "symbol": "BTCUSDT",
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+        }
+        if transport == "rest":
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+            ) as client:
+                request_task = asyncio.create_task(
+                    client.get(
+                        "/v1/trades",
+                        params=query,
+                        headers={"Authorization": "Bearer shutdown-test-secret"},
+                    )
+                )
+                try:
+                    await asyncio.wait_for(entered_repository.wait(), timeout=2)
+                except TimeoutError:
+                    assert request_task.done(), "REST query did not enter the repository"
+                    response = request_task.result()
+                    raise AssertionError(
+                        f"REST query returned before repository read: {response.status_code}"
+                    ) from None
+                pool = app.state.database._pool
+                assert pool is not None
+                loop = asyncio.get_running_loop()
+                began = loop.time()
+                async with asyncio.timeout(2):
+                    await lifespan.__aexit__(None, None, None)
+                lifespan_exited = True
+                elapsed = loop.time() - began
+                assert 0.9 <= elapsed < 1.5
+                assert pool.is_closing()
+                try:
+                    await asyncio.wait_for(request_task, timeout=1)
+                except Exception:
+                    pass
+                assert request_task.done()
+                shutdown_log = capsys.readouterr().err
+                assert '"event":"database_pool_shutdown_timeout"' in shutdown_log
+                assert "shutdown-test-secret" not in shutdown_log
+                assert "phase7-test-only" not in shutdown_log
+                assert app.state.supervisor.pending_count == 0
+        else:
+
+            async def call_mcp_tool() -> object:
+                async with httpx2.AsyncClient(
+                    transport=httpx2.ASGITransport(app=app),
+                    base_url="http://testserver",
+                    headers={"Authorization": "Bearer shutdown-test-secret"},
+                ) as mcp_http:
+                    async with streamable_http_client(
+                        "http://testserver/mcp", http_client=mcp_http
+                    ) as streams:
+                        async with ClientSession(*streams) as client:
+                            await client.initialize()
+                            return await client.call_tool(
+                                "get_trades",
+                                {
+                                    "exchange": "fake",
+                                    "market_type": "spot",
+                                    "symbol": "BTCUSDT",
+                                    "start": start.isoformat(),
+                                    "end": end.isoformat(),
+                                },
+                            )
+
+            request_task = asyncio.create_task(call_mcp_tool())
+            try:
+                await asyncio.wait_for(entered_repository.wait(), timeout=2)
+            except TimeoutError:
+                assert request_task.done(), "MCP query did not enter the repository"
+                raise AssertionError(
+                    f"MCP query returned before repository read: {request_task.result()}"
+                ) from None
+            pool = app.state.database._pool
+            assert pool is not None
+            loop = asyncio.get_running_loop()
+            began = loop.time()
+            async with asyncio.timeout(2):
+                await lifespan.__aexit__(None, None, None)
+            lifespan_exited = True
+            assert loop.time() - began < 1.5
+            assert pool.is_closing()
+            try:
+                await asyncio.wait_for(request_task, timeout=1)
+            except Exception:
+                pass
+            assert request_task.done()
+            assert app.state.supervisor.pending_count == 0
+    finally:
+        if pool is not None and not pool.is_closing():
+            pool.terminate()
+        if request_task is not None and not request_task.done():
+            request_task.cancel()
+            await asyncio.gather(request_task, return_exceptions=True)
+        if not lifespan_exited:
+            await lifespan.__aexit__(None, None, None)
