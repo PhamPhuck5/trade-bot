@@ -8,7 +8,19 @@ from pydantic import BaseModel
 
 from historian.mcp.context import MCPApplicationContext
 
-SYSTEM_CAPABILITIES = ("server_info", "server_status")
+MCP_CAPABILITIES = (
+    "server_info",
+    "server_status",
+    "get_latest_prices",
+    "get_candles",
+    "get_trades",
+    "get_funding_history",
+    "get_open_interest",
+    "get_market_statistics",
+    "get_instruments",
+    "check_data_freshness",
+    "find_data_gaps",
+)
 
 
 class ServerInfoResult(BaseModel):
@@ -35,7 +47,7 @@ def register_system_tools(server: MCPServer[object], context: MCPApplicationCont
             service=context.build.service_name,
             version=context.build.service_version,
             schema_version=context.build.schema_version,
-            capabilities=SYSTEM_CAPABILITIES,
+            capabilities=MCP_CAPABILITIES,
         )
 
     @server.tool(name="server_status", structured_output=True)

@@ -2,6 +2,7 @@ import asyncio
 import os
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 import asyncpg
 import httpx2
@@ -12,6 +13,7 @@ from mcp.client.streamable_http import streamable_http_client
 from historian.app import create_app
 from historian.config import Settings
 from historian.runtime.providers import ProviderRegistry
+from historian.services.queries import MarketDataService
 
 from ..helpers.runtime import FakeProvider
 
@@ -68,10 +70,19 @@ async def test_official_client_lists_and_calls_only_system_tools() -> None:
                     discovery = await session.discover()
                     assert discovery.supported_versions
                     tools = await session.list_tools()
-                    assert {tool.name for tool in tools.tools} == {
+                    assert [tool.name for tool in tools.tools] == [
                         "server_info",
                         "server_status",
-                    }
+                        "get_latest_prices",
+                        "get_candles",
+                        "get_trades",
+                        "get_funding_history",
+                        "get_open_interest",
+                        "get_market_statistics",
+                        "get_instruments",
+                        "check_data_freshness",
+                        "find_data_gaps",
+                    ]
                     result = await session.call_tool("server_info", {})
                     assert result.is_error is False
                     assert result.structured_content["schema_version"] == 10
@@ -108,7 +119,9 @@ async def test_mcp_transport_security_and_body_limit() -> None:
     )
     mounted = create_mcp(
         MCPApplicationContext(
-            BuildInfo("historian", "0.1.0", 6), ReadinessRegistry(recovery_stable_seconds=0)
+            BuildInfo("historian", "0.1.0", 6),
+            ReadinessRegistry(recovery_stable_seconds=0),
+            cast(MarketDataService, object()),
         ),
         settings,
     )

@@ -140,8 +140,26 @@ def create_app(
     if require_provider_composition:
         provider_composition = default_composition
         require_provider_composition = False
+    application_database: _ApplicationDatabase | None = None
+    if market_data_service is None:
+        application_database = _ApplicationDatabase()
+        market_data_service = MarketDataService(
+            MarketQueryService(
+                QueryRepository(application_database),
+                CursorCodec(resolved_settings.api_key.get_secret_value().encode("utf-8")),
+                readiness,
+                binding_catalog,
+                resolved_settings,
+            ),
+            max_response_bytes=resolved_settings.query_max_response_bytes,
+        )
+    mcp_context = MCPApplicationContext(
+        BuildInfo("historian", "0.1.0", LATEST_SCHEMA_VERSION),
+        readiness,
+        market_data_service,
+    )
     mounted_mcp = create_mcp(
-        MCPApplicationContext(BuildInfo("historian", "0.1.0", LATEST_SCHEMA_VERSION), readiness),
+        mcp_context,
         resolved_settings,
     )
     app = FastAPI(
@@ -160,18 +178,10 @@ def create_app(
     )
     app.state.settings = resolved_settings
     app.state.readiness = readiness
-    if market_data_service is None:
-        market_data_service = MarketDataService(
-            MarketQueryService(
-                QueryRepository(_ApplicationDatabase(app)),
-                CursorCodec(resolved_settings.api_key.get_secret_value().encode("utf-8")),
-                readiness,
-                binding_catalog,
-                resolved_settings,
-            ),
-            max_response_bytes=resolved_settings.query_max_response_bytes,
-        )
+    if application_database is not None:
+        application_database.bind(app)
     app.state.market_data_service = market_data_service
+    app.state.mcp_context = mcp_context
     app.state.binding_catalog = binding_catalog
     app.include_router(create_health_router(readiness))
     app.include_router(create_v1_router())
@@ -191,8 +201,15 @@ def create_app(
 class _ApplicationDatabase(Database):
     """Route repositories borrow the pool created and owned by application lifespan."""
 
-    def __init__(self, app: FastAPI) -> None:
+    def __init__(self) -> None:
+        self._app: FastAPI | None = None
+
+    def bind(self, app: FastAPI) -> None:
+        if self._app is not None:
+            raise RuntimeError("application_database_already_bound")
         self._app = app
 
     def acquire(self):  # type: ignore[no-untyped-def]
+        if self._app is None:
+            raise RuntimeError("application_database_not_bound")
         return self._app.state.database.acquire()

@@ -1,8 +1,11 @@
 """Explicit dependencies shared by Historian MCP tools."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 from historian.runtime.readiness import ReadinessRegistry
+from historian.services.queries import MarketDataService
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,3 +19,4 @@ class BuildInfo:
 class MCPApplicationContext:
     build: BuildInfo
     readiness: ReadinessRegistry
+    queries: MarketDataService
