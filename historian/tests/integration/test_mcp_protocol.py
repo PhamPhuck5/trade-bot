@@ -82,6 +82,8 @@ async def test_official_client_lists_and_calls_only_system_tools() -> None:
                         "get_instruments",
                         "check_data_freshness",
                         "find_data_gaps",
+                        "request_training_export",
+                        "get_training_export",
                     ]
                     result = await session.call_tool("server_info", {})
                     assert result.is_error is False

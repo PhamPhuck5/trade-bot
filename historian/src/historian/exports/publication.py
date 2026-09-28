@@ -15,7 +15,6 @@ from historian.exports.manifest import decode_manifest, encode_manifest
 class ExportPublication:
     def __init__(self, export_root: Path) -> None:
         self.root = export_root.resolve(strict=False)
-        self.root.mkdir(parents=True, exist_ok=True)
 
     def staging_dir(self, export_id: UUID) -> Path:
         return resolve_under(self.root, Path(f"{export_id}.tmp"))
@@ -24,6 +23,7 @@ class ExportPublication:
         return resolve_under(self.root, Path(str(export_id)))
 
     def prepare(self, export_id: UUID) -> Path:
+        self.root.mkdir(parents=True, exist_ok=True)
         staging = self.staging_dir(export_id)
         final = self.final_dir(export_id)
         if staging.exists() or final.exists():

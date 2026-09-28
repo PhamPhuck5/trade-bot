@@ -6,7 +6,10 @@ from typing import cast
 from uuid import UUID, uuid4
 
 import httpx
+import httpx2
 import pytest
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
 from historian.api.schemas.exports import PublicTrainingExportRequest
 from historian.app import create_app
@@ -18,7 +21,10 @@ from historian.domain.exports import (
     ExportStatus,
     TrainingExportRequest,
 )
+from historian.mcp.context import BuildInfo, MCPApplicationContext
+from historian.mcp.server import create_mcp
 from historian.runtime.providers import ProviderRegistry
+from historian.runtime.readiness import ReadinessRegistry
 from historian.services.exports import ArtifactDownload, ExportStatusView, TrainingExportService
 from historian.services.queries import MarketDataService
 
@@ -208,3 +214,66 @@ async def test_rest_status_manifest_errors_uuid_validation_and_readiness() -> No
     assert invalid_uuid.json()["error"]["code"] == "invalid_request"
     assert not_ready.status_code == 503
     assert not_ready.json()["error"]["code"] == "historian_not_ready"
+
+
+@pytest.mark.asyncio
+async def test_mcp_export_discovery_request_and_status_parity() -> None:
+    service = ExportServiceSpy()
+    rest_app = await route_app(service)
+    settings = Settings.model_validate(
+        {
+            "database_url": "postgresql://u:p@localhost/db",
+            "api_key": "export-secret",
+            "provider_config_path": __file__,
+            "mcp_allowed_hosts": ["testserver"],
+        }
+    )
+    mounted = create_mcp(
+        MCPApplicationContext(
+            BuildInfo("historian", "0.1.0", 10),
+            ReadinessRegistry(recovery_stable_seconds=0),
+            cast(MarketDataService, object()),
+            exports=cast(TrainingExportService, service),
+        ),
+        settings,
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=rest_app), base_url="http://testserver"
+    ) as rest_client:
+        rest_created = await rest_client.post(
+            "/v1/datasets/exports", headers=AUTH, json=request_body()
+        )
+
+    async with mounted.server.session_manager.run():
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=mounted.app),
+            base_url="http://testserver",
+        ) as client:
+            async with streamable_http_client("http://testserver/", http_client=client) as streams:
+                async with ClientSession(*streams) as session:
+                    await session.initialize()
+                    tools = await session.list_tools()
+                    names = [tool.name for tool in tools.tools]
+                    assert len(names) == 13
+                    assert names[-2:] == ["request_training_export", "get_training_export"]
+                    request_tool = tools.tools[-2]
+                    schema_text = json.dumps(request_tool.input_schema)
+                    assert '"trades"' not in schema_text
+                    assert "path" not in schema_text.lower()
+
+                    created = await session.call_tool(
+                        "request_training_export", {"request": request_body()}
+                    )
+                    status = await session.call_tool(
+                        "get_training_export", {"export_id": str(service.export_id)}
+                    )
+
+    assert created.is_error is False
+    assert status.is_error is False
+    assert rest_created.status_code == 202
+    assert rest_created.json() == created.structured_content
+    assert created.structured_content == status.structured_content
+    assert created.structured_content["export_id"] == str(service.export_id)
+    expected = PublicTrainingExportRequest.model_validate(request_body()).to_domain()
+    assert service.requests == [expected, expected]

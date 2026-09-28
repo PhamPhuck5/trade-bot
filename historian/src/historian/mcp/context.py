@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from historian.runtime.readiness import ReadinessRegistry
+from historian.services.exports import TrainingExportService
 from historian.services.queries import MarketDataService
 
 
@@ -21,3 +22,5 @@ class MCPApplicationContext:
     readiness: ReadinessRegistry
     queries: MarketDataService
     query_default_limit: int = 500
+    exports: TrainingExportService | None = None
+    max_response_bytes: int = 8_388_608

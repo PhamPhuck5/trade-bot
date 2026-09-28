@@ -18,12 +18,14 @@ from historian.config import Settings, get_settings
 from historian.db.migrations import LATEST_SCHEMA_VERSION
 from historian.db.pool import Database
 from historian.domain.errors import HistorianError
+from historian.domain.exports import ExportCapabilities
 from historian.exchanges.binance.adapter import (
     BinanceAdapter,
     LiveFactory,
     RestFactory,
     register_binance,
 )
+from historian.exports.publication import ExportPublication
 from historian.ingestion.base import FeedPipelineRegistry
 from historian.ingestion.tasks.trades import register_trade_pipeline
 from historian.lifespan import (
@@ -36,6 +38,8 @@ from historian.lifespan import (
 from historian.mcp.context import BuildInfo, MCPApplicationContext
 from historian.mcp.server import create_mcp, mount_mcp
 from historian.repositories.checkpoints import IngestionUnitOfWork
+from historian.repositories.export_data import ExportDataRepository
+from historian.repositories.exports import ExportRepository
 from historian.repositories.gaps import GapRepository
 from historian.repositories.instruments import MetadataRepository
 from historian.repositories.queries import QueryRepository
@@ -46,6 +50,7 @@ from historian.runtime.providers import ProviderConfiguration, ProviderRegistry
 from historian.runtime.readiness import ReadinessRegistry
 from historian.runtime.trade_runtime import Phase6TradeRuntime
 from historian.services.cursors import CursorCodec
+from historian.services.exports import TrainingExportService
 from historian.services.metadata import MetadataService, MetadataSource
 from historian.services.queries import MarketDataService, MarketQueryService
 
@@ -110,6 +115,7 @@ def create_app(
     runtime_contexts: Sequence[RuntimeContextFactory] = (),
     background_jobs_factory: BackgroundJobsFactory | None = None,
     market_data_service: MarketDataService | None = None,
+    export_service: TrainingExportService | None = None,
 ) -> FastAPI:
     if provider_registry is not None and provider_composition is not None:
         raise ValueError("provider_registry_and_composition_are_mutually_exclusive")
@@ -140,9 +146,8 @@ def create_app(
     if require_provider_composition:
         provider_composition = default_composition
         require_provider_composition = False
-    application_database: _ApplicationDatabase | None = None
+    application_database = _ApplicationDatabase()
     if market_data_service is None:
-        application_database = _ApplicationDatabase()
         market_data_service = MarketDataService(
             MarketQueryService(
                 QueryRepository(application_database),
@@ -156,11 +161,35 @@ def create_app(
             ),
             max_response_bytes=resolved_settings.query_max_response_bytes,
         )
+    if export_service is None:
+        capabilities = ExportCapabilities(
+            candle_intervals_seconds=resolved_settings.query_candle_intervals_seconds,
+            open_interest_resolutions_seconds=(
+                resolved_settings.query_open_interest_resolutions_seconds
+            ),
+            statistics_durations=resolved_settings.query_statistics_durations,
+            statistics_schema_versions=(resolved_settings.query_statistics_schema_versions),
+            max_selections=resolved_settings.export_max_selections,
+        )
+        export_service = TrainingExportService(
+            jobs=ExportRepository(
+                application_database,
+                max_attempts=resolved_settings.export_max_attempts,
+                capabilities=capabilities,
+            ),
+            queries=QueryRepository(application_database),
+            data=ExportDataRepository(),
+            pool=application_database,
+            publication=ExportPublication(resolved_settings.export_dir),
+            capabilities=capabilities,
+        )
     mcp_context = MCPApplicationContext(
         BuildInfo("historian", "0.1.0", LATEST_SCHEMA_VERSION),
         readiness,
         market_data_service,
         resolved_settings.query_default_limit,
+        export_service,
+        resolved_settings.query_max_response_bytes,
     )
     mounted_mcp = create_mcp(
         mcp_context,
@@ -182,9 +211,9 @@ def create_app(
     )
     app.state.settings = resolved_settings
     app.state.readiness = readiness
-    if application_database is not None:
-        application_database.bind(app)
+    application_database.bind(app)
     app.state.market_data_service = market_data_service
+    app.state.export_service = export_service
     app.state.mcp_context = mcp_context
     app.state.binding_catalog = binding_catalog
     app.include_router(create_health_router(readiness))

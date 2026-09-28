@@ -13,6 +13,7 @@ from starlette.types import Receive, Scope, Send
 from historian.config import Settings
 from historian.mcp.context import MCPApplicationContext
 from historian.mcp.tools.data import register_data_tools
+from historian.mcp.tools.exports import register_export_tools
 from historian.mcp.tools.market import register_market_tools
 from historian.mcp.tools.system import register_system_tools
 
@@ -59,6 +60,7 @@ def create_mcp(context: MCPApplicationContext, settings: Settings) -> MountedMCP
     register_system_tools(server, context)
     register_market_tools(server, context)
     register_data_tools(server, context)
+    register_export_tools(server, context)
     transport = server.streamable_http_app(
         streamable_http_path="/",
         stateless_http=True,
