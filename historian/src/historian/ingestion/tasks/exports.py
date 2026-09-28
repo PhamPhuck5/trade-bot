@@ -28,6 +28,7 @@ from historian.domain.exports import (
     ExportProgress,
     ExportSourceSemantics,
     ExportStage,
+    ExportStatus,
     FundingExportSelection,
     ManifestSchema,
     OpenInterestExportSelection,
@@ -94,8 +95,10 @@ class ExportWorker:
         self._max_attempts = max_attempts
         self._retry_base_seconds = retry_base_seconds
         self._jitter = jitter
+        self.last_error_code: str | None = None
 
     async def run_once(self, now: datetime) -> int:
+        self.last_error_code = None
         claim = await self._jobs.claim_due(_utc(now))
         if claim is None:
             return 0
@@ -377,6 +380,7 @@ class ExportWorker:
         retryable: bool,
         now: datetime,
     ) -> None:
+        self.last_error_code = code
         if retryable and claim.job.attempt_count < self._max_attempts:
             exponent = max(0, claim.job.attempt_count - 1)
             base = min(900.0, float(self._retry_base_seconds * (2**exponent)))
@@ -407,11 +411,56 @@ class ExportWorker:
 
 
 class ExportCleanupWorker:
-    """Filesystem cleanup is completed by Task 9 runtime lifecycle wiring."""
+    def __init__(
+        self,
+        *,
+        pool: ConnectionPool,
+        jobs: ExportRepository,
+        publication: ExportPublication,
+        cleanup_after: timedelta,
+    ) -> None:
+        if cleanup_after <= timedelta(0):
+            raise ValueError("export_cleanup_after_must_be_positive")
+        self._pool = pool
+        self._jobs = jobs
+        self._publication = publication
+        self._cleanup_after = cleanup_after
 
     async def run_once(self, now: datetime) -> int:
-        _utc(now)
-        return 0
+        instant = _utc(now)
+        root = self._publication.root
+        if not root.exists():
+            return 0
+        cutoff = instant - self._cleanup_after
+        removed = 0
+        for child in await asyncio.to_thread(lambda: tuple(root.iterdir())):
+            parsed = _export_child(child.name)
+            if parsed is None or child.is_symlink():
+                continue
+            export_id, staging = parsed
+            safe = (
+                self._publication.staging_dir(export_id)
+                if staging
+                else self._publication.final_dir(export_id)
+            )
+            if safe != child.resolve(strict=False):
+                continue
+            job = await self._jobs.get(export_id)
+            if staging:
+                modified = datetime.fromtimestamp(child.stat(follow_symlinks=False).st_mtime, UTC)
+                if modified >= cutoff:
+                    continue
+                if (
+                    job is not None
+                    and job.status is ExportStatus.RUNNING
+                    and job.updated_at >= cutoff
+                ):
+                    continue
+            elif job is not None and job.status is not ExportStatus.DELETED:
+                continue
+            await asyncio.to_thread(_remove, safe)
+            removed += 1
+        return removed
 
 
 def _source_semantics(selection: ResolvedExportSelection) -> ExportSourceSemantics:
@@ -448,6 +497,18 @@ def _remove(path: Path) -> None:
         path.unlink(missing_ok=True)
     elif path.is_dir():
         shutil.rmtree(path)
+
+
+def _export_child(name: str) -> tuple[UUID, bool] | None:
+    staging = name.endswith(".tmp")
+    value = name[:-4] if staging else name
+    try:
+        export_id = UUID(value)
+    except ValueError:
+        return None
+    if str(export_id) != value:
+        return None
+    return export_id, staging
 
 
 def _utc(value: datetime) -> datetime:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import shutil
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -140,6 +142,16 @@ class TrainingExportService:
 
     async def delete_export(self, export_id: UUID) -> None:
         await self._jobs.mark_deleted(export_id)
+        if not self._publication.root.exists():
+            return
+        for path in (
+            self._publication.staging_dir(export_id),
+            self._publication.final_dir(export_id),
+        ):
+            try:
+                await asyncio.to_thread(_remove_generated_path, path)
+            except OSError:
+                raise ExportStorageUnavailableError({"reason": "export_delete_failed"}) from None
 
     async def _resolve(self, request: TrainingExportRequest) -> tuple[ResolvedExportSelection, ...]:
         instruments = {}
@@ -203,3 +215,12 @@ def _manifest_summary(manifest: ExportManifest) -> ManifestSummary:
         row_count=sum(item.row_count for item in manifest.selections),
         gap_count=sum(len(item.gaps) for item in manifest.selections),
     )
+
+
+def _remove_generated_path(path: Path) -> None:
+    if path.is_symlink():
+        raise OSError("export_symlink_not_removed")
+    if path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)

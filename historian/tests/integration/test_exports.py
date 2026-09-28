@@ -1,4 +1,5 @@
 import os
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -13,6 +14,8 @@ import pytest
 from historian.db.migrations import MigrationRunner
 from historian.domain.errors import (
     ArtifactNotFoundError,
+    ExportNotCompletedError,
+    ExportStorageUnavailableError,
     RangeNotRetainedError,
 )
 from historian.domain.exports import (
@@ -33,7 +36,7 @@ from historian.domain.statistics import DurationCode
 from historian.exports.publication import ExportPublication
 from historian.exports.schemas import ExportSchemaRegistry
 from historian.exports.writer import WriterLimits
-from historian.ingestion.tasks.exports import ExportWorker
+from historian.ingestion.tasks.exports import ExportCleanupWorker, ExportWorker
 from historian.repositories.export_data import ExportDataRepository
 from historian.repositories.exports import ExportRepository
 from historian.repositories.queries import QueryRepository
@@ -370,3 +373,86 @@ async def test_restart_recovers_renamed_directory_with_original_snapshot(
     assert completed.manifest_summary is not None
     assert completed.manifest_summary.snapshot_started_at == manifest.snapshot_started_at
     assert manifest.artifacts == ()
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_delete_commits_audit_state_then_removes_final_directory(
+    export_service: ExportHarness,
+) -> None:
+    harness = export_service
+    pending = await harness.service.request_export(candle_request())
+    with pytest.raises(ExportNotCompletedError):
+        await harness.service.delete_export(pending.export_id)
+    assert await worker(harness).run_once(datetime.now(UTC)) == 1
+    final = harness.publication.final_dir(pending.export_id)
+    assert final.is_dir()
+
+    await harness.service.delete_export(pending.export_id)
+
+    deleted = await harness.service.get_export(pending.export_id)
+    assert deleted.status is ExportStatus.DELETED
+    assert not final.exists()
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_cleanup_removes_only_safe_expired_or_unreferenced_paths(
+    export_service: ExportHarness,
+) -> None:
+    harness = export_service
+    old_tmp = harness.publication.root / f"{uuid4()}.tmp"
+    fresh_tmp = harness.publication.root / f"{uuid4()}.tmp"
+    orphan_final = harness.publication.root / str(uuid4())
+    unrelated = harness.publication.root / "do-not-touch"
+    for path in (old_tmp, fresh_tmp, orphan_final, unrelated):
+        path.mkdir(parents=True)
+    old = time.time() - 7200
+    os.utime(old_tmp, (old, old))
+    cleanup = ExportCleanupWorker(
+        pool=harness.adapter,
+        jobs=harness.jobs,
+        publication=harness.publication,
+        cleanup_after=timedelta(hours=1),
+    )
+
+    assert await cleanup.run_once(datetime.now(UTC)) == 2
+
+    assert not old_tmp.exists()
+    assert not orphan_final.exists()
+    assert fresh_tmp.is_dir()
+    assert unrelated.is_dir()
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_delete_failure_keeps_audit_state_for_later_cleanup(
+    export_service: ExportHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import historian.services.exports as export_services
+
+    harness = export_service
+    pending = await harness.service.request_export(candle_request())
+    assert await worker(harness).run_once(datetime.now(UTC)) == 1
+    final = harness.publication.final_dir(pending.export_id)
+    original_remove = export_services._remove_generated_path
+
+    def fail_remove(_path: Path) -> None:
+        raise OSError("injected")
+
+    monkeypatch.setattr(export_services, "_remove_generated_path", fail_remove)
+    with pytest.raises(ExportStorageUnavailableError):
+        await harness.service.delete_export(pending.export_id)
+    assert (await harness.service.get_export(pending.export_id)).status is ExportStatus.DELETED
+    assert final.is_dir()
+
+    monkeypatch.setattr(export_services, "_remove_generated_path", original_remove)
+    cleanup = ExportCleanupWorker(
+        pool=harness.adapter,
+        jobs=harness.jobs,
+        publication=harness.publication,
+        cleanup_after=timedelta(hours=1),
+    )
+    assert await cleanup.run_once(datetime.now(UTC)) == 1
+    assert not final.exists()

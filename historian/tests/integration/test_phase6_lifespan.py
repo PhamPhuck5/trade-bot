@@ -42,7 +42,7 @@ async def test_lifespan_supervises_cold_work_after_migration_without_blocking_ap
     async with app.router.lifespan_context(app):
         async with asyncio.timeout(3):
             await started.wait()
-        assert app.state.supervisor.pending_count == 2
+        assert app.state.supervisor.pending_count == 4
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver"
         ) as client:

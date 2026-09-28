@@ -187,4 +187,4 @@ async def test_phase5_api_only_compose_config_starts_without_fake_ingestion() ->
         snapshot = app.state.readiness.snapshot()
         assert snapshot.ready is True
         assert snapshot.required_streams_total == 0
-        assert app.state.supervisor.pending_count == 0
+        assert app.state.supervisor.pending_count == 2

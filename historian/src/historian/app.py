@@ -1,6 +1,8 @@
 """FastAPI application factory; all I/O is deferred to lifespan."""
 
+import random
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -26,7 +28,10 @@ from historian.exchanges.binance.adapter import (
     register_binance,
 )
 from historian.exports.publication import ExportPublication
+from historian.exports.schemas import ExportSchemaRegistry
+from historian.exports.writer import WriterLimits
 from historian.ingestion.base import FeedPipelineRegistry
+from historian.ingestion.tasks.exports import ExportCleanupWorker, ExportWorker
 from historian.ingestion.tasks.trades import register_trade_pipeline
 from historian.lifespan import (
     BackgroundJob,
@@ -161,16 +166,18 @@ def create_app(
             ),
             max_response_bytes=resolved_settings.query_max_response_bytes,
         )
+    capabilities = ExportCapabilities(
+        candle_intervals_seconds=resolved_settings.query_candle_intervals_seconds,
+        open_interest_resolutions_seconds=(
+            resolved_settings.query_open_interest_resolutions_seconds
+        ),
+        statistics_durations=resolved_settings.query_statistics_durations,
+        statistics_schema_versions=(resolved_settings.query_statistics_schema_versions),
+        max_selections=resolved_settings.export_max_selections,
+    )
+    publication = ExportPublication(resolved_settings.export_dir)
+    export_runtime_enabled = export_service is None
     if export_service is None:
-        capabilities = ExportCapabilities(
-            candle_intervals_seconds=resolved_settings.query_candle_intervals_seconds,
-            open_interest_resolutions_seconds=(
-                resolved_settings.query_open_interest_resolutions_seconds
-            ),
-            statistics_durations=resolved_settings.query_statistics_durations,
-            statistics_schema_versions=(resolved_settings.query_statistics_schema_versions),
-            max_selections=resolved_settings.export_max_selections,
-        )
         export_service = TrainingExportService(
             jobs=ExportRepository(
                 application_database,
@@ -180,9 +187,70 @@ def create_app(
             queries=QueryRepository(application_database),
             data=ExportDataRepository(),
             pool=application_database,
-            publication=ExportPublication(resolved_settings.export_dir),
+            publication=publication,
             capabilities=capabilities,
         )
+    selected_background_jobs = background_jobs_factory or default_background_jobs
+
+    def application_background_jobs(
+        database: Database,
+        configuration: ProviderConfiguration,
+        health: ReadinessRegistry,
+    ) -> tuple[BackgroundJob, ...]:
+        base = selected_background_jobs(database, configuration, health)
+        if not export_runtime_enabled:
+            return base
+        jobs = ExportRepository(
+            database,
+            max_attempts=resolved_settings.export_max_attempts,
+            capabilities=capabilities,
+        )
+        export_worker = ExportWorker(
+            pool=database,
+            jobs=jobs,
+            data=ExportDataRepository(),
+            publication=publication,
+            capabilities=capabilities,
+            schemas=ExportSchemaRegistry(),
+            writer_limits=WriterLimits(
+                resolved_settings.export_arrow_batch_rows,
+                resolved_settings.export_row_group_rows,
+                resolved_settings.export_part_max_rows,
+                resolved_settings.export_min_free_bytes,
+                resolved_settings.export_min_free_ratio,
+            ),
+            fetch_rows=resolved_settings.export_fetch_rows,
+            max_attempts=resolved_settings.export_max_attempts,
+            retry_base_seconds=resolved_settings.export_retry_base_seconds,
+            jitter=random.random,
+        )
+        cleanup_worker = ExportCleanupWorker(
+            pool=database,
+            jobs=jobs,
+            publication=publication,
+            cleanup_after=timedelta(hours=resolved_settings.export_cleanup_after_hours),
+        )
+        app.state.export_worker = export_worker
+        app.state.export_cleanup_worker = cleanup_worker
+
+        async def export_once() -> None:
+            if not health.snapshot().ready:
+                return
+            completed = await export_worker.run_once(datetime.now(UTC))
+            if completed:
+                await health.clear_degradation("export_job_failed")
+            elif export_worker.last_error_code is not None:
+                await health.degrade("export_job_failed", (export_worker.last_error_code,))
+
+        async def cleanup_once() -> None:
+            if health.snapshot().ready:
+                await cleanup_worker.run_once(datetime.now(UTC))
+
+        return base + (
+            ("export", export_once, 1),
+            ("export-cleanup", cleanup_once, 3600),
+        )
+
     mcp_context = MCPApplicationContext(
         BuildInfo("historian", "0.1.0", LATEST_SCHEMA_VERSION),
         readiness,
@@ -205,7 +273,7 @@ def create_app(
             require_provider_composition=require_provider_composition,
             runtime_contexts=runtime_contexts,
             mounted_mcp=mounted_mcp,
-            background_jobs_factory=background_jobs_factory or default_background_jobs,
+            background_jobs_factory=application_background_jobs,
             binding_catalog=binding_catalog,
         ),
     )
