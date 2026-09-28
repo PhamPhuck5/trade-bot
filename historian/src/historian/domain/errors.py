@@ -30,6 +30,7 @@ class ValidationError(HistorianError):
     code = "invalid_request"
     public_message = "Request is invalid"
     http_status = 422
+    allowed_details = frozenset({"reason", "max_selections"})
 
 
 class RangeLimitError(ValidationError):
@@ -120,3 +121,46 @@ class DataInvariantError(HistorianError):
 class RawRetentionStateMissingError(DataInvariantError):
     code = "raw_retention_state_missing"
     public_message = "Historian retention state is unavailable"
+
+
+class ExportError(HistorianError):
+    allowed_details = frozenset({"reason", "export_id", "artifact_id"})
+
+
+class RangeNotFinalizedError(ExportError):
+    code = "range_not_finalized"
+    public_message = "Export range is not finalized"
+    retryable = True
+    http_status = 409
+
+
+class ExportNotFoundError(ExportError):
+    code = "export_not_found"
+    public_message = "Export was not found"
+    http_status = 404
+
+
+class ExportNotCompletedError(ExportError):
+    code = "export_not_completed"
+    public_message = "Export has not completed"
+    retryable = True
+    http_status = 409
+
+
+class ArtifactNotFoundError(ExportError):
+    code = "artifact_not_found"
+    public_message = "Export artifact was not found"
+    http_status = 404
+
+
+class ExportDeletedError(ExportError):
+    code = "export_deleted"
+    public_message = "Export was deleted"
+    http_status = 410
+
+
+class ExportStorageUnavailableError(ExportError):
+    code = "export_storage_unavailable"
+    public_message = "Export storage is temporarily unavailable"
+    retryable = True
+    http_status = 503

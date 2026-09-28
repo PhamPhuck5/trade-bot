@@ -83,6 +83,18 @@ class Settings(BaseSettings):
     open_interest_poll_seconds: PositiveInt = 60
     archive_temp_dir: Path = Path("/data/archive-tmp")
     export_dir: Path = Path("/data/exports")
+    export_fetch_rows: Annotated[int, Field(ge=100, le=100_000)] = 10_000
+    export_arrow_batch_rows: Annotated[int, Field(ge=100, le=100_000)] = 10_000
+    export_row_group_rows: Annotated[int, Field(ge=1_000, le=1_000_000)] = 50_000
+    export_part_max_rows: Annotated[int, Field(ge=10_000, le=5_000_000)] = 250_000
+    export_heartbeat_seconds: Annotated[int, Field(ge=5, le=300)] = 15
+    export_claim_stale_seconds: Annotated[int, Field(ge=60, le=3_600)] = 300
+    export_max_attempts: Annotated[int, Field(ge=1, le=10)] = 3
+    export_retry_base_seconds: Annotated[int, Field(ge=1, le=300)] = 5
+    export_cleanup_after_hours: Annotated[int, Field(ge=1, le=168)] = 24
+    export_min_free_bytes: Annotated[int, Field(ge=0)] = 536_870_912
+    export_min_free_ratio: Annotated[float, Field(ge=0.0, le=0.5)] = 0.05
+    export_max_selections: Annotated[int, Field(ge=1, le=1_000)] = 100
     log_level: Literal["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"] = "INFO"
     mcp_allowed_hosts: Annotated[tuple[str, ...], Field(min_length=1)]
     mcp_allowed_origins: tuple[str, ...] = ()
@@ -210,6 +222,13 @@ class Settings(BaseSettings):
             raise ValueError("provider retry initial delay cannot exceed maximum delay")
         if self.query_default_limit > self.query_max_limit:
             raise ValueError("query_default_limit cannot exceed query_max_limit")
+        if not (
+            self.export_arrow_batch_rows <= self.export_row_group_rows <= self.export_part_max_rows
+        ):
+            raise ValueError(
+                "export_arrow_batch_rows must not exceed "
+                "export_row_group_rows or export_part_max_rows"
+            )
         return self
 
 

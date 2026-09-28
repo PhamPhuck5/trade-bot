@@ -42,6 +42,18 @@ def test_settings_defaults_are_locked() -> None:
     assert settings.archive_monthly_publication_grace_days == 10
     assert settings.archive_verified_retry_ttl_hours == 24
     assert settings.archive_statistics_batch_rows == 500
+    assert settings.export_fetch_rows == 10_000
+    assert settings.export_arrow_batch_rows == 10_000
+    assert settings.export_row_group_rows == 50_000
+    assert settings.export_part_max_rows == 250_000
+    assert settings.export_heartbeat_seconds == 15
+    assert settings.export_claim_stale_seconds == 300
+    assert settings.export_max_attempts == 3
+    assert settings.export_retry_base_seconds == 5
+    assert settings.export_cleanup_after_hours == 24
+    assert settings.export_min_free_bytes == 536_870_912
+    assert settings.export_min_free_ratio == 0.05
+    assert settings.export_max_selections == 100
 
 
 @pytest.mark.parametrize("days", [0, 8])
@@ -192,3 +204,38 @@ def test_settings_repr_hides_secrets() -> None:
 
     assert "test-secret" not in representation
     assert "password" not in representation
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("export_fetch_rows", 99),
+        ("export_fetch_rows", 100_001),
+        ("export_arrow_batch_rows", 99),
+        ("export_row_group_rows", 999),
+        ("export_part_max_rows", 9_999),
+        ("export_heartbeat_seconds", 4),
+        ("export_claim_stale_seconds", 59),
+        ("export_max_attempts", 11),
+        ("export_retry_base_seconds", 301),
+        ("export_cleanup_after_hours", 169),
+        ("export_min_free_bytes", -1),
+        ("export_min_free_ratio", 0.51),
+        ("export_max_selections", 1001),
+    ],
+)
+def test_export_settings_are_bounded(field: str, value: int | float) -> None:
+    with pytest.raises(ValidationError):
+        valid_settings(**{field: value})
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"export_arrow_batch_rows": 20_000, "export_row_group_rows": 10_000},
+        {"export_row_group_rows": 300_000, "export_part_max_rows": 250_000},
+    ],
+)
+def test_export_writer_limits_must_be_monotonic(values: dict[str, int]) -> None:
+    with pytest.raises(ValidationError):
+        valid_settings(**values)
