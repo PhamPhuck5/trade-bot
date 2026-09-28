@@ -1,3 +1,4 @@
+import asyncio
 import os
 import time
 from collections.abc import AsyncIterator
@@ -29,9 +30,10 @@ from historian.domain.exports import (
     StagedArtifact,
     StatisticsExportSelection,
     TrainingExportRequest,
+    TrainingSplit,
 )
 from historian.domain.market import MarketType
-from historian.domain.query import MarketKey
+from historian.domain.query import CandleRecord, MarketKey
 from historian.domain.statistics import DurationCode
 from historian.exports.publication import ExportPublication
 from historian.exports.schemas import ExportSchemaRegistry
@@ -121,11 +123,15 @@ def candle_request() -> TrainingExportRequest:
     )
 
 
-def worker(harness: ExportHarness, jobs: ExportRepository | None = None) -> ExportWorker:
+def worker(
+    harness: ExportHarness,
+    jobs: ExportRepository | None = None,
+    data: ExportDataRepository | None = None,
+) -> ExportWorker:
     return ExportWorker(
         pool=harness.adapter,
         jobs=jobs or harness.jobs,
-        data=ExportDataRepository(),
+        data=data or ExportDataRepository(),
         publication=harness.publication,
         capabilities=harness.capabilities,
         schemas=ExportSchemaRegistry(),
@@ -215,7 +221,12 @@ async def test_worker_publishes_mixed_snapshot_with_known_gap(
             CandleExportSelection(ExportDataType.CANDLES, spot, 60),
             FundingExportSelection(ExportDataType.FUNDING, derivative),
             OpenInterestExportSelection(ExportDataType.OPEN_INTEREST, derivative, 60),
+            OpenInterestExportSelection(ExportDataType.OPEN_INTEREST, derivative, 300),
             StatisticsExportSelection(ExportDataType.MARKET_STATISTICS, spot, DurationCode.P1D, 1),
+        ),
+        (
+            TrainingSplit("train", start, start + timedelta(minutes=1)),
+            TrainingSplit("validation", start + timedelta(minutes=1), end),
         ),
     )
     pending = await harness.service.request_export(request)
@@ -234,6 +245,8 @@ async def test_worker_publishes_mixed_snapshot_with_known_gap(
         "market_statistics.v1",
     }
     assert len(manifest.artifacts) == 4
+    assert any(item.row_count == 0 and not item.artifact_ids for item in manifest.selections)
+    assert all("trades" not in item.relative_path for item in manifest.artifacts)
     assert any(item.gaps for item in manifest.selections)
     assert all(
         harness.publication.final_dir(pending.export_id).joinpath(item.relative_path).is_file()
@@ -341,6 +354,25 @@ class FailFirstPublicationRepository(ExportRepository):
         await super().publish_completed(connection, export_id, manifest, artifacts)
 
 
+class BlockingExportDataRepository(ExportDataRepository):
+    def __init__(self) -> None:
+        self.streaming = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def stream_candles(
+        self,
+        connection: asyncpg.Connection,
+        selection,
+        start: datetime,
+        end: datetime,
+        fetch_rows: int,
+    ) -> AsyncIterator[CandleRecord]:
+        async for row in super().stream_candles(connection, selection, start, end, fetch_rows):
+            yield row
+            self.streaming.set()
+            await self.release.wait()
+
+
 @pytest.mark.database
 @pytest.mark.asyncio
 async def test_restart_recovers_renamed_directory_with_original_snapshot(
@@ -373,6 +405,64 @@ async def test_restart_recovers_renamed_directory_with_original_snapshot(
     assert completed.manifest_summary is not None
     assert completed.manifest_summary.snapshot_started_at == manifest.snapshot_started_at
     assert manifest.artifacts == ()
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_worker_uses_one_snapshot_across_later_selection_mutation(
+    export_service: ExportHarness,
+) -> None:
+    harness = export_service
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    end = start + timedelta(minutes=2)
+    spot_id = await harness.pool.fetchval("SELECT id FROM instruments WHERE market_type='spot'")
+    derivative_id = await harness.pool.fetchval(
+        "SELECT id FROM instruments WHERE market_type='usd_m_perpetual'"
+    )
+    await harness.pool.execute(
+        "INSERT INTO market_candles(instrument_id,interval_seconds,open_time,close_time,"
+        "open,high,low,close,base_volume,is_closed,source,source_priority,received_time) "
+        "VALUES($1,60,$2::timestamptz,$2::timestamptz + interval '1 minute',"
+        "10,11,9,10,1,true,'exchange_archive',20,$2::timestamptz)",
+        spot_id,
+        start,
+    )
+    request = TrainingExportRequest(
+        1,
+        start,
+        end,
+        (
+            CandleExportSelection(
+                ExportDataType.CANDLES,
+                MarketKey("binance", MarketType.SPOT, "BTCUSDT"),
+                60,
+            ),
+            FundingExportSelection(
+                ExportDataType.FUNDING,
+                MarketKey("binance", MarketType.USD_M_PERPETUAL, "BTCUSDT"),
+            ),
+        ),
+    )
+    first = await harness.service.request_export(request)
+    blocking = BlockingExportDataRepository()
+    running = asyncio.create_task(worker(harness, data=blocking).run_once(datetime.now(UTC)))
+    await asyncio.wait_for(blocking.streaming.wait(), timeout=3)
+    await harness.pool.execute(
+        "INSERT INTO funding_rates(instrument_id,funding_time,funding_rate,source,received_time) "
+        "VALUES($1,$2::timestamptz,0.0001,'funding_rate_rest',$2::timestamptz)",
+        derivative_id,
+        start,
+    )
+    blocking.release.set()
+    assert await running == 1
+    first_manifest = await harness.service.get_manifest(first.export_id)
+    assert first_manifest.selections[1].row_count == 0
+
+    second = await harness.service.request_export(request)
+    assert await worker(harness).run_once(datetime.now(UTC)) == 1
+    second_manifest = await harness.service.get_manifest(second.export_id)
+    assert second_manifest.selections[1].row_count == 1
+    assert first_manifest.snapshot_started_at != second_manifest.snapshot_started_at
 
 
 @pytest.mark.database
