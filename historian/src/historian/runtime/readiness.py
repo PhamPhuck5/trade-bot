@@ -8,8 +8,11 @@ from datetime import UTC, datetime
 
 from historian.runtime.models import (
     DataHealthSnapshot,
+    OperationalHealthSnapshot,
     ReadinessSnapshot,
     StartupPhase,
+    StorageHealthSnapshot,
+    StreamHealthSnapshot,
     StreamPhase,
     StreamProgress,
     StreamRequirement,
@@ -59,6 +62,7 @@ class ReadinessRegistry:
         self._data_issues: dict[str, tuple[str, ...]] = {}
         self._hot_gaps: frozenset[str] = frozenset()
         self._storage_details: dict[str, object] = {}
+        self._ever_ready = False
         self._snapshot = ReadinessSnapshot(
             ready=False,
             startup_phase=StartupPhase.INITIALIZING,
@@ -168,6 +172,7 @@ class ReadinessRegistry:
                 required_streams_total=required_total,
                 optional_streams_failed=optional_failed,
             )
+            self._ever_ready = self._ever_ready or ready
             return self._snapshot
 
     def snapshot(self) -> ReadinessSnapshot:
@@ -196,6 +201,76 @@ class ReadinessRegistry:
                     ),
                 )
                 for key, requirement in sorted(self._requirements.items())
+            )
+
+    async def operational_snapshot(self) -> OperationalHealthSnapshot:
+        """Return a lock-consistent aggregate with no source identities or free text."""
+
+        async with self._lock:
+            readiness_blockers = [
+                reason or f"component_unhealthy:{name}"
+                for name, (required, healthy, reason) in self._components.items()
+                if required and not healthy
+            ]
+            stream_issues: list[str] = []
+            required_current = 0
+            required_total = 0
+            optional_current = 0
+            optional_total = 0
+
+            for key, requirement in self._requirements.items():
+                state = self._progress.get(key)
+                issue = _stream_issue(
+                    requirement,
+                    state,
+                    key in self._hot_gaps,
+                    self._snapshot.checked_at,
+                )
+                if requirement.required_for_ready:
+                    required_total += 1
+                    if issue is None:
+                        required_current += 1
+                    else:
+                        readiness_blockers.append(issue)
+                        if self._ever_ready:
+                            stream_issues.append(issue)
+                else:
+                    optional_total += 1
+                    if issue is None:
+                        optional_current += 1
+                    elif state is not None and state.phase in {
+                        StreamPhase.FAILED,
+                        StreamPhase.STALE,
+                        StreamPhase.STOPPED,
+                    }:
+                        stream_issues.append("optional_stream_failed")
+
+            unresolved_gaps = _unresolved_gap_count(self._storage_details.get("gaps"))
+            storage = StorageHealthSnapshot(
+                archive_disk_pressure=_strict_bool(
+                    self._storage_details.get("archive_disk_pressure")
+                ),
+                export_disk_pressure=_strict_bool(
+                    self._storage_details.get("export_disk_pressure")
+                ),
+                abandoned_export_directories=_nonnegative_int(
+                    self._storage_details.get("abandoned_export_directories")
+                ),
+            )
+            return OperationalHealthSnapshot(
+                readiness=self._snapshot,
+                ever_ready=self._ever_ready,
+                readiness_blockers=tuple(readiness_blockers),
+                stream_issues=tuple(stream_issues),
+                operational_issues=tuple(self._data_issues),
+                streams=StreamHealthSnapshot(
+                    required_current=required_current,
+                    required_total=required_total,
+                    optional_current=optional_current,
+                    optional_total=optional_total,
+                    unresolved_gaps=unresolved_gaps,
+                ),
+                storage=storage,
             )
 
     def data_health(self) -> DataHealthSnapshot:
@@ -285,3 +360,45 @@ class ReadinessRegistry:
             required_streams_total=self._snapshot.required_streams_total,
             optional_streams_failed=self._snapshot.optional_streams_failed,
         )
+
+
+def _stream_issue(
+    requirement: StreamRequirement,
+    progress: StreamProgress | None,
+    hot_gap: bool,
+    now: datetime,
+) -> str | None:
+    prefix = "required_stream" if requirement.required_for_ready else "optional_stream"
+    if progress is None or not progress.subscribed:
+        return f"{prefix}_not_subscribed"
+    if progress.phase in {StreamPhase.FAILED, StreamPhase.STOPPED}:
+        return f"{prefix}_failed"
+    if progress.phase is StreamPhase.STALE:
+        return f"{prefix}_stale"
+    if not progress.first_valid_persisted:
+        return f"{prefix}_has_no_persisted_data"
+    if not progress.catchup_complete:
+        return f"{prefix}_catching_up"
+    if hot_gap:
+        return f"{prefix}_hot_gap"
+    if not stream_is_current(requirement, progress, now):
+        return f"{prefix}_stale"
+    return None
+
+
+def _unresolved_gap_count(value: object) -> int:
+    if not isinstance(value, list):
+        return 0
+    return sum(
+        _nonnegative_int(item.get("count"))
+        for item in value
+        if isinstance(item, dict) and item.get("reason_code") == "unresolved_gap"
+    )
+
+
+def _nonnegative_int(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _strict_bool(value: object) -> bool:
+    return value if isinstance(value, bool) else False
