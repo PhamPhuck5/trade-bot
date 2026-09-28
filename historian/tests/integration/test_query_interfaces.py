@@ -60,7 +60,7 @@ from historian.ingestion.base import StreamBinding
 from historian.repositories.queries import QueryRepository, ResolvedInstrument
 from historian.runtime.bindings import ResolvedBindingCatalog
 from historian.runtime.models import StreamPhase, StreamProgress, StreamRequirement
-from historian.runtime.providers import ProviderRegistry
+from historian.runtime.providers import ProviderRegistry, ProviderTransientError
 from historian.runtime.readiness import ReadinessRegistry, StreamStateSnapshot
 from historian.services.cursors import CursorCodec, encode_cursor_time, query_fingerprint
 from historian.services.queries import MarketDataService, MarketQueryService
@@ -1689,29 +1689,212 @@ async def test_optional_unavailable_provider_does_not_hide_configured_freshness_
     assert records["candle"]["reason_codes"] == ["provider_unavailable"]
 
 
+@pytest.mark.database
 @pytest.mark.asyncio
-async def test_binding_catalog_publishes_only_one_complete_immutable_snapshot() -> None:
+async def test_optional_binding_resolution_retries_without_blocking_ready_queries(
+    tmp_path: Path,
+) -> None:
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    import asyncpg
+
+    connection = await asyncpg.connect(dsn)
+    try:
+        await connection.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+    finally:
+        await connection.close()
+    provider_path = tmp_path / "providers.json"
+    provider_path.write_text(
+        json.dumps(
+            {
+                "config_version": 1,
+                "providers": [
+                    {
+                        "id": "fake_required",
+                        "adapter": "fake",
+                        "enabled": True,
+                        "required_for_ready": True,
+                        "environment": "test",
+                        "disconnect_grace_seconds": 5,
+                        "credential_env": {},
+                        "markets": [
+                            {
+                                "type": "spot",
+                                "symbols": ["BTCUSDT"],
+                                "feeds": {
+                                    "agg_trade": {
+                                        "enabled": True,
+                                        "required_for_ready": True,
+                                        "max_lag_seconds": 30,
+                                        "poll_seconds": None,
+                                    }
+                                },
+                            }
+                        ],
+                    },
+                    {
+                        "id": "fake_optional",
+                        "adapter": "fake",
+                        "enabled": True,
+                        "required_for_ready": False,
+                        "environment": "test",
+                        "disconnect_grace_seconds": 5,
+                        "credential_env": {},
+                        "markets": [
+                            {
+                                "type": "spot",
+                                "symbols": ["BTCUSDT"],
+                                "feeds": {
+                                    "candle": {
+                                        "enabled": True,
+                                        "required_for_ready": False,
+                                        "max_lag_seconds": 30,
+                                        "poll_seconds": None,
+                                    }
+                                },
+                            }
+                        ],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    optional_resolution_allowed = asyncio.Event()
+
+    class RecoveringOptionalProvider(FakeProvider):
+        resolve_calls: int
+
+        async def resolve_bindings(self) -> tuple[StreamBinding, ...]:
+            self.resolve_calls += 1
+            if self.resolve_calls == 1:
+                raise ProviderTransientError("metadata_temporarily_unavailable")
+            await optional_resolution_allowed.wait()
+            return await super().resolve_bindings()
+
+    frontier = datetime.now(UTC)
+    required = FakeProvider(
+        provider_id="fake_required", frontier=frontier, feed_type=FeedType.AGG_TRADE
+    )
+    optional = RecoveringOptionalProvider(
+        provider_id="fake_optional",
+        frontier=frontier,
+        feed_type=FeedType.CANDLE,
+        required_for_ready=False,
+    )
+    optional.resolve_calls = 0
+    providers = {"fake_required": required, "fake_optional": optional}
+    registry = ProviderRegistry()
+    registry.register("fake", lambda spec, _credentials: providers[spec.id])
+    settings = Settings.model_validate(
+        {
+            "database_url": dsn,
+            "api_key": "route-secret",
+            "provider_config_path": provider_path,
+            "readiness_recovery_stable_seconds": 0,
+            "provider_retry_initial_seconds": 1,
+            "provider_retry_max_seconds": 1,
+            "mcp_allowed_hosts": ["testserver"],
+        }
+    )
+    app = create_app(settings=settings, provider_registry=registry)
+
+    async with app.router.lifespan_context(app):
+        for _ in range(300):
+            if app.state.readiness.snapshot().ready and optional.resolve_calls >= 2:
+                break
+            await asyncio.sleep(0.01)
+        assert app.state.readiness.snapshot().ready is True
+        assert optional.resolve_calls >= 2
+        assert app.state.supervisor.critical_failure is None
+        assert {binding.feed_type for binding in app.state.binding_catalog.values()} == {
+            FeedType.AGG_TRADE
+        }
+
+        async with app.state.database.acquire() as db:
+            instrument_id = await db.fetchval(
+                "INSERT INTO instruments(exchange,market_type,symbol,exchange_symbol,"
+                "base_asset,quote_asset,status) VALUES('fake','spot','BTCUSDT','BTCUSDT',"
+                "'BTC','USDT','TRADING') RETURNING id"
+            )
+            assert instrument_id == 1
+            await db.execute(
+                "INSERT INTO market_trades(instrument_id,event_time,native_aggregate_id,price,"
+                "quantity,quote_quantity,buyer_is_maker,source,received_time) "
+                "VALUES(1,$1,1,123.450000000000000000,1,123.45,false,'websocket',$1)",
+                frontier,
+            )
+            await db.execute(
+                "INSERT INTO raw_trade_retention_state(instrument_id,retained_from) VALUES(1,$1)",
+                frontier - timedelta(hours=1),
+            )
+        start = (frontier - timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
+        end = (frontier + timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
+        key = "exchange=fake&market_type=spot&symbol=BTCUSDT"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            trades = await client.get(f"/v1/trades?{key}&start={start}&end={end}", headers=AUTH)
+            assert trades.status_code == 200
+            assert trades.json()["data"][0]["price"] == "123.450000000000000000"
+
+            optional_resolution_allowed.set()
+            for _ in range(300):
+                if {binding.feed_type for binding in app.state.binding_catalog.values()} == {
+                    FeedType.AGG_TRADE,
+                    FeedType.CANDLE,
+                }:
+                    break
+                await asyncio.sleep(0.01)
+            freshness = await client.get(f"/v1/data/freshness?{key}", headers=AUTH)
+
+    assert freshness.status_code == 200
+    assert {item["feed_type"] for item in freshness.json()["data"]} == {
+        "agg_trade",
+        "candle",
+    }
+
+
+@pytest.mark.asyncio
+async def test_binding_catalog_atomically_adds_complete_provider_snapshots() -> None:
     first, _ = _binding(FeedType.AGG_TRADE)
     second, _ = _binding(FeedType.CANDLE)
+    third, _ = _binding(FeedType.FUNDING)
     catalog = ResolvedBindingCatalog()
     await catalog.configure(
         {
-            "trade-provider": frozenset({first.requirement.stream_key}),
-            "candle-provider": frozenset({second.requirement.stream_key}),
+            "market-provider": frozenset(
+                {first.requirement.stream_key, second.requirement.stream_key}
+            ),
+            "funding-provider": frozenset({third.requirement.stream_key}),
         }
     )
 
-    await catalog.publish("trade-provider", (first,))
+    with pytest.raises(ValueError, match="resolved_binding_provider_mismatch"):
+        await catalog.publish("market-provider", (first,))
     assert catalog.snapshot() == {}
-    await catalog.publish("candle-provider", (second,))
-    snapshot = catalog.snapshot()
+    await catalog.publish("market-provider", (first, second))
+    market_snapshot = catalog.snapshot()
 
-    assert tuple(snapshot) == tuple(
+    assert tuple(market_snapshot) == tuple(
         sorted((first.requirement.stream_key, second.requirement.stream_key))
     )
     with pytest.raises(TypeError):
-        snapshot[first.requirement.stream_key] = second  # type: ignore[index]
-    await catalog.publish("trade-provider", (first,))
-    assert catalog.snapshot() is snapshot
+        market_snapshot[first.requirement.stream_key] = second  # type: ignore[index]
+    await catalog.publish("funding-provider", (third,))
+    complete_snapshot = catalog.snapshot()
+    assert tuple(complete_snapshot) == tuple(
+        sorted(
+            (
+                first.requirement.stream_key,
+                second.requirement.stream_key,
+                third.requirement.stream_key,
+            )
+        )
+    )
+    assert market_snapshot is not complete_snapshot
+    await catalog.publish("market-provider", (first, second))
+    assert catalog.snapshot() is complete_snapshot
     with pytest.raises(ValueError, match="resolved_binding_snapshot_changed"):
-        await catalog.publish("trade-provider", (replace(first, instrument_id=999),))
+        await catalog.publish("market-provider", (replace(first, instrument_id=999), second))

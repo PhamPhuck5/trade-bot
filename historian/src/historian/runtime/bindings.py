@@ -10,7 +10,7 @@ from historian.ingestion.base import StreamBinding
 
 
 class ResolvedBindingCatalog(Mapping[str, StreamBinding]):
-    """Expose no partial state, then publish one immutable complete snapshot."""
+    """Atomically add complete immutable provider binding snapshots."""
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
@@ -48,8 +48,6 @@ class ResolvedBindingCatalog(Mapping[str, StreamBinding]):
                     raise ValueError("resolved_binding_snapshot_changed")
                 return
             self._by_provider[provider_id] = ordered
-            if set(self._by_provider) != set(self._expected):
-                return
             all_bindings = sorted(
                 (
                     binding

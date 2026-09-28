@@ -46,3 +46,10 @@
 - Binance caches its one resolved binding tuple and reuses it for every live reconnect. Live sessions still republish through the catalog as an identity check, so a changed instrument ID/topology requires a process restart rather than mutating query state.
 - Added a DB-backed lifecycle regression with one required current provider and one optional provider whose live session always fails. The app becomes ready from the required stream while `/v1/data/freshness` still returns both configured bindings and reports the optional candle feed as non-current with `provider_unavailable`.
 - Review-round verification: focused query/lifecycle/startup suite `71 passed`; full DB-backed suite `767 passed in 69.79s`; Ruff format/check and strict mypy remain clean (`88` source files).
+
+## Review round 3
+
+- Moved canonical binding resolution into each provider's existing retry/backoff loop. A transient metadata-resolution failure now marks only that provider unavailable and cannot terminate the critical startup coordinator or prevent independent required providers from reaching readiness.
+- Changed `ResolvedBindingCatalog` publication from an all-provider barrier to monotonic provider additions. Each provider must still publish its entire configured key set in one call; accepted provider snapshots are immutable, cannot be removed or rebound, and produce a new read-only aggregate snapshot atomically. Identical live-session republishes remain no-ops.
+- Added a DB-backed lifecycle regression where required trade ingestion becomes ready and serves a real repository query while optional metadata resolution is failing. The optional binding is absent until canonical resolution recovers, then appears in the same shared `MarketDataService` without restart. Expanded the catalog regression to reject partial provider publication and verify atomic immutable additions.
+- Review-round verification: focused query/lifecycle/startup suite `72 passed`; full DB-backed suite `768 passed in 65.92s`; Ruff format/check and strict mypy remain clean (`88` source files).
