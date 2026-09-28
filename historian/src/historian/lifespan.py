@@ -8,6 +8,7 @@ import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from types import TracebackType
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI
 
@@ -144,8 +145,11 @@ def create_lifespan(
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        configure_logging(settings.log_level)
         configuration = load_provider_configuration(settings.provider_config_path)
+        configure_logging(
+            settings.log_level,
+            secrets=_configured_secrets(settings, configuration),
+        )
         readiness = app.state.readiness
         database = Database(
             settings.database_url.get_secret_value(),
@@ -153,7 +157,7 @@ def create_lifespan(
             max_size=settings.db_pool_max_size,
             command_timeout=settings.db_command_timeout_seconds,
         )
-        supervisor = Supervisor()
+        supervisor = Supervisor(health=readiness)
         shutdown_deadline: float | None = None
         exit_callbacks: list[AsyncExit] = []
         exit_details: ExitDetails = (None, None, None)
@@ -225,7 +229,12 @@ def create_lifespan(
             await readiness.set_component("supervisor", healthy=True)
             for name, work, interval in background_jobs_factory(database, configuration, readiness):
                 supervisor.create_periodic_task(
-                    work, name=name, interval=interval, health=readiness
+                    work,
+                    name=name,
+                    interval=interval,
+                    health=readiness,
+                    retry_initial=settings.provider_retry_initial_seconds,
+                    retry_max=settings.provider_retry_max_seconds,
                 )
             coordinator = StartupCoordinator(
                 providers,
@@ -295,3 +304,22 @@ def create_lifespan(
                 raise
 
     return lifespan
+
+
+def _configured_secrets(
+    settings: Settings, configuration: ProviderConfiguration
+) -> tuple[str, ...]:
+    database_url = settings.database_url.get_secret_value()
+    database_password = urlsplit(database_url).password
+    values = {
+        settings.api_key.get_secret_value(),
+        database_url,
+        *(
+            secret.get_secret_value()
+            for credentials in configuration.credentials.values()
+            for secret in credentials.values.values()
+        ),
+    }
+    if database_password:
+        values.add(database_password)
+    return tuple(sorted((value for value in values if value), key=len, reverse=True))

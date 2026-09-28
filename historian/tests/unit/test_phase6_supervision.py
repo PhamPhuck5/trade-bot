@@ -24,7 +24,13 @@ async def test_periodic_worker_restarts_after_failure_and_cancels_cleanly() -> N
             raise RuntimeError("https://upstream?token=secret")
         recovered.set()
 
-    supervisor.create_periodic_task(work, name="archive", interval=0.01, health=registry)
+    supervisor.create_periodic_task(
+        work,
+        name="archive",
+        interval=0.01,
+        health=registry,
+        classify_retryable=lambda _error: True,
+    )
     async with asyncio.timeout(1):
         await attempted.wait()
         assert registry.data_health().status == "degraded"

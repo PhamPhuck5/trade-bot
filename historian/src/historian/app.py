@@ -51,8 +51,10 @@ from historian.repositories.queries import QueryRepository
 from historian.repositories.statistics import StatisticsRepository
 from historian.repositories.trades import TradeBatchWriter, TradeRepository
 from historian.runtime.bindings import ResolvedBindingCatalog
+from historian.runtime.models import WorkerHealthSnapshot
 from historian.runtime.providers import ProviderConfiguration, ProviderRegistry
 from historian.runtime.readiness import ReadinessRegistry
+from historian.runtime.supervisor import Supervisor
 from historian.runtime.trade_runtime import Phase6TradeRuntime
 from historian.services.cursors import CursorCodec
 from historian.services.exports import TrainingExportService
@@ -285,7 +287,16 @@ def create_app(
     app.state.export_service = export_service
     app.state.mcp_context = mcp_context
     app.state.binding_catalog = binding_catalog
-    app.include_router(create_health_router(readiness))
+
+    def worker_health() -> WorkerHealthSnapshot:
+        supervisor = getattr(app.state, "supervisor", None)
+        return (
+            supervisor.health_snapshot()
+            if isinstance(supervisor, Supervisor)
+            else WorkerHealthSnapshot()
+        )
+
+    app.include_router(create_health_router(readiness, worker_health))
     app.include_router(create_v1_router())
     mount_mcp(app, mounted_mcp)
     app.state.mcp = mounted_mcp
