@@ -7,6 +7,7 @@ import logging
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import datetime
 from types import TracebackType
 from urllib.parse import urlsplit
 
@@ -142,6 +143,7 @@ def create_lifespan(
     mounted_mcp: MountedMCP,
     background_jobs_factory: BackgroundJobsFactory,
     binding_catalog: ResolvedBindingCatalog,
+    clock: Callable[[], datetime] | None = None,
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -243,6 +245,7 @@ def create_lifespan(
                 retry_max_seconds=settings.provider_retry_max_seconds,
                 progress_log_interval_seconds=(settings.startup_progress_log_interval_seconds),
                 binding_catalog=binding_catalog,
+                clock=clock,
             )
             supervisor.create_task(coordinator.run(), name="startup-coordinator", critical=True)
             yield

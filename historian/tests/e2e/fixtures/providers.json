@@ -1,0 +1,49 @@
+{
+  "config_version": 1,
+  "api_only": false,
+  "providers": [
+    {
+      "id": "e2e_primary",
+      "adapter": "e2e",
+      "enabled": true,
+      "required_for_ready": true,
+      "environment": "test",
+      "disconnect_grace_seconds": 5,
+      "credential_env": {
+        "control_token": "HISTORIAN_E2E_CONTROL_TOKEN"
+      },
+      "markets": [
+        {
+          "type": "usd_m_perpetual",
+          "symbols": ["BTCUSDT"],
+          "feeds": {
+            "agg_trade": {
+              "enabled": true,
+              "required_for_ready": true,
+              "max_lag_seconds": 30,
+              "poll_seconds": null
+            },
+            "candle": {
+              "enabled": true,
+              "required_for_ready": false,
+              "max_lag_seconds": 150,
+              "poll_seconds": null
+            },
+            "funding": {
+              "enabled": true,
+              "required_for_ready": false,
+              "max_lag_seconds": 32400,
+              "poll_seconds": 300
+            },
+            "open_interest": {
+              "enabled": true,
+              "required_for_ready": false,
+              "max_lag_seconds": 180,
+              "poll_seconds": 60
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

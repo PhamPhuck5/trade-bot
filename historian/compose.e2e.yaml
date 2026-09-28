@@ -1,0 +1,11 @@
+services:
+  historian:
+    build:
+      context: .
+      target: e2e-runtime
+    environment:
+      HISTORIAN_PROVIDERS_FILE: /app/tests/e2e/fixtures/providers.json
+      HISTORIAN_E2E_CONTROL_TOKEN: ${HISTORIAN_E2E_CONTROL_TOKEN:?set HISTORIAN_E2E_CONTROL_TOKEN}
+      HISTORIAN_READINESS_RECOVERY_STABLE_SECONDS: 0
+    ports:
+      - "127.0.0.1:${HISTORIAN_E2E_API_PORT:-18000}:8000"

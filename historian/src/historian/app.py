@@ -123,6 +123,7 @@ def create_app(
     background_jobs_factory: BackgroundJobsFactory | None = None,
     market_data_service: MarketDataService | None = None,
     export_service: TrainingExportService | None = None,
+    runtime_clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
     if provider_registry is not None and provider_composition is not None:
         raise ValueError("provider_registry_and_composition_are_mutually_exclusive")
@@ -278,6 +279,7 @@ def create_app(
             mounted_mcp=mounted_mcp,
             background_jobs_factory=application_background_jobs,
             binding_catalog=binding_catalog,
+            clock=runtime_clock,
         ),
     )
     app.state.settings = resolved_settings
