@@ -1,0 +1,56 @@
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from historian.domain.errors import ExportStorageUnavailableError
+from historian.domain.exports import ExportManifest, SoftwareVersions, TrainingExportRequest
+from historian.exports.manifest import decode_manifest, encode_manifest
+from historian.exports.publication import ExportPublication, resolve_under
+
+
+def manifest() -> ExportManifest:
+    export_id = uuid4()
+    request = TrainingExportRequest(
+        1, datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 2, 1, tzinfo=UTC), ()
+    )
+    return ExportManifest(
+        1,
+        export_id,
+        request,
+        datetime(2024, 2, 2, tzinfo=UTC),
+        request.end,
+        SoftwareVersions("1", "17", "2", "23"),
+        (),
+        (),
+        (),
+        (),
+        (),
+        (),
+    )
+
+
+def test_manifest_codec_is_byte_canonical_and_round_trips() -> None:
+    value = manifest()
+    encoded = encode_manifest(value)
+    assert encoded == encode_manifest(value)
+    assert decode_manifest(encoded) == value
+    assert b'"version":1' in encoded
+
+
+def test_resolve_under_rejects_escape(tmp_path: Path) -> None:
+    tmp_path.mkdir(exist_ok=True)
+    with pytest.raises(ExportStorageUnavailableError):
+        resolve_under(tmp_path, Path("../escape"))
+
+
+def test_publication_atomically_moves_staging_and_recovers(tmp_path: Path) -> None:
+    value = manifest()
+    publication = ExportPublication(tmp_path)
+    staging = publication.prepare(value.export_id)
+    publication.write_manifest(value)
+    assert staging.exists()
+    final = publication.publish(value.export_id)
+    assert final == tmp_path / str(value.export_id)
+    assert publication.recover(value.export_id, value.request) == value
