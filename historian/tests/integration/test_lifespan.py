@@ -336,3 +336,101 @@ async def test_app_shutdown_bounds_stuck_rest_and_mcp_queries(
             await asyncio.gather(request_task, return_exceptions=True)
         if not lifespan_exited:
             await lifespan.__aexit__(None, None, None)
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_mode", ["stuck", "slow"])
+async def test_runtime_teardown_shares_deadline_and_resumes_remaining_contexts(
+    exit_mode: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    reset = await asyncpg.connect(dsn)
+    try:
+        await reset.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+    finally:
+        await reset.close()
+
+    canceled = asyncio.Event()
+    events: list[str] = []
+    never = asyncio.Event()
+
+    class HangingContext:
+        async def __aenter__(self) -> object:
+            events.append("hanging_enter")
+            return self
+
+        async def __aexit__(self, *_exc: object) -> bool:
+            events.append("hanging_exit")
+            try:
+                if exit_mode == "stuck":
+                    await never.wait()
+                else:
+                    await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                canceled.set()
+                raise
+            return False
+
+    class FollowingContext:
+        async def __aenter__(self) -> object:
+            events.append("following_enter")
+            return self
+
+        async def __aexit__(self, *_exc: object) -> bool:
+            events.append("following_exit")
+            return False
+
+    provider = FakeProvider(frontier=datetime.now(UTC))
+    registry = ProviderRegistry()
+    registry.register("fake", lambda _spec, _credentials: provider)
+    settings = Settings.model_validate(
+        {
+            "database_url": dsn,
+            "api_key": "runtime-exit-test-secret",
+            "provider_config_path": Path(__file__).parents[1] / "fixtures" / "providers.json",
+            "mcp_allowed_hosts": ["testserver"],
+            "readiness_recovery_stable_seconds": 0,
+            "shutdown_timeout_seconds": 1,
+        }
+    )
+    app = create_app(
+        settings=settings,
+        provider_registry=registry,
+        runtime_contexts=(FollowingContext, HangingContext),
+    )
+    original_close = Database.close
+    close_grace_periods: list[float | None] = []
+
+    async def tracked_close(database: Database, *, grace_period: float | None = None) -> None:
+        events.append("database_close")
+        close_grace_periods.append(grace_period)
+        await original_close(database, grace_period=grace_period)
+
+    monkeypatch.setattr(Database, "close", tracked_close)
+    lifespan = app.router.lifespan_context(app)
+    await lifespan.__aenter__()
+    began = asyncio.get_running_loop().time()
+    async with asyncio.timeout(2):
+        await lifespan.__aexit__(None, None, None)
+    elapsed = asyncio.get_running_loop().time() - began
+
+    assert elapsed < 1.5
+    assert canceled.is_set()
+    assert events.index("hanging_exit") < events.index("following_exit")
+    assert events.index("following_exit") < events.index("database_close")
+    assert events.count("hanging_exit") == 1
+    assert events.count("following_exit") == 1
+    assert events.count("database_close") == 1
+    assert len(close_grace_periods) == 1
+    assert close_grace_periods[0] is not None and close_grace_periods[0] <= 0.05
+    assert await app.state.database.is_available() is False
+    log_output = capsys.readouterr().err
+    assert "runtime_context_teardown_timeout" in log_output
+    assert "StreamableHTTP session manager shutting down" in log_output
+    assert "runtime-exit-test-secret" not in log_output
+    assert "phase7-test-only" not in log_output

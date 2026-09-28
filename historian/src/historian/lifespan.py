@@ -60,11 +60,34 @@ def create_lifespan(
         )
         supervisor = Supervisor()
         shutdown_deadline: float | None = None
+        stack = AsyncExitStack()
+        stack_entered = False
 
         def shutdown_time_left() -> float:
             if shutdown_deadline is None:
                 return float(settings.shutdown_timeout_seconds)
             return max(0.0, shutdown_deadline - asyncio.get_running_loop().time())
+
+        async def close_runtime_stack() -> None:
+            try:
+                async with asyncio.timeout(shutdown_time_left()):
+                    await stack.aclose()
+            except TimeoutError:
+                logger.warning(
+                    "runtime context teardown timed out",
+                    extra={"event": "runtime_context_teardown_timeout"},
+                )
+                # AsyncExitStack removes each callback before awaiting it. After cancellation,
+                # another bounded close resumes the remaining LIFO callbacks without retrying
+                # the callback that exceeded the shared deadline.
+                try:
+                    async with asyncio.timeout(shutdown_time_left()):
+                        await stack.aclose()
+                except TimeoutError:
+                    logger.warning(
+                        "remaining runtime context teardown exceeded shutdown deadline",
+                        extra={"event": "runtime_context_teardown_timeout"},
+                    )
 
         app.state.database = database
         app.state.supervisor = supervisor
@@ -116,41 +139,28 @@ def create_lifespan(
                 }
             )
 
-            async with AsyncExitStack() as stack:
-                await stack.enter_async_context(mounted_mcp.server.session_manager.run())
-                await readiness.set_component("mcp_runtime", healthy=True)
-                for context_factory in runtime_contexts:
-                    await stack.enter_async_context(context_factory())
-                await supervisor.start()
-                await readiness.set_component("supervisor", healthy=True)
-                for name, work, interval in background_jobs_factory(
-                    database, configuration, readiness
-                ):
-                    supervisor.create_periodic_task(
-                        work, name=name, interval=interval, health=readiness
-                    )
-                coordinator = StartupCoordinator(
-                    providers,
-                    readiness,
-                    retry_initial_seconds=settings.provider_retry_initial_seconds,
-                    retry_max_seconds=settings.provider_retry_max_seconds,
-                    progress_log_interval_seconds=(settings.startup_progress_log_interval_seconds),
-                    binding_catalog=binding_catalog,
+            await stack.__aenter__()
+            stack_entered = True
+            await stack.enter_async_context(mounted_mcp.server.session_manager.run())
+            await readiness.set_component("mcp_runtime", healthy=True)
+            for context_factory in runtime_contexts:
+                await stack.enter_async_context(context_factory())
+            await supervisor.start()
+            await readiness.set_component("supervisor", healthy=True)
+            for name, work, interval in background_jobs_factory(database, configuration, readiness):
+                supervisor.create_periodic_task(
+                    work, name=name, interval=interval, health=readiness
                 )
-                supervisor.create_task(coordinator.run(), name="startup-coordinator", critical=True)
-                try:
-                    yield
-                finally:
-                    shutdown_deadline = (
-                        asyncio.get_running_loop().time() + settings.shutdown_timeout_seconds
-                    )
-                    await readiness.set_component(
-                        "mcp_runtime", healthy=False, reason_code="runtime_stopping"
-                    )
-                    await readiness.set_component(
-                        "supervisor", healthy=False, reason_code="runtime_stopping"
-                    )
-                    await supervisor.stop(timeout=shutdown_time_left())
+            coordinator = StartupCoordinator(
+                providers,
+                readiness,
+                retry_initial_seconds=settings.provider_retry_initial_seconds,
+                retry_max_seconds=settings.provider_retry_max_seconds,
+                progress_log_interval_seconds=(settings.startup_progress_log_interval_seconds),
+                binding_catalog=binding_catalog,
+            )
+            supervisor.create_task(coordinator.run(), name="startup-coordinator", critical=True)
+            yield
         except BaseException:
             await readiness.set_startup_phase(StartupPhase.FAILED)
             raise
@@ -167,8 +177,17 @@ def create_lifespan(
             await readiness.set_component(
                 "supervisor", healthy=False, reason_code="runtime_stopping"
             )
-            await supervisor.stop(timeout=shutdown_time_left())
-            await database.close(grace_period=shutdown_time_left())
+            try:
+                await supervisor.stop(timeout=shutdown_time_left())
+            finally:
+                try:
+                    if stack_entered:
+                        try:
+                            await close_runtime_stack()
+                        finally:
+                            stack_entered = False
+                finally:
+                    await database.close(grace_period=shutdown_time_left())
             logger.info(
                 "startup shutdown completed",
                 extra={"event": "startup_shutdown_completed", "startup_phase": "stopping"},
