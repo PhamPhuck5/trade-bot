@@ -140,9 +140,64 @@ closed-world, read-only, idempotent annotations from the Task-07 implementation.
 ## Files changed by Task 8
 
 - `historian/src/historian/mcp/tools/market.py` — minimal structured unexpected-error fix.
+- `historian/src/historian/lifespan.py` — bounded LIFO unwind and exception-state preservation.
 - `historian/tests/integration/test_transport_parity.py`
 - `historian/tests/integration/test_query_interfaces.py`
 - `historian/tests/integration/test_lifespan.py`
 - `.superpowers/sdd/08_QUERY_INTERFACES/task-8-report.md`
 
 User-owned dirty documentation and unrelated files were not edited or staged.
+
+## Review round 4: preserve the complete teardown exception state
+
+The earlier verification counts above describe the prior review revision. This follow-up
+retains the single absolute shutdown deadline and exits each runtime/MCP context in the
+same task that entered it, while preserving replacement exceptions across every cleanup stage.
+
+- Replacements splice the active exception into `__context__`, retain pre-existing intermediate
+  context, and guard against creating context cycles. Readiness, supervisor, runtime exits and
+  database-close failures use the same operation.
+- The ambient Python exception is captured with `sys.exception()` and remains fixed throughout
+  unwinding. Suppression clears the logical exception, not the ambient frame. This prevents a
+  later exit failure from resurrecting an already-suppressed body error.
+- Each outer exit receives the current exception type, object and traceback, including a
+  traceback deliberately changed by an earlier exit. The final raise restores the saved context
+  so Python cannot overwrite the carefully assembled chain with the original body exception.
+- Failure while publishing readiness STOPPING no longer skips `Supervisor.stop`. Runtime/MCP
+  exits and the database close/terminate path still run after a cleanup failure.
+- Added real-app regressions for normal-exit and body-error replacement chains, suppression
+  followed by replacement, traceback mutation, readiness/supervisor/database failures,
+  replacement of cancellation, and startup-enter failure with or without a second cleanup
+  failure. Existing multi-stuck-exit, active REST/MCP request, DB termination, and unsuppressed
+  cancellation tests continue to pass.
+
+RED/GREEN evidence from this revision:
+
+1. `suppress_then_replace` failed because the new error still referenced the suppressed body;
+   it passes with the fixed ambient context and suppression handling.
+2. Readiness STOPPING failure left one supervised task alive; it passes with independent
+   supervisor cleanup.
+3. `traceback_change` failed because an outer exit received the stale traceback; it passes
+   after refreshing the triple before every exit.
+
+Final verification, exit code 0 for every command, from `historian/` with the same isolated
+Timescale test DB on port 55437:
+
+- `uv run --offline pytest -q` — **831 passed in 97.74 seconds**. This final run includes all
+  Phase-08 unit, query/index/transport, MCP/auth, lifespan/startup gates and Phase-01–07
+  regressions after the last code change.
+- Earlier focused gates in this revision: Phase-08 units **139 passed**; combined query,
+  transport, MCP/auth and lifespan/startup gates **147 passed** before adding the final
+  traceback regression; that additional regression passed separately and in the final suite.
+- `uv run --offline ruff format --check .` — 159 files already formatted.
+- `uv run --offline ruff check .` — all checks passed.
+- `uv run --offline mypy src` — no issues in 90 source files.
+- `git diff --check -- historian/src/historian/lifespan.py historian/tests/integration/test_lifespan.py`
+  — clean.
+
+Intentional semantic details relative to CPython 3.13 `AsyncExitStack`: the same ambient-context
+splice and final-raise preservation are used, but when there is no ambient exception we still
+link successive cleanup failures instead of discarding the previous one. A cycle guard also
+avoids introducing a loop if an exit reuses an exception already in the chain. Deadline-owned
+timeouts remain sanitized log events, as in the prior accepted revision; ordinary replacement
+errors and unsuppressed external cancellation continue to propagate.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from types import TracebackType
@@ -42,15 +43,65 @@ AsyncExit = Callable[
 ]
 
 
+def _exception_chain_contains(start: BaseException | None, target: BaseException) -> bool:
+    seen: set[int] = set()
+    current = start
+    while current is not None and id(current) not in seen:
+        if current is target:
+            return True
+        seen.add(id(current))
+        current = current.__context__
+    return False
+
+
+def _fix_exception_context(
+    new_error: BaseException,
+    old_error: BaseException | None,
+    frame_exception: BaseException | None,
+) -> None:
+    """Link a replacement error like AsyncExitStack, without creating context cycles."""
+    current = new_error
+    seen: set[int] = set()
+    while True:
+        if current is old_error:
+            return
+        context = current.__context__
+        if context is old_error:
+            return
+        if context is None:
+            break
+        if context is frame_exception:
+            break
+        if context is current or id(context) in seen:
+            return
+        seen.add(id(context))
+        current = context
+    if _exception_chain_contains(old_error, current):
+        return
+    current.__context__ = old_error
+
+
+def _replace_exception(
+    details: ExitDetails,
+    new_error: BaseException,
+    frame_exception: BaseException | None,
+) -> ExitDetails:
+    _fix_exception_context(new_error, details[1], frame_exception)
+    return type(new_error), new_error, new_error.__traceback__
+
+
 async def _unwind_contexts(
     callbacks: list[AsyncExit],
     details: ExitDetails,
     *,
     deadline: float,
+    frame_exception: BaseException | None,
 ) -> ExitDetails:
     """Run each entered context's exit in LIFO order within one absolute deadline."""
     loop = asyncio.get_running_loop()
     while callbacks:
+        if (error := details[1]) is not None:
+            details = (type(error), error, error.__traceback__)
         callback = callbacks.pop()
         remaining = max(0.0, deadline - loop.time())
         timeout = asyncio.timeout(remaining)
@@ -64,11 +115,11 @@ async def _unwind_contexts(
                     extra={"event": "runtime_context_teardown_timeout"},
                 )
             else:
-                details = (type(error), error, error.__traceback__)
+                details = _replace_exception(details, error, frame_exception)
         except asyncio.CancelledError as cancellation:
-            details = (asyncio.CancelledError, cancellation, cancellation.__traceback__)
+            details = _replace_exception(details, cancellation, frame_exception)
         except BaseException as error:
-            details = (type(error), error, error.__traceback__)
+            details = _replace_exception(details, error, frame_exception)
         else:
             if timeout.expired():
                 logger.warning(
@@ -195,8 +246,12 @@ def create_lifespan(
             try:
                 await readiness.set_startup_phase(StartupPhase.FAILED)
             except BaseException as phase_error:
-                exit_details = (type(phase_error), phase_error, phase_error.__traceback__)
+                exit_details = _replace_exception(exit_details, phase_error, error)
         finally:
+            # Python keeps the caller's exception active even after a callback
+            # suppresses it. Splice this fixed ambient context out of new errors,
+            # as AsyncExitStack does, rather than treating it as the active error.
+            frame_exception = sys.exception()
             if shutdown_deadline is None:
                 shutdown_deadline = (
                     asyncio.get_running_loop().time() + settings.shutdown_timeout_seconds
@@ -210,23 +265,33 @@ def create_lifespan(
                 await readiness.set_component(
                     "supervisor", healthy=False, reason_code="runtime_stopping"
                 )
+            except BaseException as readiness_error:
+                exit_details = _replace_exception(exit_details, readiness_error, frame_exception)
+            try:
                 await supervisor.stop(timeout=shutdown_time_left())
             except BaseException as stop_error:
-                exit_details = (type(stop_error), stop_error, stop_error.__traceback__)
+                exit_details = _replace_exception(exit_details, stop_error, frame_exception)
             exit_details = await _unwind_contexts(
                 exit_callbacks,
                 exit_details,
                 deadline=shutdown_deadline,
+                frame_exception=frame_exception,
             )
             try:
                 await database.close(grace_period=shutdown_time_left())
             except BaseException as close_error:
-                exit_details = (type(close_error), close_error, close_error.__traceback__)
+                exit_details = _replace_exception(exit_details, close_error, frame_exception)
             logger.info(
                 "startup shutdown completed",
                 extra={"event": "startup_shutdown_completed", "startup_phase": "stopping"},
             )
         if exit_details[1] is not None:
-            raise exit_details[1].with_traceback(exit_details[2])
+            final_error = exit_details[1]
+            fixed_context = final_error.__context__
+            try:
+                raise final_error.with_traceback(exit_details[2])
+            except BaseException:
+                final_error.__context__ = fixed_context
+                raise
 
     return lifespan
