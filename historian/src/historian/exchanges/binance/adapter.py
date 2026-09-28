@@ -225,11 +225,11 @@ class BinanceProviderRuntime:
         self._clock = clock
         self._live_queue_maxsize = live_queue_maxsize
         self._active: _ActiveRuntime | None = None
+        self._resolved_bindings: tuple[StreamBinding, ...] | None = None
 
-    @asynccontextmanager
-    async def live(self, progress: ProgressSink) -> AsyncIterator[LiveSession]:
-        if self._active is not None:
-            raise SourceContractError("provider_live_session_already_active")
+    async def resolve_bindings(self) -> tuple[StreamBinding, ...]:
+        if self._resolved_bindings is not None:
+            return self._resolved_bindings
         try:
             await self._metadata.load_cached(self.provider_id)
             bindings = await self._resolve_bindings()
@@ -239,6 +239,14 @@ class BinanceProviderRuntime:
             if str(error) == "metadata_instrument_not_cached":
                 raise ProviderTransientError("metadata_not_ready") from error
             raise
+        self._resolved_bindings = bindings
+        return bindings
+
+    @asynccontextmanager
+    async def live(self, progress: ProgressSink) -> AsyncIterator[LiveSession]:
+        if self._active is not None:
+            raise SourceContractError("provider_live_session_already_active")
+        bindings = await self.resolve_bindings()
         bindings_by_market = _group_bindings(bindings)
         websocket_bindings_by_market = {
             market_type: tuple(

@@ -45,6 +45,11 @@ class StartupCoordinator:
         for provider in self._providers:
             for requirement in provider.requirements:
                 await self._readiness.register_stream(requirement)
+        if self._binding_catalog is not None:
+            for provider in self._providers:
+                await self._binding_catalog.publish(
+                    provider.provider_id, await provider.resolve_bindings()
+                )
         await self._readiness.set_startup_phase(StartupPhase.CONNECTING)
         await self._readiness.evaluate(self._clock())
         if not self._providers:

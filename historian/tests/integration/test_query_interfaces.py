@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -1552,6 +1553,140 @@ async def test_default_app_publishes_resolved_bindings_before_ready_queries() ->
     assert [item["feed_type"] for item in freshness.json()["data"]] == ["agg_trade"]
     assert trades.status_code == 200
     assert trades.json()["data"][0]["price"] == "123.450000000000000000"
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_optional_unavailable_provider_does_not_hide_configured_freshness_binding(
+    tmp_path: Path,
+) -> None:
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    import asyncpg
+
+    connection = await asyncpg.connect(dsn)
+    try:
+        await connection.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+    finally:
+        await connection.close()
+    provider_path = tmp_path / "providers.json"
+    provider_path.write_text(
+        json.dumps(
+            {
+                "config_version": 1,
+                "providers": [
+                    {
+                        "id": "fake_required",
+                        "adapter": "fake",
+                        "enabled": True,
+                        "required_for_ready": True,
+                        "environment": "test",
+                        "disconnect_grace_seconds": 5,
+                        "credential_env": {},
+                        "markets": [
+                            {
+                                "type": "spot",
+                                "symbols": ["BTCUSDT"],
+                                "feeds": {
+                                    "agg_trade": {
+                                        "enabled": True,
+                                        "required_for_ready": True,
+                                        "max_lag_seconds": 30,
+                                        "poll_seconds": None,
+                                    }
+                                },
+                            }
+                        ],
+                    },
+                    {
+                        "id": "fake_optional",
+                        "adapter": "fake",
+                        "enabled": True,
+                        "required_for_ready": False,
+                        "environment": "test",
+                        "disconnect_grace_seconds": 5,
+                        "credential_env": {},
+                        "markets": [
+                            {
+                                "type": "spot",
+                                "symbols": ["BTCUSDT"],
+                                "feeds": {
+                                    "candle": {
+                                        "enabled": True,
+                                        "required_for_ready": False,
+                                        "max_lag_seconds": 30,
+                                        "poll_seconds": None,
+                                    }
+                                },
+                            }
+                        ],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    frontier = datetime.now(UTC)
+    providers = {
+        "fake_required": FakeProvider(
+            provider_id="fake_required", frontier=frontier, feed_type=FeedType.AGG_TRADE
+        ),
+        "fake_optional": FakeProvider(
+            provider_id="fake_optional",
+            frontier=frontier,
+            feed_type=FeedType.CANDLE,
+            required_for_ready=False,
+            live_unavailable=True,
+        ),
+    }
+    registry = ProviderRegistry()
+    registry.register("fake", lambda spec, _credentials: providers[spec.id])
+    settings = Settings.model_validate(
+        {
+            "database_url": dsn,
+            "api_key": "route-secret",
+            "provider_config_path": provider_path,
+            "readiness_recovery_stable_seconds": 0,
+            "provider_retry_initial_seconds": 1,
+            "provider_retry_max_seconds": 1,
+            "mcp_allowed_hosts": ["testserver"],
+        }
+    )
+    app = create_app(settings=settings, provider_registry=registry)
+
+    async with app.router.lifespan_context(app):
+        for _ in range(200):
+            snapshots = await app.state.readiness.stream_snapshots()
+            if app.state.readiness.snapshot().ready and any(
+                item.requirement.provider_id == "fake_optional"
+                and item.progress.phase is StreamPhase.FAILED
+                for item in snapshots
+            ):
+                break
+            await asyncio.sleep(0.01)
+        assert app.state.readiness.snapshot().ready is True
+        async with app.state.database.acquire() as db:
+            instrument_id = await db.fetchval(
+                "INSERT INTO instruments(exchange,market_type,symbol,exchange_symbol,"
+                "base_asset,quote_asset,status) VALUES('fake','spot','BTCUSDT','BTCUSDT',"
+                "'BTC','USDT','TRADING') RETURNING id"
+            )
+            assert instrument_id == 1
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            response = await client.get(
+                "/v1/data/freshness?exchange=fake&market_type=spot&symbol=BTCUSDT",
+                headers=AUTH,
+            )
+
+    assert response.status_code == 200
+    records = {item["feed_type"]: item for item in response.json()["data"]}
+    assert set(records) == {"agg_trade", "candle"}
+    assert records["agg_trade"]["catchup_complete"] is True
+    assert records["candle"]["catchup_complete"] is False
+    assert records["candle"]["reason_codes"] == ["provider_unavailable"]
 
 
 @pytest.mark.asyncio

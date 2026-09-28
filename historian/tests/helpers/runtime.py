@@ -19,7 +19,7 @@ NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 class FakeLiveSession:
     def __init__(self, frontier: datetime, binding: StreamBinding) -> None:
-        self._frontiers = {"fake:spot:BTCUSDT:agg_trade": frontier}
+        self._frontiers = {binding.requirement.stream_key: frontier}
         self.bindings = (binding,)
         self._closed = asyncio.Event()
 
@@ -34,34 +34,52 @@ class FakeLiveSession:
 class FakeProvider:
     provider_id = "fake_primary"
 
-    def __init__(self, *, transient_failures: int = 0, frontier: datetime = NOW) -> None:
+    def __init__(
+        self,
+        *,
+        transient_failures: int = 0,
+        frontier: datetime = NOW,
+        provider_id: str = "fake_primary",
+        feed_type: FeedType = FeedType.AGG_TRADE,
+        required_for_ready: bool = True,
+        live_unavailable: bool = False,
+        instrument_id: int = 1,
+    ) -> None:
+        self.provider_id = provider_id
         self.calls: list[str] = []
         self.live_active = False
         self.transient_failures = transient_failures
         self.frontier = frontier
-        self.requirements = (
-            StreamRequirement("fake:spot:BTCUSDT:agg_trade", "fake_primary", True, 30, 5),
+        self.live_unavailable = live_unavailable
+        stream_key = (
+            "fake:spot:BTCUSDT:agg_trade"
+            if provider_id == "fake_primary" and feed_type is FeedType.AGG_TRADE
+            else f"{provider_id}:spot:BTCUSDT:{feed_type.value}"
         )
+        self.requirements = (StreamRequirement(stream_key, provider_id, required_for_ready, 30, 5),)
+        self.binding = StreamBinding(
+            self.requirements[0],
+            instrument_id,
+            MarketType.SPOT,
+            "BTCUSDT",
+            feed_type,
+        )
+
+    async def resolve_bindings(self) -> tuple[StreamBinding, ...]:
+        return (self.binding,)
 
     @asynccontextmanager
     async def live(self, progress: ProgressSink) -> AsyncIterator[LiveSession]:
         from historian.runtime.startup import ProviderTransientError
 
         self.calls.append("live_enter")
+        if self.live_unavailable:
+            raise ProviderTransientError("temporary")
         if self.transient_failures:
             self.transient_failures -= 1
             raise ProviderTransientError("temporary")
         self.live_active = True
-        session = FakeLiveSession(
-            self.frontier,
-            StreamBinding(
-                self.requirements[0],
-                1,
-                MarketType.SPOT,
-                "BTCUSDT",
-                FeedType.AGG_TRADE,
-            ),
-        )
+        session = FakeLiveSession(self.frontier, self.binding)
         await progress(
             self.requirements[0].stream_key,
             StreamProgress(

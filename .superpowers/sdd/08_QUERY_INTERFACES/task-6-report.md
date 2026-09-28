@@ -39,3 +39,10 @@
 - Replaced framing-header inference with streaming inspection of actual ASGI body chunks. A low-level no-framing ASGI regression proves a non-empty GET body is rejected before the facade.
 - Expanded REST boundary coverage for database unavailable, exact decimal/time JSON, next cursor, partial raw EOL, fully EOL range, unsupported capability before repository access, latest not-found/unavailable, and response-size enforcement.
 - Review verification: focused query-interface suite `61 passed`; focused query/lifecycle/startup suite `73 passed`; full DB-backed suite `766 passed in 79.60s`; Ruff format/check and strict mypy all clean (`88` source files).
+
+## Review round 2
+
+- Moved canonical binding resolution ahead of provider live-session startup. Every runtime now resolves its immutable `(stream_key, instrument_id, market, symbol, feed)` topology first; the coordinator publishes all configured provider snapshots atomically before it evaluates readiness or starts live/catch-up loops.
+- Binance caches its one resolved binding tuple and reuses it for every live reconnect. Live sessions still republish through the catalog as an identity check, so a changed instrument ID/topology requires a process restart rather than mutating query state.
+- Added a DB-backed lifecycle regression with one required current provider and one optional provider whose live session always fails. The app becomes ready from the required stream while `/v1/data/freshness` still returns both configured bindings and reports the optional candle feed as non-current with `provider_unavailable`.
+- Review-round verification: focused query/lifecycle/startup suite `71 passed`; full DB-backed suite `767 passed in 69.79s`; Ruff format/check and strict mypy remain clean (`88` source files).
