@@ -128,12 +128,12 @@ class PartitionedParquetWriter:
                     or part.rows + len(part.buffer) >= self._limits.part_max_rows
                 ):
                     await self._flush(part)
+            if part is not None:
+                artifacts.append(await self._finish_part(part, selection))
         except BaseException:
             if part is not None:
                 await asyncio.to_thread(_close_part, part)
             raise
-        if part is not None:
-            artifacts.append(await self._finish_part(part, selection))
         return tuple(artifacts)
 
     async def verify_artifact(self, artifact: StagedArtifact) -> None:

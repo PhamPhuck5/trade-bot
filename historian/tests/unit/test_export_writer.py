@@ -145,9 +145,11 @@ async def test_stream_failure_closes_partial_parquet_file(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("batch_rows", [1, 2])
 async def test_cancellation_waits_for_active_native_write_before_close(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    batch_rows: int,
 ) -> None:
     started = threading.Event()
     release = threading.Event()
@@ -174,7 +176,7 @@ async def test_cancellation_waits_for_active_native_write_before_close(
     writer = PartitionedParquetWriter(
         tmp_path,
         ExportSchemaRegistry(),
-        WriterLimits(1, 1, 10, 0, 0),
+        WriterLimits(batch_rows, batch_rows, 10, 0, 0),
     )
     task = asyncio.create_task(
         writer.write_selection(
