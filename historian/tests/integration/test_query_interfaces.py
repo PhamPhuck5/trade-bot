@@ -12,11 +12,16 @@ from typing import cast
 from uuid import UUID
 
 import httpx
+import httpx2
 import pytest
 from fastapi import FastAPI
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
 from historian.app import create_app
 from historian.config import Settings
+from historian.db.migrations import MigrationRunner
+from historian.db.pool import Database
 from historian.domain.errors import (
     CursorExpiredByRetentionError,
     DatabaseUnavailable,
@@ -309,7 +314,13 @@ class FakeRepository:
     ) -> list[FundingRecord]:
         self.series_read_count += 1
         self.calls.append(("funding", (instrument_id, start, end, cutoff, after, fetch_limit), {}))
-        return self.funding
+        return [
+            row
+            for row in self.funding
+            if start <= row.funding_time < end
+            and row.funding_time < cutoff
+            and (after is None or row.funding_time > after)
+        ][:fetch_limit]
 
     async def read_open_interest(
         self,
@@ -330,7 +341,14 @@ class FakeRepository:
                 {"resolution_seconds": resolution_seconds},
             )
         )
-        return self.open_interest
+        return [
+            row
+            for row in self.open_interest
+            if start <= row.sample_time < end
+            and row.sample_time < cutoff
+            and (after is None or row.sample_time > after)
+            and row.resolution_seconds == resolution_seconds
+        ][:fetch_limit]
 
     async def read_statistics(
         self,
@@ -355,7 +373,15 @@ class FakeRepository:
                 },
             )
         )
-        return self.statistics
+        return [
+            row
+            for row in self.statistics
+            if start <= row.start_time < end
+            and row.start_time < cutoff
+            and (after is None or row.start_time > after)
+            and row.duration_code is duration_code
+            and row.feature_schema_version == feature_schema_version
+        ][:fetch_limit]
 
     async def read_gaps(
         self,
@@ -672,6 +698,87 @@ async def test_exact_series_methods_pass_requested_capabilities_and_semantics() 
         "duration_code": DurationCode.P1W,
         "feature_schema_version": 1,
     }
+
+
+@pytest.mark.asyncio
+async def test_unaligned_half_open_bounds_use_each_series_membership_timestamp_unchanged() -> None:
+    repository = FakeRepository()
+    inside = BASE + timedelta(minutes=1)
+    before = BASE + timedelta(seconds=20)
+    at_end = BASE + timedelta(minutes=2)
+    repository.trades = [
+        replace(_trade(1, 1), event_time=before),
+        _trade(1, 2),
+        _trade(2, 3),
+    ]
+    repository.candles = [
+        replace(_candle(1), open_time=before),
+        _candle(1),
+        _candle(2),
+    ]
+    repository.funding = [
+        FundingRecord(value, Decimal("0.001"), None, None, None, "rest", value)
+        for value in (before, inside, at_end)
+    ]
+    repository.open_interest = [
+        OpenInterestRecord(300, value, Decimal("10"), None, "rest", value)
+        for value in (before, inside, at_end)
+    ]
+    repository.statistics = [
+        StatisticsRecord(
+            DurationCode.PT1M,
+            value,
+            value + timedelta(minutes=1),
+            1,
+            value + timedelta(minutes=1),
+            value + timedelta(minutes=1),
+            True,
+            {"value": "1"},
+            {"complete": True},
+        )
+        for value in (before, inside, at_end)
+    ]
+    bounds = TimeRange(BASE + timedelta(seconds=30), at_end)
+    base = SeriesQuery(MarketKey("binance", MarketType.SPOT, "BTCUSDT"), bounds, PageSpec(10))
+    service = _service(repository)
+
+    trades = await service.get_trades(base)
+    candles = await service.get_candles(CandleQuery(base.key, bounds, base.page, 60, False))
+    funding = await service.get_funding_history(base)
+    open_interest = await service.get_open_interest(
+        OpenInterestQuery(base.key, bounds, base.page, 300)
+    )
+    statistics = await service.get_market_statistics(
+        StatisticsQuery(base.key, bounds, base.page, DurationCode.PT1M, 1)
+    )
+
+    assert [row.event_time for row in trades.data] == [inside]
+    assert [row.open_time for row in candles.data] == [inside]
+    assert [row.funding_time for row in funding.data] == [inside]
+    assert [row.sample_time for row in open_interest.data] == [inside]
+    assert [row.start_time for row in statistics.data] == [inside]
+    series_calls = [
+        call
+        for call in repository.calls
+        if call[0] in {"trades", "candles", "funding", "open_interest", "statistics"}
+    ]
+    assert all(call[1][1:3] == (bounds.start, bounds.end) for call in series_calls)
+
+
+@pytest.mark.asyncio
+async def test_valid_empty_trade_and_funding_ranges_are_complete_pages() -> None:
+    repository = FakeRepository()
+    repository.trades = []
+    repository.funding = []
+    service = _service(repository)
+
+    trade = await service.get_trades(_series())
+    funding = await service.get_funding_history(_series())
+
+    for page in (trade, funding):
+        assert page.data == ()
+        assert page.meta.coverage.state is QueryCoverageState.COMPLETE
+        assert page.meta.partial is False
 
 
 @pytest.mark.asyncio
@@ -1899,3 +2006,245 @@ async def test_binding_catalog_atomically_adds_complete_provider_snapshots() -> 
     assert catalog.snapshot() is complete_snapshot
     with pytest.raises(ValueError, match="resolved_binding_snapshot_changed"):
         await catalog.publish("market-provider", (replace(first, instrument_id=999), second))
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_parallel_and_cancelled_repository_reads_release_pool_without_writes() -> None:
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    import asyncpg
+
+    setup = await asyncpg.connect(dsn)
+    try:
+        await setup.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+        await MigrationRunner(Path(__file__).parents[2] / "migrations").run(setup)
+    finally:
+        await setup.close()
+
+    database = Database(dsn, min_size=1, max_size=10, command_timeout=60)
+    await database.connect()
+    mutation_sql = (
+        "SELECT (SELECT count(*) FROM collector_checkpoints) + "
+        "(SELECT count(*) FROM dataset_exports) + "
+        "(SELECT count(*) FROM dataset_artifacts) + "
+        "(SELECT count(*) FROM market_trades) + "
+        "(SELECT count(*) FROM market_candles) + "
+        "(SELECT count(*) FROM funding_rates) + "
+        "(SELECT count(*) FROM open_interest) + "
+        "(SELECT count(*) FROM market_statistics)"
+    )
+    try:
+        async with database.acquire() as connection:
+            writes_before = await connection.fetchval(mutation_sql)
+
+        async def read_once(value: int) -> int:
+            async with database.acquire() as connection:
+                result = await connection.fetchval("SELECT $1::integer FROM pg_sleep(0.02)", value)
+                return cast(int, result)
+
+        assert await asyncio.gather(*(read_once(index) for index in range(20))) == list(range(20))
+
+        acquired = asyncio.Event()
+
+        async def slow_repository_call() -> datetime:
+            async with database.acquire() as connection:
+                acquired.set()
+                return cast(
+                    datetime,
+                    await connection.fetchval("SELECT clock_timestamp() FROM pg_sleep(30)"),
+                )
+
+        cancelled = asyncio.create_task(slow_repository_call())
+        await asyncio.wait_for(acquired.wait(), timeout=2)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+
+        async with database.acquire() as connection:
+            assert await connection.fetchval("SELECT 1") == 1
+            writes_after = await connection.fetchval(mutation_sql)
+        assert writes_after == writes_before == 0
+
+        pool = database._pool  # noqa: SLF001 - acceptance evidence for pool ownership
+        assert pool is not None
+        assert pool.get_idle_size() == pool.get_size()
+        assert pool.get_size() <= 10
+    finally:
+        await database.close()
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_phase08_representative_asgi_smoke_is_offline_and_contract_complete(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    import asyncpg
+
+    connection = await asyncpg.connect(dsn)
+    try:
+        await connection.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+    finally:
+        await connection.close()
+
+    frontier = datetime.now(UTC)
+    provider = FakeProvider(frontier=frontier)
+    registry = ProviderRegistry()
+    registry.register("fake", lambda _spec, _credentials: provider)
+    settings = Settings.model_validate(
+        {
+            "database_url": dsn,
+            "api_key": "smoke-route-secret",
+            "provider_config_path": Path(__file__).parents[1] / "fixtures" / "providers.json",
+            "readiness_recovery_stable_seconds": 0,
+            "mcp_allowed_hosts": ["testserver"],
+        }
+    )
+    app = create_app(settings=settings, provider_registry=registry)
+    auth = {"Authorization": "Bearer smoke-route-secret"}
+    start = frontier - timedelta(minutes=2)
+    end = frontier + timedelta(minutes=1)
+    key_params = {
+        "exchange": "fake",
+        "market_type": "spot",
+        "symbol": "BTCUSDT",
+        "start": start.isoformat().replace("+00:00", "Z"),
+        "end": end.isoformat().replace("+00:00", "Z"),
+    }
+
+    async with app.router.lifespan_context(app):
+        for _ in range(200):
+            if app.state.readiness.snapshot().ready:
+                break
+            await asyncio.sleep(0.01)
+        assert app.state.readiness.snapshot().ready is True
+        async with app.state.database.acquire() as db:
+            instrument_id = await db.fetchval(
+                "INSERT INTO instruments(exchange,market_type,symbol,exchange_symbol,"
+                "base_asset,quote_asset,status) VALUES('fake','spot','BTCUSDT','BTCUSDT',"
+                "'BTC','USDT','TRADING') RETURNING id"
+            )
+            assert instrument_id == 1
+            await db.execute(
+                "INSERT INTO raw_trade_retention_state(instrument_id,retained_from) VALUES(1,$1)",
+                start - timedelta(minutes=1),
+            )
+            await db.executemany(
+                "INSERT INTO market_trades(instrument_id,event_time,native_aggregate_id,price,"
+                "quantity,quote_quantity,buyer_is_maker,source,received_time) "
+                "VALUES(1,$1,$2,$3,1,$3,false,'websocket',$1)",
+                [
+                    (frontier - timedelta(minutes=1), 1, Decimal("123.45")),
+                    (frontier - timedelta(seconds=30), 2, Decimal("124.00")),
+                ],
+            )
+            await db.execute(
+                "INSERT INTO market_candles(instrument_id,interval_seconds,open_time,close_time,"
+                "open,high,low,close,base_volume,is_closed,source,source_priority,received_time) "
+                "VALUES(1,60,$1,$1::timestamptz + interval '1 minute',999,999,999,999,1,true,"
+                "'exchange_archive',20,$1)",
+                frontier - timedelta(minutes=1),
+            )
+            await db.execute(
+                "INSERT INTO market_statistics(instrument_id,duration_code,start_time,end_time,"
+                "feature_schema_version,source_cutoff,computed_at,is_final,features,coverage) "
+                "VALUES(1,'PT1M',$1,$1::timestamptz + interval '1 minute',1,"
+                "$1::timestamptz + interval '1 minute',clock_timestamp(),true,"
+                '\'{"trades":{"vwap":"123.45"}}\','
+                '\'{"trades":{"complete":true}}\')',
+                frontier - timedelta(minutes=1),
+            )
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as rest:
+            first = await rest.get("/v1/trades", params={**key_params, "limit": 1}, headers=auth)
+            statistics = await rest.get(
+                "/v1/market-statistics",
+                params={**key_params, "duration_code": "PT1M"},
+                headers=auth,
+            )
+            unsupported = await rest.get(
+                "/v1/open-interest",
+                params={**key_params, "resolution_seconds": 30},
+                headers=auth,
+            )
+            assert first.status_code == statistics.status_code == 200
+            assert first.json()["data"][0]["price"] == "123.450000000000000000"
+            assert statistics.json()["data"][0]["features"]["trades"]["vwap"] == "123.45"
+            assert unsupported.status_code == 422
+            assert unsupported.json()["error"]["code"] == "unsupported_resolution"
+
+            cursor = first.json()["meta"]["next_cursor"]
+            assert cursor
+            replacement = "A" if cursor[-1] != "A" else "B"
+            tampered = await rest.get(
+                "/v1/trades",
+                params={**key_params, "limit": 1, "cursor": cursor[:-1] + replacement},
+                headers=auth,
+            )
+            assert tampered.status_code == 422
+            assert tampered.json()["error"]["code"] == "invalid_cursor"
+
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                base_url="http://testserver",
+                headers=auth,
+            ) as mcp_http:
+                async with streamable_http_client(
+                    "http://testserver/mcp", http_client=mcp_http
+                ) as streams:
+                    async with ClientSession(*streams) as mcp:
+                        await mcp.initialize()
+                        tools = await mcp.list_tools()
+                        trade_tool = await mcp.call_tool("get_trades", {**key_params, "limit": 1})
+                        statistics_tool = await mcp.call_tool(
+                            "get_market_statistics",
+                            {**key_params, "duration_code": "PT1M"},
+                        )
+                        assert len(tools.tools) == 11
+                        assert trade_tool.is_error is False
+                        assert statistics_tool.is_error is False
+                        assert trade_tool.structured_content["data"][0]["price"] == (
+                            "123.450000000000000000"
+                        )
+
+            async with app.state.database.acquire() as db:
+                await db.execute(
+                    "UPDATE raw_trade_retention_state SET retained_from=$1 WHERE instrument_id=1",
+                    start + timedelta(seconds=1),
+                )
+            expired = await rest.get(
+                "/v1/trades",
+                params={**key_params, "limit": 1, "cursor": cursor},
+                headers=auth,
+            )
+            assert expired.status_code == 410
+            assert expired.json()["error"]["code"] == "cursor_expired_by_retention"
+
+            async with app.state.database.acquire() as db:
+                await db.execute("DELETE FROM market_trades WHERE instrument_id=1")
+            latest = await rest.get(
+                "/v1/prices/latest",
+                params={"exchange": "fake", "market_type": "spot", "symbol": "BTCUSDT"},
+                headers=auth,
+            )
+            assert latest.status_code == 404
+            assert latest.json()["error"]["code"] == "latest_price_not_found"
+
+            await app.state.readiness.set_component(
+                "database", healthy=False, reason_code="database_unavailable"
+            )
+            await app.state.readiness.evaluate(datetime.now(UTC))
+            unready = await rest.get("/v1/trades", params=key_params, headers=auth)
+            assert unready.status_code == 503
+            assert unready.json()["error"]["code"] == "historian_not_ready"
+
+    assert provider.live_active is False
+    assert app.state.supervisor.pending_count == 0
+    assert "smoke-route-secret" not in caplog.text
+    assert "phase7-test-only" not in caplog.text

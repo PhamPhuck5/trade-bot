@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Annotated
@@ -36,7 +37,10 @@ from historian.services.serialization import (
     PublicStatisticsRecord,
     PublicTradeRecord,
     serialize_error,
+    serialize_unexpected_error,
 )
+
+logger = logging.getLogger(__name__)
 
 READ_ONLY_TOOL = ToolAnnotations(
     read_only_hint=True,
@@ -56,6 +60,9 @@ async def _execute_query[T](operation: Callable[[], Awaitable[T]]) -> T:
         return await operation()
     except HistorianError as error:
         envelope = serialize_error(error)
+        raise ToolError(envelope.model_dump_json()) from None
+    except Exception as error:
+        envelope = serialize_unexpected_error(error, logger)
         raise ToolError(envelope.model_dump_json()) from None
 
 
