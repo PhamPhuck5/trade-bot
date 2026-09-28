@@ -80,6 +80,7 @@ def summarize_coverage(
                 "feed_not_current",
                 "provider_history_unavailable",
                 "bootstrap_in_progress",
+                "archive_bootstrap_pending",
             }
             for reason in reasons
         )

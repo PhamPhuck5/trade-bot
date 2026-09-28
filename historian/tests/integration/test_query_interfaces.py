@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -27,6 +28,7 @@ from historian.domain.errors import (
     LatestPriceNotFoundError,
     LatestPriceUnavailableError,
     NotFoundError,
+    RangeLimitError,
     RawRetentionStateMissingError,
     ResponseTooLargeError,
     UnsupportedDurationError,
@@ -168,6 +170,7 @@ class FakeRepository:
         self.gaps: list[QueryGap] = []
         self.instruments = [ResolvedInstrument(7, _record(), BASE - timedelta(days=1))]
         self.latest_prices: dict[int, LatestPriceRecord] = {}
+        self.pending_archive_data_types: set[str] = set()
         self.series_read_count = 0
 
     async def database_now(self) -> datetime:
@@ -252,6 +255,19 @@ class FakeRepository:
         )
         values = self.statistics_retention_values
         return values.pop(0) if len(values) > 1 else values[0]
+
+    async def archive_coverage_pending(
+        self,
+        instrument_id: int,
+        start: datetime,
+        end: datetime,
+        *,
+        data_types: tuple[str, ...],
+    ) -> bool:
+        self.calls.append(
+            ("archive_coverage", (instrument_id, start, end), {"data_types": data_types})
+        )
+        return bool(self.pending_archive_data_types.intersection(data_types))
 
     async def read_trades(
         self,
@@ -453,6 +469,10 @@ def _service(
 ) -> MarketQueryService:
     pairs = [_binding(feed, current=current, watermark=watermark) for feed in feeds]
     configuration = settings or SimpleNamespace(
+        query_default_limit=500,
+        query_max_limit=5000,
+        query_max_symbols=100,
+        cursor_max_bytes=2048,
         query_candle_intervals_seconds=frozenset({60}),
         query_open_interest_resolutions_seconds=frozenset({60, 300}),
         query_statistics_durations=frozenset(DurationCode),
@@ -1142,6 +1162,29 @@ async def test_valid_empty_trade_and_funding_ranges_are_complete_pages() -> None
 
 
 @pytest.mark.asyncio
+async def test_pending_archive_marks_only_archive_backed_series_partial() -> None:
+    repository = FakeRepository()
+    repository.trades = []
+    repository.candles = []
+    repository.pending_archive_data_types = {"aggTrades"}
+    service = _service(repository)
+
+    trades = await service.get_trades(_series())
+    candles = await service.get_candles(
+        CandleQuery(
+            _series().key,
+            _series().time_range,
+            _series().page,
+            interval_seconds=60,
+        )
+    )
+
+    assert trades.meta.coverage.state is QueryCoverageState.PARTIAL
+    assert trades.meta.coverage.reason_codes == ("archive_bootstrap_pending",)
+    assert candles.meta.coverage.state is QueryCoverageState.COMPLETE
+
+
+@pytest.mark.asyncio
 async def test_repair_between_pages_remains_bounded_event_time_not_snapshot() -> None:
     repository = FakeRepository()
     service = _service(repository)
@@ -1273,8 +1316,24 @@ async def test_latest_prices_are_agg_trade_only_atomic_and_keep_request_order() 
         8: _latest(eth, BASE + timedelta(seconds=1)),
     }
     repository.candles = [_candle(119, "999")]
+    btc_binding, btc_snapshot = _binding(FeedType.AGG_TRADE)
+    eth_requirement = StreamRequirement("binance:spot:ETHUSDT:agg_trade", "binance", False, 120, 30)
+    eth_binding = StreamBinding(eth_requirement, 8, MarketType.SPOT, "ETHUSDT", FeedType.AGG_TRADE)
+    eth_snapshot = StreamStateSnapshot(
+        eth_requirement.stream_key, eth_requirement, btc_snapshot.progress
+    )
+    service = MarketQueryService(
+        cast(QueryRepository, repository),
+        CursorCodec(b"test-key"),
+        cast(ReadinessRegistry, FakeReadiness((btc_snapshot, eth_snapshot))),
+        {
+            btc_binding.requirement.stream_key: btc_binding,
+            eth_binding.requirement.stream_key: eth_binding,
+        },
+        cast(Settings, SimpleNamespace(query_max_gap_metadata=100)),
+    )
 
-    page = await _service(repository).get_latest_prices(
+    page = await service.get_latest_prices(
         LatestPricesQuery("binance", MarketType.SPOT, ("ETHUSDT", "BTCUSDT"))
     )
 
@@ -1336,6 +1395,48 @@ async def test_latest_missing_trade_distinguishes_noncurrent_and_retention_invar
         await _service(repository).get_latest_prices(
             LatestPricesQuery("binance", MarketType.SPOT, ("BTCUSDT",))
         )
+
+
+@pytest.mark.asyncio
+async def test_latest_rejects_retained_price_when_agg_trade_feed_is_not_current() -> None:
+    repository = FakeRepository()
+    btc = _instrument(7, "BTCUSDT")
+    repository.instruments = [btc]
+    repository.latest_prices = {7: _latest(btc, BASE)}
+
+    with pytest.raises(LatestPriceUnavailableError, match="latest_price_unavailable"):
+        await _service(repository, current=False).get_latest_prices(
+            LatestPricesQuery("binance", MarketType.SPOT, ("BTCUSDT",))
+        )
+
+
+@pytest.mark.asyncio
+async def test_runtime_query_limits_reject_before_repository_access() -> None:
+    repository = FakeRepository()
+    settings = SimpleNamespace(
+        query_default_limit=1,
+        query_max_limit=1,
+        query_max_symbols=1,
+        cursor_max_bytes=32,
+        query_candle_intervals_seconds=frozenset({60}),
+        query_open_interest_resolutions_seconds=frozenset({60, 300}),
+        query_statistics_durations=frozenset(DurationCode),
+        query_statistics_schema_versions=frozenset({1}),
+        query_max_gap_metadata=100,
+    )
+    service = _service(repository, settings=settings)
+
+    with pytest.raises(RangeLimitError, match="range_limit"):
+        await service.get_trades(_series(limit=2))
+    with pytest.raises(RangeLimitError, match="range_limit"):
+        await service.get_latest_prices(
+            LatestPricesQuery("binance", MarketType.SPOT, ("BTCUSDT", "ETHUSDT"))
+        )
+    with pytest.raises(InvalidCursorError, match="invalid_cursor"):
+        await service.get_trades(_series(limit=1, cursor="x" * 33))
+
+    assert repository.database_now_calls == 0
+    assert repository.calls == []
 
 
 @pytest.mark.asyncio
@@ -1571,16 +1672,16 @@ def _empty_public_page() -> PublicPage[object]:
     )
 
 
-def _route_app(service: object) -> FastAPI:
-    settings = Settings.model_validate(
-        {
-            "database_url": "postgresql://u:p@localhost/db",
-            "api_key": "route-secret",
-            "provider_config_path": __file__,
-            "mcp_allowed_hosts": ["testserver"],
-            "readiness_recovery_stable_seconds": 0,
-        }
-    )
+def _route_app(service: object, **settings_overrides: object) -> FastAPI:
+    values: dict[str, object] = {
+        "database_url": "postgresql://u:p@localhost/db",
+        "api_key": "route-secret",
+        "provider_config_path": __file__,
+        "mcp_allowed_hosts": ["testserver"],
+        "readiness_recovery_stable_seconds": 0,
+    }
+    values.update(settings_overrides)
+    settings = Settings.model_validate(values)
     return create_app(
         settings=settings,
         provider_registry=ProviderRegistry(),
@@ -1588,8 +1689,8 @@ def _route_app(service: object) -> FastAPI:
     )
 
 
-async def _ready_route_app(service: object) -> FastAPI:
-    app = _route_app(service)
+async def _ready_route_app(service: object, **settings_overrides: object) -> FastAPI:
+    app = _route_app(service, **settings_overrides)
     await app.state.readiness.evaluate(BASE)
     return app
 
@@ -1659,6 +1760,20 @@ async def test_rest_routes_call_shared_facade_once(method: str, url: str) -> Non
     assert response.status_code == 200
     assert [name for name, _ in service.calls] == [method]
     assert response.json()["meta"]["as_of"] == "2026-09-01T00:00:00.000000Z"
+
+
+@pytest.mark.asyncio
+async def test_rest_uses_configured_default_page_limit_when_limit_is_omitted() -> None:
+    service = RouteServiceSpy()
+    app = await _ready_route_app(service, query_default_limit=7)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.get(ROUTE_CASES[2][1], headers=AUTH)
+
+    assert response.status_code == 200
+    query = cast(SeriesQuery, service.calls[0][1])
+    assert query.page.limit == 7
 
 
 @pytest.mark.asyncio
@@ -1831,6 +1946,51 @@ async def test_rest_maps_domain_and_unexpected_errors_without_leaking_text() -> 
     assert failed.status_code == 500
     assert failed.json()["error"]["code"] == "internal_error"
     assert "private database detail" not in failed.text
+
+
+@pytest.mark.asyncio
+async def test_unexpected_rest_error_does_not_escape_to_server_logger(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret = "postgresql://admin:sentinel-secret@private-host/historian"
+    service = RouteServiceSpy()
+    service.error = RuntimeError(secret)
+    app = await _ready_route_app(service)
+    responses: list[dict[str, object]] = []
+    requests = [{"type": "http.request", "body": b"", "more_body": False}]
+
+    async def receive() -> dict[str, object]:
+        return requests.pop(0)
+
+    async def send(message: dict[str, object]) -> None:
+        responses.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/v1/trades",
+        "raw_path": b"/v1/trades",
+        "query_string": f"{KEY}&{SERIES_RANGE}".encode(),
+        "headers": [(b"authorization", b"Bearer route-secret")],
+        "client": ("127.0.0.1", 1),
+        "server": ("testserver", 80),
+        "root_path": "",
+    }
+
+    with caplog.at_level(logging.ERROR, logger="uvicorn.error"):
+        try:
+            await app(scope, receive, send)  # type: ignore[arg-type]
+        except BaseException as error:
+            logging.getLogger("uvicorn.error").error(
+                "Exception in ASGI application", exc_info=error
+            )
+
+    start = next(message for message in responses if message["type"] == "http.response.start")
+    assert start["status"] == 500
+    assert secret not in caplog.text
 
 
 @pytest.mark.asyncio

@@ -20,3 +20,4 @@ class MCPApplicationContext:
     build: BuildInfo
     readiness: ReadinessRegistry
     queries: MarketDataService
+    query_default_limit: int = 500

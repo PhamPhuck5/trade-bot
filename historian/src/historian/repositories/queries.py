@@ -418,6 +418,32 @@ class QueryRepository:
         )
         return None if row is None else _map_value(lambda: _datetime(row["eol_through"]))
 
+    async def archive_coverage_pending(
+        self,
+        instrument_id: int,
+        start: datetime,
+        end: datetime,
+        *,
+        data_types: tuple[str, ...],
+    ) -> bool:
+        _require_positive_int(instrument_id)
+        _require_range(start, end, end)
+        if not data_types or any(not isinstance(item, str) or not item for item in data_types):
+            raise DataInvariantError() from None
+        row = await self._fetchrow(
+            "SELECT EXISTS(SELECT 1 FROM archive_imports "
+            "WHERE instrument_id=$1 AND data_type=ANY($2::text[]) "
+            "AND status <> 'completed' AND period_start < $4 AND period_end > $3) "
+            "AS pending",
+            instrument_id,
+            list(data_types),
+            start,
+            end,
+        )
+        if row is None or type(row["pending"]) is not bool:
+            raise DataInvariantError() from None
+        return row["pending"]
+
     async def _fetch(self, sql: str, *arguments: object) -> Sequence[asyncpg.Record]:
         try:
             async with self._pool.acquire() as connection:

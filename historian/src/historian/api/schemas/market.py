@@ -68,16 +68,16 @@ class InstrumentParams(QueryParams):
     market_type: MarketType | None = None
     symbol: tuple[str, ...] = ()
     status: str | None = None
-    limit: PageLimit = 500
+    limit: PageLimit | None = None
     cursor: Annotated[str | None, Field(min_length=1)] = None
 
-    def to_command(self) -> InstrumentListQuery:
+    def to_command(self, default_limit: int = 500) -> InstrumentListQuery:
         return InstrumentListQuery(
             exchange=self.exchange,
             market_type=self.market_type,
             symbols=self.symbol,
             status=self.status,
-            page=PageSpec(self.limit, self.cursor),
+            page=PageSpec(self.limit if self.limit is not None else default_limit, self.cursor),
         )
 
 
@@ -96,7 +96,7 @@ class SeriesParams(QueryParams):
     symbol: str
     start: datetime
     end: datetime
-    limit: PageLimit = 500
+    limit: PageLimit | None = None
     cursor: Annotated[str | None, Field(min_length=1)] = None
 
     @model_validator(mode="after")
@@ -110,22 +110,22 @@ class SeriesParams(QueryParams):
     def _range(self) -> TimeRange:
         return TimeRange(self.start, self.end)
 
-    def _page(self) -> PageSpec:
-        return PageSpec(self.limit, self.cursor)
+    def _page(self, default_limit: int = 500) -> PageSpec:
+        return PageSpec(self.limit if self.limit is not None else default_limit, self.cursor)
 
-    def to_command(self) -> SeriesQuery:
-        return SeriesQuery(self._key(), self._range(), self._page())
+    def to_command(self, default_limit: int = 500) -> SeriesQuery:
+        return SeriesQuery(self._key(), self._range(), self._page(default_limit))
 
 
 class CandleParams(SeriesParams):
     interval_seconds: PositiveSeconds = 60
     include_open: bool = False
 
-    def to_command(self) -> CandleQuery:
+    def to_command(self, default_limit: int = 500) -> CandleQuery:
         return CandleQuery(
             self._key(),
             self._range(),
-            self._page(),
+            self._page(default_limit),
             interval_seconds=self.interval_seconds,
             include_open=self.include_open,
         )
@@ -134,11 +134,11 @@ class CandleParams(SeriesParams):
 class OpenInterestParams(SeriesParams):
     resolution_seconds: PositiveSeconds
 
-    def to_command(self) -> OpenInterestQuery:
+    def to_command(self, default_limit: int = 500) -> OpenInterestQuery:
         return OpenInterestQuery(
             self._key(),
             self._range(),
-            self._page(),
+            self._page(default_limit),
             resolution_seconds=self.resolution_seconds,
         )
 
@@ -147,11 +147,11 @@ class StatisticsParams(SeriesParams):
     duration_code: DurationCode
     feature_schema_version: PositiveSeconds = 1
 
-    def to_command(self) -> StatisticsQuery:
+    def to_command(self, default_limit: int = 500) -> StatisticsQuery:
         return StatisticsQuery(
             self._key(),
             self._range(),
-            self._page(),
+            self._page(default_limit),
             duration_code=self.duration_code,
             feature_schema_version=self.feature_schema_version,
         )
@@ -170,11 +170,11 @@ class GapsParams(SeriesParams):
     feed_type: tuple[FeedType, ...] = ()
     status: tuple[GapStatus, ...] = ()
 
-    def to_command(self) -> GapsQuery:
+    def to_command(self, default_limit: int = 500) -> GapsQuery:
         return GapsQuery(
             self._key(),
             self._range(),
-            self._page(),
+            self._page(default_limit),
             feed_types=self.feed_type,
             statuses=self.status,
         )

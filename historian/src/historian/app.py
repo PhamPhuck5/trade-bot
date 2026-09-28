@@ -7,9 +7,9 @@ from fastapi.exceptions import RequestValidationError
 
 from historian.api.auth import ApiKeyAuthMiddleware
 from historian.api.errors import (
+    SanitizedExceptionMiddleware,
     handle_historian_error,
     handle_request_validation,
-    handle_unexpected_error,
 )
 from historian.api.readiness_gate import ReadinessGateMiddleware
 from historian.api.router import create_v1_router
@@ -146,7 +146,10 @@ def create_app(
         market_data_service = MarketDataService(
             MarketQueryService(
                 QueryRepository(application_database),
-                CursorCodec(resolved_settings.api_key.get_secret_value().encode("utf-8")),
+                CursorCodec(
+                    resolved_settings.api_key.get_secret_value().encode("utf-8"),
+                    max_token_bytes=resolved_settings.cursor_max_bytes,
+                ),
                 readiness,
                 binding_catalog,
                 resolved_settings,
@@ -157,6 +160,7 @@ def create_app(
         BuildInfo("historian", "0.1.0", LATEST_SCHEMA_VERSION),
         readiness,
         market_data_service,
+        resolved_settings.query_default_limit,
     )
     mounted_mcp = create_mcp(
         mcp_context,
@@ -192,9 +196,9 @@ def create_app(
         ApiKeyAuthMiddleware,
         api_key=resolved_settings.api_key.get_secret_value(),
     )
+    app.add_middleware(SanitizedExceptionMiddleware)
     app.add_exception_handler(HistorianError, handle_historian_error)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, handle_request_validation)  # type: ignore[arg-type]
-    app.add_exception_handler(Exception, handle_unexpected_error)
     return app
 
 

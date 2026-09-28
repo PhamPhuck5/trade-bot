@@ -388,6 +388,36 @@ async def test_latest_prices_and_authoritative_retention_reads(
     assert await repository.statistics_retained_from(instrument_id, DurationCode.PT1M, 1) is None
 
 
+@pytest.mark.database
+async def test_archive_coverage_pending_is_scoped_by_instrument_type_and_overlap(
+    query_db: tuple[asyncpg.Connection, QueryRepository, dict[str, int]],
+) -> None:
+    connection, repository, ids = query_db
+    start = datetime(2026, 3, 1, tzinfo=UTC)
+    end = start + timedelta(days=1)
+    await connection.execute(
+        "INSERT INTO archive_imports(instrument_id,data_type,resolution,period_kind,period_start,"
+        "period_end,source_url,status) VALUES($1,'aggTrades','','daily',$2,$3,$4,'pending')",
+        ids["BTC/USDT"],
+        start,
+        end,
+        "https://example.invalid/archive.zip",
+    )
+
+    assert await repository.archive_coverage_pending(
+        ids["BTC/USDT"], start, end, data_types=("aggTrades",)
+    )
+    assert not await repository.archive_coverage_pending(
+        ids["BTC/USDT"], start, end, data_types=("klines",)
+    )
+    assert not await repository.archive_coverage_pending(
+        ids["ETH/USDT"], start, end, data_types=("aggTrades",)
+    )
+    assert not await repository.archive_coverage_pending(
+        ids["BTC/USDT"], end, end + timedelta(days=1), data_types=("aggTrades",)
+    )
+
+
 @pytest.mark.asyncio
 async def test_repository_sql_uses_bound_keysets_exact_limit_and_no_offset() -> None:
     connection = _RecordingConnection()

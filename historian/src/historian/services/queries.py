@@ -12,9 +12,11 @@ from historian.config import Settings
 from historian.domain.errors import (
     CursorExpiredByRetentionError,
     DataInvariantError,
+    InvalidCursorError,
     LatestPriceNotFoundError,
     LatestPriceUnavailableError,
     NotFoundError,
+    RangeLimitError,
     RawRetentionStateMissingError,
     UnsupportedDurationError,
     UnsupportedIntervalError,
@@ -41,6 +43,7 @@ from historian.domain.query import (
     MarketKey,
     OpenInterestQuery,
     OpenInterestRecord,
+    PageSpec,
     PublicDataType,
     QueryCoverageState,
     QueryGap,
@@ -92,6 +95,7 @@ class _SeriesSpec(Generic[T, A]):  # noqa: UP046 - mirrors public generic style
     feed_type: FeedType | None
     public_feed_type: PublicDataType
     retention_reason: Literal["raw_trade_eol", "statistics_eol"] | None
+    archive_data_types: tuple[str, ...]
     fingerprint_fields: Mapping[str, JsonValue]
     source_semantics: Mapping[str, JsonValue]
     reader: Callable[[int, datetime, datetime, datetime, A | None, int], Awaitable[Sequence[T]]]
@@ -115,6 +119,8 @@ class MarketQueryService:
         self._settings = settings
 
     async def get_instruments(self, query: InstrumentListQuery) -> QueryPage[InstrumentRecord]:
+        self._validate_page(query.page)
+        self._validate_symbol_count(len(query.symbols))
         as_of = await self._repository.database_now()
         fingerprint = query_fingerprint(
             "instruments",
@@ -175,6 +181,7 @@ class MarketQueryService:
         )
 
     async def get_latest_prices(self, query: LatestPricesQuery) -> QueryPage[LatestPriceRecord]:
+        self._validate_symbol_count(len(query.symbols))
         as_of = await self._repository.database_now()
         resolved: list[ResolvedInstrument] = []
         for symbol in query.symbols:
@@ -189,11 +196,11 @@ class MarketQueryService:
         data: list[LatestPriceRecord] = []
         source_time_ahead = False
         for instrument in resolved:
+            feed = await self._feed_projection(instrument, FeedType.AGG_TRADE, as_of)
+            if not feed.configured or "feed_not_current" in feed.reason_codes:
+                raise LatestPriceUnavailableError() from None
             price = prices.get(instrument.instrument_id)
             if price is None:
-                feed = await self._feed_projection(instrument, FeedType.AGG_TRADE, as_of)
-                if not feed.configured or "feed_not_current" in feed.reason_codes:
-                    raise LatestPriceUnavailableError() from None
                 if await self._repository.raw_trade_retained_from(instrument.instrument_id) is None:
                     raise RawRetentionStateMissingError() from None
                 raise LatestPriceNotFoundError() from None
@@ -271,6 +278,7 @@ class MarketQueryService:
         )
 
     async def find_data_gaps(self, query: GapsQuery) -> QueryPage[QueryGap]:
+        self._validate_page(query.page)
         as_of = await self._repository.database_now()
         resolved = await self._repository.resolve_instrument(query.key)
         if resolved is None:
@@ -365,6 +373,7 @@ class MarketQueryService:
                 feed_type=FeedType.AGG_TRADE,
                 public_feed_type=FeedType.AGG_TRADE,
                 retention_reason="raw_trade_eol",
+                archive_data_types=("aggTrades",),
                 fingerprint_fields={"sort": "event_time_native_id_asc"},
                 source_semantics={
                     "kind": "agg_trade",
@@ -422,6 +431,7 @@ class MarketQueryService:
                 feed_type=FeedType.CANDLE,
                 public_feed_type=FeedType.CANDLE,
                 retention_reason=None,
+                archive_data_types=("klines",),
                 fingerprint_fields={
                     "interval_seconds": query.interval_seconds,
                     "include_open": query.include_open,
@@ -463,6 +473,7 @@ class MarketQueryService:
                 feed_type=FeedType.FUNDING,
                 public_feed_type=FeedType.FUNDING,
                 retention_reason=None,
+                archive_data_types=(),
                 fingerprint_fields={"sort": "funding_time_asc"},
                 source_semantics={
                     "kind": "settled_funding",
@@ -514,6 +525,7 @@ class MarketQueryService:
                 feed_type=FeedType.OPEN_INTEREST,
                 public_feed_type=FeedType.OPEN_INTEREST,
                 retention_reason=None,
+                archive_data_types=(),
                 fingerprint_fields={
                     "resolution_seconds": query.resolution_seconds,
                     "sort": "sample_time_asc",
@@ -580,6 +592,7 @@ class MarketQueryService:
                 feed_type=None,
                 public_feed_type="market_statistics",
                 retention_reason="statistics_eol",
+                archive_data_types=("aggTrades", "klines"),
                 fingerprint_fields={
                     "duration_code": query.duration_code.value,
                     "feature_schema_version": query.feature_schema_version,
@@ -601,6 +614,7 @@ class MarketQueryService:
         )
 
     async def _run_series(self, query: SeriesQuery, spec: _SeriesSpec[T, A]) -> QueryPage[T]:
+        self._validate_page(query.page)
         as_of = await self._repository.database_now()
         resolved = await self._repository.resolve_instrument(query.key)
         if resolved is None:
@@ -744,10 +758,22 @@ class MarketQueryService:
         merged = _merge_gaps(effective.synthetic_gaps, durable)
         maximum = self._settings.query_max_gap_metadata
         gaps = merged[:maximum]
+        provider_reasons = set(feed.reason_codes)
+        if (
+            spec.archive_data_types
+            and query.time_range.start < cutoff
+            and await self._repository.archive_coverage_pending(
+                resolved.instrument_id,
+                query.time_range.start,
+                cutoff,
+                data_types=spec.archive_data_types,
+            )
+        ):
+            provider_reasons.add("archive_bootstrap_pending")
         coverage = summarize_coverage(
             effective_range=effective,
             durable_gaps=durable,
-            provider_reason_codes=feed.reason_codes,
+            provider_reason_codes=tuple(provider_reasons),
         )
         return QueryPage(
             data,
@@ -807,6 +833,21 @@ class MarketQueryService:
             all(progress.catchup_complete for _, progress in states),
             tuple(sorted(reasons)),
         )
+
+    def _validate_page(self, page: PageSpec) -> None:
+        limit = page.limit
+        cursor = page.cursor
+        maximum = getattr(self._settings, "query_max_limit", 5000)
+        if limit > maximum:
+            raise RangeLimitError({"limit": limit, "max_limit": maximum}) from None
+        cursor_ceiling = getattr(self._settings, "cursor_max_bytes", 2048)
+        if cursor is not None and len(cursor.encode("utf-8")) > cursor_ceiling:
+            raise InvalidCursorError() from None
+
+    def _validate_symbol_count(self, count: int) -> None:
+        maximum = getattr(self._settings, "query_max_symbols", 100)
+        if count > maximum:
+            raise RangeLimitError({"max_symbols": maximum}) from None
 
     async def _retention_boundary(
         self,

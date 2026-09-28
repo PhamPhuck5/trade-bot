@@ -94,7 +94,7 @@ def register_market_tools(server: MCPServer[object], context: MCPApplicationCont
         end: datetime,
         interval_seconds: PositiveSeconds = 60,
         include_open: bool = False,
-        limit: PageLimit = 500,
+        limit: PageLimit | None = None,
         cursor: Cursor = None,
     ) -> PublicPage[PublicCandleRecord]:
         """Read one configured candle interval in the retained half-open UTC range."""
@@ -104,7 +104,10 @@ def register_market_tools(server: MCPServer[object], context: MCPApplicationCont
                 CandleQuery(
                     key=MarketKey(exchange=exchange, market_type=market_type, symbol=symbol),
                     time_range=TimeRange(start=start, end=end),
-                    page=PageSpec(limit=limit, cursor=cursor),
+                    page=PageSpec(
+                        limit=context.query_default_limit if limit is None else limit,
+                        cursor=cursor,
+                    ),
                     interval_seconds=interval_seconds,
                     include_open=include_open,
                 )
@@ -118,7 +121,7 @@ def register_market_tools(server: MCPServer[object], context: MCPApplicationCont
         symbol: str,
         start: datetime,
         end: datetime,
-        limit: PageLimit = 500,
+        limit: PageLimit | None = None,
         cursor: Cursor = None,
     ) -> PublicPage[PublicTradeRecord]:
         """Read retained raw aggTrade events; older intentional EOL remains visible."""
@@ -128,7 +131,10 @@ def register_market_tools(server: MCPServer[object], context: MCPApplicationCont
                 SeriesQuery(
                     key=MarketKey(exchange=exchange, market_type=market_type, symbol=symbol),
                     time_range=TimeRange(start=start, end=end),
-                    page=PageSpec(limit=limit, cursor=cursor),
+                    page=PageSpec(
+                        limit=context.query_default_limit if limit is None else limit,
+                        cursor=cursor,
+                    ),
                 )
             )
         )
@@ -140,7 +146,7 @@ def register_market_tools(server: MCPServer[object], context: MCPApplicationCont
         symbol: str,
         start: datetime,
         end: datetime,
-        limit: PageLimit = 500,
+        limit: PageLimit | None = None,
         cursor: Cursor = None,
     ) -> PublicPage[PublicFundingRecord]:
         """Read settled funding observations exactly as retained by the historian."""
@@ -150,7 +156,10 @@ def register_market_tools(server: MCPServer[object], context: MCPApplicationCont
                 SeriesQuery(
                     key=MarketKey(exchange=exchange, market_type=market_type, symbol=symbol),
                     time_range=TimeRange(start=start, end=end),
-                    page=PageSpec(limit=limit, cursor=cursor),
+                    page=PageSpec(
+                        limit=context.query_default_limit if limit is None else limit,
+                        cursor=cursor,
+                    ),
                 )
             )
         )
@@ -163,7 +172,7 @@ def register_market_tools(server: MCPServer[object], context: MCPApplicationCont
         resolution_seconds: PositiveSeconds,
         start: datetime,
         end: datetime,
-        limit: PageLimit = 500,
+        limit: PageLimit | None = None,
         cursor: Cursor = None,
     ) -> PublicPage[PublicOpenInterestRecord]:
         """Read one configured native OI resolution exactly; never interpolate or substitute."""
@@ -173,7 +182,10 @@ def register_market_tools(server: MCPServer[object], context: MCPApplicationCont
                 OpenInterestQuery(
                     key=MarketKey(exchange=exchange, market_type=market_type, symbol=symbol),
                     time_range=TimeRange(start=start, end=end),
-                    page=PageSpec(limit=limit, cursor=cursor),
+                    page=PageSpec(
+                        limit=context.query_default_limit if limit is None else limit,
+                        cursor=cursor,
+                    ),
                     resolution_seconds=resolution_seconds,
                 )
             )
@@ -188,7 +200,7 @@ def register_market_tools(server: MCPServer[object], context: MCPApplicationCont
         start: datetime,
         end: datetime,
         feature_schema_version: PositiveSeconds = 1,
-        limit: PageLimit = 500,
+        limit: PageLimit | None = None,
         cursor: Cursor = None,
     ) -> PublicPage[PublicStatisticsRecord]:
         """Read one materialized duration and feature schema without rebuilding EOL data."""
@@ -198,7 +210,10 @@ def register_market_tools(server: MCPServer[object], context: MCPApplicationCont
                 StatisticsQuery(
                     key=MarketKey(exchange=exchange, market_type=market_type, symbol=symbol),
                     time_range=TimeRange(start=start, end=end),
-                    page=PageSpec(limit=limit, cursor=cursor),
+                    page=PageSpec(
+                        limit=context.query_default_limit if limit is None else limit,
+                        cursor=cursor,
+                    ),
                     duration_code=duration_code,
                     feature_schema_version=feature_schema_version,
                 )
@@ -211,7 +226,7 @@ def register_market_tools(server: MCPServer[object], context: MCPApplicationCont
         market_type: MarketType | None = None,
         symbol: tuple[str, ...] = (),
         status: str | None = None,
-        limit: PageLimit = 500,
+        limit: PageLimit | None = None,
         cursor: Cursor = None,
     ) -> PublicPage[PublicInstrumentRecord]:
         """List public instrument metadata without raw exchange metadata or internal IDs."""
@@ -223,7 +238,10 @@ def register_market_tools(server: MCPServer[object], context: MCPApplicationCont
                     market_type=market_type,
                     symbols=symbol,
                     status=status,
-                    page=PageSpec(limit=limit, cursor=cursor),
+                    page=PageSpec(
+                        limit=context.query_default_limit if limit is None else limit,
+                        cursor=cursor,
+                    ),
                 )
             )
         )

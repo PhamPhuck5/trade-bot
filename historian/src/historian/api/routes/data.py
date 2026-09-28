@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
 from historian.api.router import get_market_data_service
 from historian.api.schemas.market import FreshnessParams, GapsParams
@@ -22,7 +22,10 @@ async def check_data_freshness(
 
 @router.get("/gaps", response_model=PublicPage[PublicGapRecord])
 async def find_data_gaps(
+    request: Request,
     params: Annotated[GapsParams, Query()],
     service: Annotated[MarketDataService, Depends(get_market_data_service)],
 ) -> PublicPage[PublicGapRecord]:
-    return await service.find_data_gaps(params.to_command())
+    return await service.find_data_gaps(
+        params.to_command(request.app.state.settings.query_default_limit)
+    )

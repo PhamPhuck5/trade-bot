@@ -48,7 +48,7 @@ def register_data_tools(server: MCPServer[object], context: MCPApplicationContex
         end: datetime,
         feed_type: tuple[FeedType, ...] = (),
         status: tuple[GapStatus, ...] = (),
-        limit: PageLimit = 500,
+        limit: PageLimit | None = None,
         cursor: Cursor = None,
     ) -> PublicPage[PublicGapRecord]:
         """Read overlapping durable gaps without provider, retry, or exception internals."""
@@ -58,7 +58,7 @@ def register_data_tools(server: MCPServer[object], context: MCPApplicationContex
                 GapsQuery(
                     key=MarketKey(exchange, market_type, symbol),
                     time_range=TimeRange(start, end),
-                    page=PageSpec(limit, cursor),
+                    page=PageSpec(context.query_default_limit if limit is None else limit, cursor),
                     feed_types=feed_type,
                     statuses=status,
                 )

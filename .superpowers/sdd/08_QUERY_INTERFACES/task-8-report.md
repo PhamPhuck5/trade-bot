@@ -201,3 +201,55 @@ link successive cleanup failures instead of discarding the previous one. A cycle
 avoids introducing a loop if an exit reuses an exception already in the chain. Deadline-owned
 timeouts remain sanitized log events, as in the prior accepted revision; ordinary replacement
 errors and unsuppressed external cancellation continue to propagate.
+
+## Fresh completion verification — 2026-09-28
+
+Executed on branch `feature/phase-08-query-interfaces-main` with the same local TimescaleDB DSN;
+all commands exited 0:
+
+- Phase-08 unit gate: **139 passed**.
+- Query repository/plan/interface/parity gate: **110 passed**.
+- MCP/auth/protocol/lifespan/startup gate: **38 passed**.
+- Full Historian suite: **831 passed**.
+- Ruff format: **159 files already formatted**.
+- Ruff lint: **all checks passed**.
+- Mypy: **no issues in 90 source files**.
+
+The only pytest warning was the environment-owned `.pytest_cache` directory being unwritable;
+it did not skip or fail a test.
+
+## Final whole-branch review fix pass — 2026-09-28
+
+The required fresh whole-branch review found no Critical issues and four Important issues. The
+single permitted fix pass resolved all four with RED-to-GREEN regressions:
+
+- Latest-price availability is now checked for every requested aggTrade feed even when a retained
+  row exists, so stale/catching-up feeds fail atomically with `latest_price_unavailable`.
+- Archive-backed series consult unfinished `archive_imports` coverage scoped to the requested
+  instrument, data type and range. Overlapping unfinished bootstrap work yields partial coverage
+  with `archive_bootstrap_pending`; unrelated types, instruments and adjacent ranges remain
+  complete.
+- Runtime `query_default_limit`, `query_max_limit`, `query_max_symbols` and `cursor_max_bytes`
+  are enforced by REST/MCP composition and the shared query service before repository reads or
+  cursor decoding.
+- A pure ASGI exception boundary now emits the sanitized `internal_error` response without
+  rethrowing route exceptions to Uvicorn, preventing native exception text and tracebacks from
+  reaching the server logger. Cancellation remains outside the ordinary `Exception` catch.
+
+One review Minor is intentionally deferred: numeric Unix timestamp strings are still accepted by
+the request parser even though the public contract describes RFC3339-only timestamps. Per the
+execution-plan review policy, Minor findings are recorded but are not included in the Important
+fix pass.
+
+Fresh final evidence after these fixes, all exit code 0:
+
+- Phase-08 unit gate: **139 passed**.
+- Query repository/plan/interface/parity gate: **116 passed**.
+- MCP/auth/protocol/lifespan/startup gate: **38 passed**.
+- Full Historian regression gate: **837 passed**.
+- Ruff format: **159 files already formatted**.
+- Ruff lint: **all checks passed**.
+- Mypy: **no issues in 90 source files**.
+
+The only warning remained the environment-owned `.pytest_cache` permission warning; no test was
+skipped or failed in the final full run.
