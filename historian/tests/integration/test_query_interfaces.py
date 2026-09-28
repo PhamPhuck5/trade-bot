@@ -1266,6 +1266,7 @@ async def test_rest_authentication_and_readiness_precede_route_validation(
         "/v1/instruments?status=TRADING&status=BREAK",
         "/v1/instruments?symbol=BTCUSDT,ETHUSDT",
         "/v1/prices/latest?exchange=binance&market_type=spot&symbol=BTCUSDT,ETHUSDT",
+        f"/v1/trades?exchange=binance&market_type=spot&symbol=BTCUSDT,ETHUSDT&{SERIES_RANGE}",
     ),
 )
 async def test_rest_request_validation_is_normalized_before_service(url: str) -> None:

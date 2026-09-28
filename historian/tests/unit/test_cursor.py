@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+from collections.abc import Callable
 from dataclasses import FrozenInstanceError, replace
 from datetime import datetime
 
@@ -81,6 +82,19 @@ def test_validation_limits_latest_symbols_and_rejects_duplicates() -> None:
         LatestPricesQuery("binance", MarketType.SPOT, tuple(f"S{i}" for i in range(101)))
     with pytest.raises(ValidationError, match="invalid_request"):
         LatestPricesQuery("binance", MarketType.SPOT, ("btcusdt", "BTCUSDT"))
+
+
+@pytest.mark.parametrize(
+    "build",
+    (
+        lambda: MarketKey("binance", MarketType.SPOT, "BTCUSDT,ETHUSDT"),
+        lambda: LatestPricesQuery("binance", MarketType.SPOT, ("BTCUSDT", "ETHUSDT,SOLUSDT")),
+        lambda: InstrumentListQuery(symbols=("BTCUSDT,ETHUSDT",)),
+    ),
+)
+def test_validation_rejects_comma_encoded_symbol_lists(build: Callable[[], object]) -> None:
+    with pytest.raises(ValidationError, match="invalid_request"):
+        build()
 
 
 @pytest.mark.parametrize("kind", ["interval", "resolution", "schema"])

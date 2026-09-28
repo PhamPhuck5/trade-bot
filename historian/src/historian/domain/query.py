@@ -30,8 +30,17 @@ def _utc(value: datetime) -> datetime:
 def _identity(exchange: str, symbol: str) -> tuple[str, str]:
     if not isinstance(exchange, str) or not isinstance(symbol, str):
         raise ValidationError()
-    normalized = (exchange.strip().lower(), symbol.strip().upper())
-    if not all(normalized):
+    normalized_exchange = exchange.strip().lower()
+    if not normalized_exchange:
+        raise ValidationError()
+    return normalized_exchange, _normalize_symbol(symbol)
+
+
+def _normalize_symbol(symbol: object) -> str:
+    if not isinstance(symbol, str):
+        raise ValidationError()
+    normalized = symbol.strip().upper()
+    if not normalized or "," in normalized:
         raise ValidationError()
     return normalized
 
@@ -157,9 +166,7 @@ class InstrumentListQuery:
             if not exchange:
                 raise ValidationError()
             object.__setattr__(self, "exchange", exchange)
-        symbols = tuple(sorted({symbol.strip().upper() for symbol in self.symbols}))
-        if any(not symbol for symbol in symbols):
-            raise ValidationError()
+        symbols = tuple(sorted({_normalize_symbol(symbol) for symbol in self.symbols}))
         object.__setattr__(self, "symbols", symbols)
 
 
@@ -174,8 +181,8 @@ class LatestPricesQuery:
         object.__setattr__(self, "exchange", exchange)
         if not isinstance(self.market_type, MarketType):
             raise ValidationError()
-        symbols = tuple(symbol.strip().upper() for symbol in self.symbols)
-        if not symbols or any(not symbol for symbol in symbols):
+        symbols = tuple(_normalize_symbol(symbol) for symbol in self.symbols)
+        if not symbols:
             raise ValidationError()
         if len(symbols) > 100:
             raise RangeLimitError()

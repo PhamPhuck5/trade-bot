@@ -70,6 +70,14 @@ class _MCPService:
         self.calls.append(query)
         return _empty_page()
 
+    async def get_latest_prices(self, query: object) -> PublicPage:  # type: ignore[type-arg]
+        self.calls.append(query)
+        return _empty_page()
+
+    async def get_trades(self, query: object) -> PublicPage:  # type: ignore[type-arg]
+        self.calls.append(query)
+        return _empty_page()
+
     async def get_open_interest(self, query: object) -> PublicPage:  # type: ignore[type-arg]
         self.calls.append(query)
         raise UnsupportedResolutionError(
@@ -196,4 +204,62 @@ async def test_mcp_command_validation_uses_same_safe_domain_error() -> None:
 
     assert result.is_error is True
     assert '"code":"invalid_request"' in result.content[0].text  # type: ignore[union-attr]
+    assert service.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool_name", "arguments"),
+    (
+        (
+            "get_instruments",
+            {"exchange": "binance", "market_type": "spot", "symbol": ["BTCUSDT,ETHUSDT"]},
+        ),
+        (
+            "get_latest_prices",
+            {
+                "exchange": "binance",
+                "market_type": "spot",
+                "symbol": ["BTCUSDT,ETHUSDT"],
+            },
+        ),
+        (
+            "get_trades",
+            {
+                "exchange": "binance",
+                "market_type": "spot",
+                "symbol": "BTCUSDT,ETHUSDT",
+                "start": "2026-09-27T00:00:00Z",
+                "end": "2026-09-28T00:00:00Z",
+            },
+        ),
+    ),
+)
+async def test_mcp_rejects_comma_encoded_symbols_before_facade(
+    tool_name: str, arguments: dict[str, object]
+) -> None:
+    service = _MCPService()
+    mounted = create_mcp(
+        MCPApplicationContext(
+            BuildInfo("historian", "0.1.0", 8),
+            ReadinessRegistry(recovery_stable_seconds=0),
+            cast(MarketDataService, service),
+        ),
+        _settings(),
+    )
+
+    async with mounted.server.session_manager.run():
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=mounted.app),
+            base_url="http://testserver",
+        ) as client:
+            async with streamable_http_client("http://testserver/", http_client=client) as streams:
+                async with ClientSession(*streams) as session:
+                    await session.initialize()
+                    result = await session.call_tool(tool_name, arguments)
+
+    assert result.is_error is True
+    content = result.content[0].text  # type: ignore[union-attr]
+    assert '"code":"invalid_request"' in content
+    assert "BTCUSDT" not in content
     assert service.calls == []

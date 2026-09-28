@@ -29,3 +29,11 @@
 - MCP SDK 2.2.0 adds its standard `Error executing tool <name>: ` framing before the `ToolError` message. The message payload itself is the compact `PublicErrorEnvelope` JSON required by the contract; parity tests parse that JSON and assert secrets/native exception text are absent.
 - `tests/integration/test_mcp_protocol.py` required a narrow Phase-04 regression update because its old exact-two-tool assertion and two-field context construction became invalid once Phase 08 registered eleven tools.
 - No plan/document file or unrelated dirty user file was modified or staged.
+
+## Review round 1
+
+- Centralized public symbol normalization in the domain query contract. `MarketKey`, `LatestPricesQuery`, and `InstrumentListQuery` now all reject comma-encoded symbol lists with the same sanitized `invalid_request` error while preserving uppercase normalization, latest-request order, and instrument-list sort/deduplication.
+- Kept the REST boundary guard as harmless defense in depth; the shared domain is now authoritative for both transports and every series command through `MarketKey`.
+- Added RED-to-GREEN unit coverage plus official MCP-client regressions for instrument, latest-price, and trade inputs. All three reject before facade invocation and reveal neither rejected symbols nor internal exceptions. Added the matching REST series regression.
+- Review-focused verification: `125 passed, 4 skipped` across cursor, REST, MCP mount/protocol, and transport tests before the fresh full gate.
+- Fresh full gate: DB-backed suite `779 passed in 89.69s`; Ruff format/check and strict mypy all clean (`90` source files).
