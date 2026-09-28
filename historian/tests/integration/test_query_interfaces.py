@@ -1722,7 +1722,7 @@ ROUTE_CASES = (
 
 
 @pytest.mark.asyncio
-async def test_rest_discovery_exposes_exact_phase_8_get_routes_and_models() -> None:
+async def test_rest_discovery_exposes_exact_phase_9_routes_and_models() -> None:
     app = await _ready_route_app(RouteServiceSpy())
     schema = app.openapi()
     paths = {
@@ -1735,6 +1735,10 @@ async def test_rest_discovery_exposes_exact_phase_8_get_routes_and_models() -> N
         "/v1/candles": ("GET",),
         "/v1/data/freshness": ("GET",),
         "/v1/data/gaps": ("GET",),
+        "/v1/datasets/exports": ("POST",),
+        "/v1/datasets/exports/{export_id}": ("GET",),
+        "/v1/datasets/exports/{export_id}/artifacts/{artifact_id}": ("GET",),
+        "/v1/datasets/exports/{export_id}/manifest": ("GET",),
         "/v1/funding": ("GET",),
         "/v1/instruments": ("GET",),
         "/v1/market-statistics": ("GET",),
@@ -1743,7 +1747,7 @@ async def test_rest_discovery_exposes_exact_phase_8_get_routes_and_models() -> N
         "/v1/trades": ("GET",),
     }
     assert all(not path.endswith("/") for path in paths)
-    assert not any(path.startswith("/v1/datasets") for path in schema["paths"])
+    assert sum(path.startswith("/v1/datasets") for path in schema["paths"]) == 4
     assert "PublicQueryMeta" in schema["components"]["schemas"]
 
 
