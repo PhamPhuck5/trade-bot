@@ -69,6 +69,11 @@ async def rows(*values: CandleRecord) -> AsyncIterator[CandleRecord]:
         yield value
 
 
+async def broken_rows(value: CandleRecord) -> AsyncIterator[CandleRecord]:
+    yield value
+    raise RuntimeError("injected stream failure")
+
+
 def test_selection_path_contains_complete_identity() -> None:
     path = selection_relative_dir(resolved().selection)
     assert path.as_posix() == (
@@ -112,3 +117,24 @@ async def test_empty_input_creates_no_file(tmp_path: Path) -> None:
         WriterLimits(min_free_bytes=0, min_free_ratio=0),
     )
     assert await writer.write_selection(uuid4(), resolved(), rows()) == ()
+
+
+@pytest.mark.asyncio
+async def test_stream_failure_closes_partial_parquet_file(tmp_path: Path) -> None:
+    writer = PartitionedParquetWriter(
+        tmp_path,
+        ExportSchemaRegistry(),
+        WriterLimits(1, 1, 10, 0, 0),
+    )
+    export_id = uuid4()
+
+    with pytest.raises(RuntimeError, match="injected stream failure"):
+        await writer.write_selection(
+            export_id,
+            resolved(),
+            broken_rows(candle(datetime(2024, 1, 1, tzinfo=UTC))),
+        )
+
+    partial = next((tmp_path / f"{export_id}.tmp").rglob("*.parquet"))
+    partial.unlink()
+    assert not partial.exists()

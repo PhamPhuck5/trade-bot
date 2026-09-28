@@ -98,29 +98,37 @@ class PartitionedParquetWriter:
         part: _Part | None = None
         counters: dict[tuple[int, int], int] = {}
         previous: datetime | None = None
-        async for row in rows:
-            timestamp = membership_time(selection.selection, row)
-            if previous is not None and timestamp < previous:
-                raise DataInvariantError({"reason": "export_rows_not_ordered"})
-            previous = timestamp
-            partition = (timestamp.year, timestamp.month)
-            if (
-                part is None
-                or _part_partition(part) != partition
-                or part.rows + len(part.buffer) >= self._limits.part_max_rows
-            ):
-                if part is not None:
-                    artifacts.append(await self._finish_part(part, selection))
-                index = counters.get(partition, 0)
-                counters[partition] = index + 1
-                part = await self._open_part(staging, selection.selection, schema, partition, index)
-            part.buffer.append(self._schemas.encode_row(selection, row))
-            self.peak_buffered_rows = max(self.peak_buffered_rows, len(part.buffer))
-            if (
-                len(part.buffer) >= self._limits.arrow_batch_rows
-                or part.rows + len(part.buffer) >= self._limits.part_max_rows
-            ):
-                await self._flush(part)
+        try:
+            async for row in rows:
+                timestamp = membership_time(selection.selection, row)
+                if previous is not None and timestamp < previous:
+                    raise DataInvariantError({"reason": "export_rows_not_ordered"})
+                previous = timestamp
+                partition = (timestamp.year, timestamp.month)
+                if (
+                    part is None
+                    or _part_partition(part) != partition
+                    or part.rows + len(part.buffer) >= self._limits.part_max_rows
+                ):
+                    if part is not None:
+                        artifacts.append(await self._finish_part(part, selection))
+                        part = None
+                    index = counters.get(partition, 0)
+                    counters[partition] = index + 1
+                    part = await self._open_part(
+                        staging, selection.selection, schema, partition, index
+                    )
+                part.buffer.append(self._schemas.encode_row(selection, row))
+                self.peak_buffered_rows = max(self.peak_buffered_rows, len(part.buffer))
+                if (
+                    len(part.buffer) >= self._limits.arrow_batch_rows
+                    or part.rows + len(part.buffer) >= self._limits.part_max_rows
+                ):
+                    await self._flush(part)
+        except BaseException:
+            if part is not None:
+                await asyncio.to_thread(part.writer.close)
+            raise
         if part is not None:
             artifacts.append(await self._finish_part(part, selection))
         return tuple(artifacts)
