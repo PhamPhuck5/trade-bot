@@ -52,7 +52,32 @@ async def test_schema_verifier_and_required_indexes(schema_db: asyncpg.Connectio
         "ix_statistics_series",
         "ix_statistics_recompute",
         "ix_statistics_eol",
+        "ix_dataset_exports_claim",
+        "ix_dataset_artifacts_export",
     } <= index_names
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_export_tables_keep_phase_nine_lifecycle_contract(
+    schema_db: asyncpg.Connection,
+) -> None:
+    export_columns = {
+        row["column_name"]
+        for row in await schema_db.fetch(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema='public' AND table_name='dataset_exports'"
+        )
+    }
+    artifact_columns = {
+        row["column_name"]
+        for row in await schema_db.fetch(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema='public' AND table_name='dataset_artifacts'"
+        )
+    }
+    assert {"request", "progress", "manifest", "heartbeat_at", "next_attempt_at"} <= export_columns
+    assert {"relative_path", "partition_values", "sha256", "deleted_at"} <= artifact_columns
 
 
 @pytest.mark.database
