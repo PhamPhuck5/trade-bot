@@ -5,6 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from historian.config import Settings
+from historian.domain.lifecycle import RuntimeProfile
 
 
 def valid_settings(**overrides: object) -> Settings:
@@ -21,6 +22,7 @@ def valid_settings(**overrides: object) -> Settings:
 def test_settings_defaults_are_locked() -> None:
     settings = valid_settings()
 
+    assert settings.runtime_profile is RuntimeProfile.NORMAL
     assert settings.bootstrap_start == datetime(2020, 1, 1, tzinfo=UTC)
     assert settings.raw_trade_retention_days == 3
     assert settings.monthly_archive_max_bytes == 536_870_912

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import re
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -10,6 +11,7 @@ from typing import Annotated, Literal
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from historian.domain.lifecycle import RuntimeProfile, StaticPolicy
 from historian.domain.statistics import DurationCode
 from historian.statistics.retention import (
     DEFAULT_STATISTICS_RETENTION,
@@ -19,6 +21,7 @@ from historian.statistics.retention import (
 PositiveInt = Annotated[int, Field(gt=0)]
 
 MATERIALIZED_CANDLE_INTERVALS_SECONDS = frozenset({60})
+QUERY_CANDLE_INTERVALS_SECONDS = frozenset({60, 300, 900})
 NATIVE_OI_RESOLUTIONS_SECONDS = frozenset({60, 300})
 MATERIALIZED_STATISTICS_DURATIONS = frozenset(DurationCode)
 MATERIALIZED_STATISTICS_SCHEMA_VERSIONS = frozenset({1})
@@ -54,7 +57,18 @@ class Settings(BaseSettings):
     provider_retry_initial_seconds: PositiveInt = 1
     provider_retry_max_seconds: PositiveInt = 60
     readiness_recovery_stable_seconds: Annotated[int, Field(ge=0)] = 10
+    runtime_profile: RuntimeProfile = RuntimeProfile.NORMAL
     bootstrap_start: datetime = datetime(2020, 1, 1, tzinfo=UTC)
+    training_export_start: datetime = datetime(2020, 1, 1, tzinfo=UTC)
+    training_export_instruments: tuple[str, ...] = (
+        "binance:usd_m_perpetual:BTCUSDT",
+        "binance:usd_m_perpetual:ETHUSDT",
+        "binance:usd_m_perpetual:SOLUSDT",
+    )
+    candle_static_delay_seconds: Annotated[int, Field(ge=0)] = 0
+    funding_static_delay_seconds: Annotated[int, Field(ge=0)] = 0
+    open_interest_static_delay_seconds: Annotated[int, Field(ge=0)] = 0
+    statistics_static_delay_seconds: Annotated[int, Field(ge=0)] = 0
     raw_trade_retention_days: Annotated[int, Field(ge=1, le=7)] = 3
     monthly_archive_max_bytes: PositiveInt = Field(
         default=536_870_912,
@@ -105,7 +119,12 @@ class Settings(BaseSettings):
     query_max_gap_metadata: Annotated[int, Field(gt=0, le=100)] = 100
     query_max_response_bytes: Annotated[int, Field(gt=0, le=8_388_608)] = 8_388_608
     cursor_max_bytes: Annotated[int, Field(gt=0, le=2048)] = 2048
-    query_candle_intervals_seconds: frozenset[int] = Field(default_factory=lambda: frozenset({60}))
+    query_candle_intervals_seconds: frozenset[int] = Field(
+        default_factory=lambda: frozenset(QUERY_CANDLE_INTERVALS_SECONDS)
+    )
+    export_candle_intervals_seconds: frozenset[int] = Field(
+        default_factory=lambda: frozenset(MATERIALIZED_CANDLE_INTERVALS_SECONDS)
+    )
     query_open_interest_resolutions_seconds: frozenset[int] = Field(
         default_factory=lambda: frozenset({60, 300})
     )
@@ -119,6 +138,19 @@ class Settings(BaseSettings):
         """Return the monthly archive cap under its legacy Phase 5 name."""
 
         return self.monthly_archive_max_bytes
+
+    @property
+    def static_policy(self) -> StaticPolicy:
+        """Return the immutable lifecycle policy configured for this process."""
+
+        return StaticPolicy(
+            candle_delay=timedelta(seconds=self.candle_static_delay_seconds),
+            funding_delay=timedelta(seconds=self.funding_static_delay_seconds),
+            open_interest_delay=timedelta(seconds=self.open_interest_static_delay_seconds),
+            statistics_delay=timedelta(seconds=self.statistics_static_delay_seconds),
+            daily_archive_grace=timedelta(hours=self.archive_daily_publication_grace_hours),
+            monthly_archive_grace=timedelta(days=self.archive_monthly_publication_grace_days),
+        )
 
     @field_validator("api_key")
     @classmethod
@@ -141,12 +173,22 @@ class Settings(BaseSettings):
             raise ValueError("MCP host and origin values must not be empty")
         return value
 
-    @field_validator("bootstrap_start")
+    @field_validator("bootstrap_start", "training_export_start")
     @classmethod
-    def validate_bootstrap_start(cls, value: datetime) -> datetime:
+    def validate_aware_datetime(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError("bootstrap_start must include a timezone")
+            raise ValueError("datetime must include a timezone")
         return value.astimezone(UTC)
+
+    @field_validator("training_export_instruments")
+    @classmethod
+    def validate_training_export_instruments(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        pattern = re.compile(r"^[a-z0-9_]+:[a-z0-9_]+:[A-Z0-9]+$")
+        if not value or len(value) != len(set(value)) or any(
+            pattern.fullmatch(item) is None for item in value
+        ):
+            raise ValueError("invalid training export instruments")
+        return value
 
     @field_validator("statistics_retention_days")
     @classmethod
@@ -158,6 +200,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "query_candle_intervals_seconds",
+        "export_candle_intervals_seconds",
         "query_open_interest_resolutions_seconds",
         "query_statistics_schema_versions",
         mode="before",
@@ -176,9 +219,16 @@ class Settings(BaseSettings):
         if (
             not value
             or any(type(item) is not int or item <= 0 for item in value)
-            or not value <= MATERIALIZED_CANDLE_INTERVALS_SECONDS
+            or not value <= QUERY_CANDLE_INTERVALS_SECONDS
         ):
             raise ValueError("invalid query candle intervals")
+        return value
+
+    @field_validator("export_candle_intervals_seconds")
+    @classmethod
+    def validate_export_candle_intervals(cls, value: frozenset[int]) -> frozenset[int]:
+        if not value or value != MATERIALIZED_CANDLE_INTERVALS_SECONDS:
+            raise ValueError("invalid export candle intervals")
         return value
 
     @field_validator("query_open_interest_resolutions_seconds")
