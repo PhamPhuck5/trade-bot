@@ -40,6 +40,7 @@ class Supervisor:
         self._tasks: dict[asyncio.Task[None], _TaskRecord] = {}
         self._failed: dict[str, _TaskRecord] = {}
         self._started = False
+        self._peak_pending_count = 0
         self._critical_failure: BaseException | None = None
         self._health = health
         self._sleep = sleep
@@ -90,6 +91,7 @@ class Supervisor:
 
         task = asyncio.create_task(owned(), name=name)
         self._tasks[task] = _TaskRecord(name, critical, failure_kind)
+        self._peak_pending_count = max(self._peak_pending_count, self.pending_count)
         task.add_done_callback(self._task_done)
         return task
 
@@ -200,6 +202,10 @@ class Supervisor:
     @property
     def pending_count(self) -> int:
         return sum(not task.done() for task in self._tasks)
+
+    @property
+    def peak_pending_count(self) -> int:
+        return self._peak_pending_count
 
     def health_snapshot(self) -> WorkerHealthSnapshot:
         for task in tuple(self._tasks):

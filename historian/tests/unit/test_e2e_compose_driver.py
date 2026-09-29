@@ -110,7 +110,7 @@ def test_context_captures_sanitized_logs_and_always_downs_volumes() -> None:
 
     def run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(args)
-        output = "api-secret control-secret" if args[-1] == "logs" else ""
+        output = "api-secret control-secret C:\\repo\\historian" if "logs" in args else "running"
         return subprocess.CompletedProcess(args, 0, output, "")
 
     project = ComposeProject(
@@ -127,8 +127,44 @@ def test_context_captures_sanitized_logs_and_always_downs_volumes() -> None:
         with project:
             raise RuntimeError("scenario failed")
 
-    assert project.diagnostics == "[REDACTED] [REDACTED]"
+    assert "compose ps" in project.diagnostics
+    assert "compose logs (tail 200)" in project.diagnostics
+    assert "[REDACTED] [REDACTED]" in project.diagnostics
+    assert "C:\\repo\\historian" not in project.diagnostics
+    assert "[REDACTED_PATH]" in project.diagnostics
+    assert any(args[-4:] == ["ps", "--all", "--format", "json"] for args in calls)
+    log_call = next(args for args in calls if "logs" in args)
+    assert log_call[-4:] == ["logs", "--no-color", "--tail", "200"]
     assert calls[-1][-3:] == ["down", "--volumes", "--remove-orphans"]
+
+
+def test_partial_startup_failure_captures_diagnostics_and_cleans_project() -> None:
+    calls: list[list[str]] = []
+
+    def run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if "up" in args:
+            return subprocess.CompletedProcess(args, 1, "", "startup failed")
+        output = "api-secret" if "logs" in args else "created container"
+        return subprocess.CompletedProcess(args, 0, output, "")
+
+    project = ComposeProject(
+        Path("/repo"),
+        name="historian-e2e-0123456789ab",
+        api_port=18001,
+        db_port=55431,
+        api_key="api-secret",
+        runner=run,
+    )
+
+    with pytest.raises(ComposeCommandError, match="compose_command_failed") as raised:
+        with project:
+            pass
+
+    assert calls[-1][-3:] == ["down", "--volumes", "--remove-orphans"]
+    assert "[REDACTED]" in project.diagnostics
+    assert "compose ps" in project.diagnostics
+    assert any("Phase-10 Compose diagnostics" in note for note in raised.value.__notes__)
 
 
 def test_wait_live_polls_http_errors_until_success() -> None:

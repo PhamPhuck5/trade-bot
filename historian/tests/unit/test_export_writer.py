@@ -103,6 +103,8 @@ async def test_writer_rotates_parts_and_verifies_parquet(tmp_path: Path) -> None
         ),
     )
     assert [item.row_count for item in artifacts] == [2, 1]
+    assert writer.peak_buffered_rows == 1
+    assert writer.peak_part_rows == 2
     assert [Path(item.relative_path).name for item in artifacts] == [
         "part-00000.parquet",
         "part-00001.parquet",

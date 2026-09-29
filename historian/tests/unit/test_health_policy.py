@@ -124,6 +124,29 @@ async def test_optional_failure_degrades_data_without_revoking_readiness() -> No
     assert [(item.code, item.count) for item in data.issues] == [("optional_stream_failed", 1)]
 
 
+@pytest.mark.asyncio
+async def test_optional_current_stream_that_ages_out_is_reported_stale() -> None:
+    registry = await registry_with_components()
+    required = StreamRequirement("required", "provider", True, 3_600, 5)
+    optional = StreamRequirement("optional", "provider", False, 30, 5)
+    await registry.register_stream(required)
+    await registry.register_stream(optional)
+    await registry.update_stream(required.stream_key, progress())
+    await registry.update_stream(optional.stream_key, progress())
+    await registry.evaluate(NOW)
+
+    snapshot = await registry.operational_snapshot()
+    assert snapshot.streams.optional_current == 1
+
+    await registry.evaluate(NOW + timedelta(seconds=36))
+    ready, data = await projections(registry)
+
+    assert ready.status == "ready"
+    assert data.status == "degraded"
+    assert data.streams.optional_current == 0
+    assert [(item.code, item.count) for item in data.issues] == [("optional_stream_stale", 1)]
+
+
 @pytest.mark.parametrize(
     ("internal_code", "public_code"),
     [
@@ -259,6 +282,28 @@ async def test_storage_projection_is_bounded_and_contains_no_source_details() ->
         ("export_disk_pressure", 1),
         ("historical_gap_unresolved", 3),
     ]
+
+
+@pytest.mark.asyncio
+async def test_storage_projection_accepts_runtime_owner_shape() -> None:
+    registry = await registry_with_components()
+    await registry.set_storage_details(
+        {
+            "gaps": [
+                {"reason_code": "provider_disconnect", "count": 2},
+                {"reason_code": "agg_trade_discontinuity", "count": 3},
+            ],
+            "archive": [{"status": "failed", "reason_code": "archive_disk_pressure", "count": 1}],
+            "eol": [],
+            "eol_pending_rows": 0,
+        }
+    )
+    await registry.evaluate(NOW)
+
+    _ready, data = await projections(registry)
+
+    assert data.streams.unresolved_gaps == 5
+    assert data.storage.archive_disk_pressure is True
 
 
 @pytest.mark.asyncio

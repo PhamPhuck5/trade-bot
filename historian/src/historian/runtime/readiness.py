@@ -238,18 +238,19 @@ class ReadinessRegistry:
                     optional_total += 1
                     if issue is None:
                         optional_current += 1
-                    elif state is not None and state.phase in {
-                        StreamPhase.FAILED,
-                        StreamPhase.STALE,
-                        StreamPhase.STOPPED,
-                    }:
-                        stream_issues.append("optional_stream_failed")
+                    elif issue == "optional_stream_stale":
+                        stream_issues.append(issue)
+                    elif issue == "optional_stream_failed":
+                        stream_issues.append(issue)
+                    else:
+                        stream_issues.append("optional_stream_not_current")
 
             unresolved_gaps = _unresolved_gap_count(self._storage_details.get("gaps"))
             storage = StorageHealthSnapshot(
                 archive_disk_pressure=_strict_bool(
                     self._storage_details.get("archive_disk_pressure")
-                ),
+                )
+                or _contains_reason(self._storage_details.get("archive"), "archive_disk_pressure"),
                 export_disk_pressure=_strict_bool(
                     self._storage_details.get("export_disk_pressure")
                 ),
@@ -389,10 +390,15 @@ def _stream_issue(
 def _unresolved_gap_count(value: object) -> int:
     if not isinstance(value, list):
         return 0
-    return sum(
-        _nonnegative_int(item.get("count"))
+    return sum(_nonnegative_int(item.get("count")) for item in value if isinstance(item, dict))
+
+
+def _contains_reason(value: object, reason_code: str) -> bool:
+    return isinstance(value, list) and any(
+        isinstance(item, dict)
+        and item.get("reason_code") == reason_code
+        and _nonnegative_int(item.get("count")) > 0
         for item in value
-        if isinstance(item, dict) and item.get("reason_code") == "unresolved_gap"
     )
 
 

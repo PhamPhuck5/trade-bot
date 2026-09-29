@@ -24,8 +24,10 @@ from historian.domain.market import (
 )
 from historian.exchanges.base import build_stream_key
 from historian.ingestion.base import FeedPipeline, StreamBinding
-from historian.repositories.gaps import GapRepository
+from historian.ingestion.repair import RepairScheduler
+from historian.repositories.gaps import GapClaim, GapRepository
 from historian.repositories.instruments import MetadataRepository
+from historian.repositories.trades import TradeRepository
 from historian.runtime.models import (
     ProviderSpec,
     StreamPhase,
@@ -287,6 +289,7 @@ class DeterministicProviderRuntime:
         metadata: MetadataRepository,
         pipelines: Mapping[FeedType, FeedPipeline],
         gaps: GapRepository,
+        trades: TradeRepository,
     ) -> None:
         self.provider_id = spec.id
         self.requirements = _requirements(spec)
@@ -294,6 +297,7 @@ class DeterministicProviderRuntime:
         self._metadata = metadata
         self._pipelines = MappingProxyType(dict(pipelines))
         self._gaps = gaps
+        self._trades = trades
         self._bindings: tuple[StreamBinding, ...] | None = None
         self._session: DeterministicLiveSession | None = None
         self._queues: dict[str, asyncio.Queue[MarketRecord]] = {}
@@ -409,12 +413,6 @@ class DeterministicProviderRuntime:
                             checkpoint.last_native_sequence,
                             checkpoint.last_event_time,
                         )
-                    for claim in await self._gaps.claim_due(self._state.clock.now(), 100):
-                        await self._gaps.mark_resolved(
-                            claim.id,
-                            claim.attempt_count,
-                            self._state.clock.now(),
-                        )
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -433,6 +431,35 @@ class DeterministicProviderRuntime:
                 )
                 if binding.requirement.required_for_ready:
                     raise
+        await RepairScheduler(
+            self._gaps,
+            {feed.value: self._verify_repaired_gap for feed in FeedType},
+        ).run_once(self._state.clock.now(), 100)
+
+    async def _verify_repaired_gap(self, claim: GapClaim) -> bool:
+        if claim.instrument_id is None:
+            return False
+        checkpoint = await self._trades.get_checkpoint(claim.stream_key)
+        if (
+            checkpoint is None
+            or checkpoint.last_event_time + timedelta(microseconds=1) < claim.gap_end
+        ):
+            return False
+        if (
+            claim.feed_type != FeedType.AGG_TRADE.value
+            or claim.first_sequence is None
+            or claim.last_sequence is None
+        ):
+            return True
+        async with self._trades.pool.acquire() as connection:
+            count = await connection.fetchval(
+                "SELECT count(*) FROM market_trades WHERE instrument_id=$1 "
+                "AND native_aggregate_id BETWEEN $2 AND $3",
+                claim.instrument_id,
+                claim.first_sequence,
+                claim.last_sequence,
+            )
+        return int(count) == claim.last_sequence - claim.first_sequence + 1
 
     async def emit_ids(self, identifiers: tuple[int, ...]) -> None:
         if self._session is None:
@@ -644,7 +671,6 @@ class E2EHarness:
         records = self.archive.records()
         await self.runtime.emit_archive(records)
         changed = await self._reconcile()
-        self.state.observe_counter("archive_reducer_bucket_count", changed)
         return {"records": len(records), "statistics_rows_changed": changed}
 
 

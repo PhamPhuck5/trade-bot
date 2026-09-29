@@ -22,3 +22,9 @@ Chỉ tạo historical hypertable khi cadence/use case đã chốt. RAM latest c
 ## Microstructure — liquidation/order book
 
 Xem `document/ROADMAP_MICROSTRUCTURE.md`; cần source/recovery/storage contract riêng.
+
+## Observability — metrics and exporters
+
+- MVP dùng structured JSON logs cùng `/health/live`, `/health/ready`, `/health/data`; không có `/metrics` hoặc in-process metrics registry.
+- Chỉ thêm Prometheus/OpenTelemetry/exporter sau khi có deployment/alerting consumer cụ thể và cardinality budget.
+- Packet tương lai phải định nghĩa label allowlist, histogram buckets, scrape/auth boundary, retention cost và cách metrics không trở thành state owner thứ hai.

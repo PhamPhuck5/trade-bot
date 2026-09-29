@@ -40,6 +40,8 @@ async def test_connect_and_close_are_idempotent(monkeypatch: pytest.MonkeyPatch)
     await database.connect()
     await database.connect()
     assert await database.is_available() is True
+    assert database.checked_out == 0
+    assert database.peak_checked_out == 1
     await database.close()
     await database.close()
 

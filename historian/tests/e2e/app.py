@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-import json
+import asyncio
+import hashlib
 import os
+import zipfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -16,20 +18,18 @@ from historian.app import create_app as create_production_app
 from historian.config import get_settings
 from historian.db.pool import Database
 from historian.domain.market import FeedType, InstrumentSnapshot, MarketType
-from historian.domain.statistics import (
-    DurationCode,
-    TradeCoverage,
-    TradeNamespaceWrite,
-    bucket_for,
-)
+from historian.domain.statistics import DurationCode, bucket_for
+from historian.exchanges.binance.archive.catalog import ArchiveObject, ArchivePeriodKind
+from historian.exchanges.binance.archive.download import VerifiedArchive
+from historian.ingestion.tasks.archive import ArchiveWorker
 from historian.ingestion.tasks.statistics import NAMESPACES, MarketStatisticsCoordinator
 from historian.ingestion.tasks.trades import TradeMinuteFinalizer
+from historian.repositories.archive_imports import ArchiveRegistration
 from historian.repositories.gaps import GapRepository
 from historian.repositories.instruments import MetadataRepository
 from historian.runtime.models import ProviderSpec, RedactedCredentials
 from historian.runtime.providers import ProviderConfiguration, ProviderRegistry
 from historian.runtime.trade_runtime import Phase6TradeRuntime
-from historian.statistics.trades import reduce_trades
 from tests.e2e.control import create_control_router
 from tests.e2e.fake_runtime import (
     DeterministicProviderRuntime,
@@ -40,6 +40,22 @@ from tests.e2e.fake_runtime import (
 )
 
 _START = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+class _FixtureArchiveDownloader:
+    def __init__(self, verified: VerifiedArchive) -> None:
+        self._verified = verified
+
+    async def fetch_checksum(self, _archive: ArchiveObject) -> str:
+        return self._verified.actual_sha256
+
+    async def fetch(self, _archive: ArchiveObject, expected_sha256: str) -> VerifiedArchive:
+        if expected_sha256 != self._verified.actual_sha256:
+            raise ValueError("fixture_archive_checksum_mismatch")
+        return self._verified
+
+    async def discard(self, path: Path) -> None:
+        await asyncio.to_thread(path.unlink, missing_ok=True)
 
 
 def create_app() -> FastAPI:
@@ -70,6 +86,7 @@ def create_app() -> FastAPI:
                 state=harness.state,
                 metadata=metadata,
                 gaps=GapRepository(database),
+                trades=services.trades,
                 pipelines={
                     feed: services.pipelines.require(feed)
                     for feed in (
@@ -119,30 +136,34 @@ def create_app() -> FastAPI:
                     minute.start,
                     minute.end,
                 )
-                verified = TradeNamespaceWrite(
-                    trade_binding.instrument_id,
-                    minute,
-                    1,
-                    minute.end,
-                    reduce_trades(trades),
-                    TradeCoverage(
-                        state="verified",
-                        terminal=True,
-                        complete=True,
-                        source="binance_archive",
-                        source_checksum="a" * 64,
-                        archive_import_ids=(),
-                        first_event_time=trades[0].event_time if trades else None,
-                        last_event_time=trades[-1].event_time if trades else None,
-                        known_gap_ids=(),
+                verified = await _write_fixture_trade_archive(settings.archive_temp_dir, trades)
+                source_url = "https://fixture.invalid/BTCUSDT-aggTrades-2026-01-01.zip"
+                await services.imports.register(
+                    ArchiveRegistration(
+                        instrument_id=trade_binding.instrument_id,
+                        data_type="aggTrades",
+                        resolution="",
+                        period_kind=ArchivePeriodKind.DAILY,
+                        period_start=minute.start,
+                        period_end=minute.end,
+                        source_url=source_url,
+                        content_length=verified.byte_count,
+                    )
+                )
+                archive_worker = ArchiveWorker(
+                    database,
+                    services.imports,
+                    services.statistics,
+                    _FixtureArchiveDownloader(verified),
+                    retention=services.retention,
+                    feature_schema_version=1,
+                    required_namespaces=NAMESPACES,
+                    batch_size=settings.archive_statistics_batch_rows,
+                    observe_reducer_buckets=lambda value: harness.state.observe_counter(
+                        "archive_reducer_bucket_count", value
                     ),
                 )
-                async with database.acquire() as connection, connection.transaction():
-                    await services.statistics.replace_trades_namespace(
-                        connection,
-                        verified,
-                        required_namespaces=NAMESPACES,
-                    )
+                changed += await archive_worker.run_once(instant)
                 for binding in bindings:
                     if binding.feed_type is not FeedType.AGG_TRADE:
                         changed += await coordinator.recompute_dirty_stream(
@@ -187,31 +208,48 @@ def create_app() -> FastAPI:
     )
 
     async def resource_snapshot() -> dict[str, int]:
-        arrow_rows = 0
-        part_rows = 0
-        for manifest_path in settings.export_dir.glob("*/manifest.json"):
-            document = json.loads(manifest_path.read_text(encoding="utf-8"))
-            for artifact in document.get("artifacts", ()):
-                rows = artifact.get("row_count", 0)
-                if isinstance(rows, int) and not isinstance(rows, bool):
-                    arrow_rows = max(arrow_rows, min(rows, settings.export_arrow_batch_rows))
-                    part_rows = max(part_rows, rows)
+        export_worker = getattr(app.state, "export_worker", None)
         supervisor = getattr(app.state, "supervisor", None)
-        pending = getattr(supervisor, "pending_count", 0)
         database = getattr(app.state, "database", None)
-        pool = getattr(database, "_pool", None)
-        checked_out = 0 if pool is None else pool.get_size() - pool.get_idle_size()
         return {
-            "arrow_batch_rows": arrow_rows,
-            "parquet_part_rows": part_rows,
-            "db_pool_checked_out": checked_out,
-            "supervisor_pending_tasks": pending,
+            "arrow_batch_rows": getattr(export_worker, "peak_arrow_batch_rows", 0),
+            "parquet_part_rows": getattr(export_worker, "peak_parquet_part_rows", 0),
+            "db_pool_checked_out": getattr(database, "peak_checked_out", 0),
+            "supervisor_pending_tasks": getattr(supervisor, "peak_pending_count", 0),
         }
 
     harness.bind_resource_snapshot(resource_snapshot)
     app.state.e2e_harness = harness
     app.include_router(create_control_router(harness, token))
     return app
+
+
+async def _write_fixture_trade_archive(root: Path, trades: tuple[object, ...]) -> VerifiedArchive:
+    from historian.domain.market import AggTrade
+
+    typed = tuple(item for item in trades if isinstance(item, AggTrade))
+    if len(typed) != len(trades) or not typed:
+        raise ValueError("fixture_archive_trades_required")
+    path = root / "BTCUSDT-aggTrades-2026-01-01.zip"
+    member = "BTCUSDT-aggTrades-2026-01-01.csv"
+    rows = "".join(
+        f"{trade.native_aggregate_id},{trade.price},{trade.quantity},"
+        f"{trade.first_native_trade_id or ''},{trade.last_native_trade_id or ''},"
+        f"{int(trade.event_time.timestamp() * 1000)},"
+        f"{'true' if trade.buyer_is_maker else 'false'},true\n"
+        for trade in typed
+    )
+
+    def write() -> None:
+        root.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            entry = zipfile.ZipInfo(member, date_time=(2026, 1, 1, 0, 0, 0))
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(entry, rows)
+
+    await asyncio.to_thread(write)
+    payload = await asyncio.to_thread(path.read_bytes)
+    return VerifiedArchive(path, hashlib.sha256(payload).hexdigest(), len(payload))
 
 
 def _instrument() -> InstrumentSnapshot:

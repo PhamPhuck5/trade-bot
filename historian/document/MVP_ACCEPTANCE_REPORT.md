@@ -2,14 +2,15 @@
 
 Date: 2026-09-29 UTC
 Branch: `feature/historian-phase-10-operations-soak`
-Phase 10 Compose acceptance commit: `4e462ab`
+Phase 10 verification head: post-review remediation on this branch
 Source of truth: `Taget.md`, section 9, “MVP acceptance”
 
 ## Verdict
 
 All nine MVP acceptance requirements are covered by owning-phase tests and the eight
 deterministic Phase 10 Compose scenarios. Every evidence command below completed with
-exit code 0. No production code was changed while producing this report.
+exit code 0. Final reviewer findings were reproduced, fixed at their owning boundaries,
+and covered by the final full regression and Compose gates below.
 
 ## Verification environment
 
@@ -35,7 +36,7 @@ exit code 0. No production code was changed while producing this report.
 | C3 | `tests/unit/test_archive_selection.py tests/unit/test_kline_archive_parser.py tests/unit/test_series_precedence.py tests/unit/test_statistics_coverage.py tests/unit/test_candle_statistics.py tests/unit/test_sparse_statistics.py tests/integration/test_candle_pipeline.py tests/integration/test_funding_oi_pipeline.py tests/integration/test_market_statistics.py` | 0 | 192 passed in 30.91s | 2026-09-29T10:06:17Z |
 | C4 | `tests/unit/test_cursor.py tests/unit/test_query_coverage.py tests/unit/test_public_serialization.py tests/unit/test_settings.py tests/integration/test_query_repositories.py tests/integration/test_query_plans.py tests/integration/test_query_interfaces.py tests/integration/test_transport_parity.py tests/integration/test_mcp_mount.py tests/integration/test_mcp_auth_readiness.py tests/integration/test_mcp_protocol.py` | 0 | 262 passed in 33.44s | 2026-09-29T10:07:18Z |
 | C5 | `tests/unit/test_export_domain.py tests/unit/test_export_schemas.py tests/unit/test_export_writer.py tests/unit/test_export_manifest.py tests/integration/test_export_repository.py tests/integration/test_export_snapshot.py tests/integration/test_exports.py tests/integration/test_export_interfaces.py tests/integration/test_transport_parity.py tests/integration/test_mcp_protocol.py` | 0 | 85 passed in 27.02s | 2026-09-29T10:08:09Z |
-| C6 | `-m e2e tests/e2e/test_compose_mvp.py` | 0 | 8 passed in 487.67s | 2026-09-29T10:31Z |
+| C6 | `-m e2e tests/e2e/test_compose_mvp.py` | 0 | 8 passed in 488.35s | 2026-09-29T12:38Z |
 
 The first two C2 attempts were not acceptance evidence: pytest could not read its own
 user-specific temporary directory under the restricted Windows sandbox (`WinError 5`).
@@ -90,9 +91,29 @@ secrets, then performs cleanup even after the suite deadline. The successful C6 
 summary and command are recorded in the Phase 10 execution ledger at
 `.superpowers/sdd/10_OPERATIONS_SOAK/progress.md`; no failure artifact was produced.
 
-Peak RSS is report-only evidence in C6. Hard limits are assertions: live buffer depth,
-database pool checkout, supervisor pending tasks, archive concurrency and export
-writer row/byte bounds must remain within configuration for the suite to pass.
+Peak RSS is report-only evidence in C6: `143515648` bytes (about 136.9 MiB), observed
+in `test_archive_statistics_reconciliation_and_replay_idempotency`. Hard limits are
+assertions: live buffer depth, database pool checkout, supervisor pending tasks,
+archive reducer bucket count and export writer Arrow/part rows must remain within
+configuration for the suite to pass. These values are peak counters measured at the
+owning queue, reducer, pool, supervisor and writer boundaries, not inferred from final
+artifacts or clamped to configured limits.
+
+## Post-review remediation evidence
+
+- Production periodic jobs now receive a narrow transient classifier for provider,
+  transport and database-connection failures. A DB-backed lifespan test proves one
+  `SourceUnavailable` iteration recovers without a fatal worker.
+- Optional time-staleness and the real `refresh_health` storage shape project correctly;
+  unresolved gap counts include concrete reasons and archive pressure is read from the
+  archive ledger aggregate.
+- The Compose driver cleans a partially-created project when `up` fails, captures
+  sanitized `compose ps` plus a 200-line log tail, and attaches diagnostics to the
+  original failure.
+- E2E archive input now receives a deterministic computed SHA-256 and passes through
+  `ArchiveImportRepository` plus `ArchiveWorker`. Gap state changes go through
+  `RepairScheduler` only after checkpoint/range (and agg-trade sequence) verification.
+- The E2E overlay publishes both API and database ports on `127.0.0.1` only.
 
 ## Final Phase 10 gate
 
@@ -102,17 +123,17 @@ correction, which touched only a DB-marked test that the offline command skips.
 
 | Gate | Exit | Actual result | UTC |
 |---|---:|---|---|
-| `ruff format --check .` | 0 | 191 files already formatted | 2026-09-29 |
-| `ruff check .` | 0 | All checks passed | 2026-09-29 |
-| `mypy src` | 0 | No issues in 104 source files | 2026-09-29 |
-| Default offline `pytest -q` without DB URL | 0 | 791 passed, 176 skipped, 8 E2E deselected in 27.16s | 2026-09-29T10:15:01Z |
-| Full regression suite with isolated test DB | 0 | 967 passed, 8 E2E deselected in 165.83s | 2026-09-29T10:22:45Z |
-| Dedicated Compose C6 | 0 | 8 passed in 487.67s | 2026-09-29T10:31Z |
-| `docker compose --profile app config --quiet` | 0 | Production Compose config valid | 2026-09-29T10:32Z |
-| Production image import probe | 0 | `tests` package absent | 2026-09-29T10:34Z |
-| `docker compose ls --all` / `docker volume ls` | 0 | No E2E projects or volumes remain; development project/volume remain | 2026-09-29T10:35Z |
+| `ruff format --check .` | 0 | 191 files already formatted | 2026-09-29T12:38Z |
+| `ruff check .` | 0 | All checks passed | 2026-09-29T12:38Z |
+| `mypy src` | 0 | No issues in 104 source files | 2026-09-29T12:38Z |
+| Default offline `pytest -q` without DB URL | 0 | 794 passed, 177 skipped, 8 E2E deselected in 29.86s | 2026-09-29T12:38Z |
+| Full regression suite with isolated test DB | 0 | 971 passed, 8 E2E deselected in 168.93s | 2026-09-29T12:38Z |
+| Dedicated Compose C6 | 0 | 8 passed in 488.35s; peak RSS 143515648 bytes | 2026-09-29T12:38Z |
+| `docker compose --profile app config --quiet` | 0 | Production and E2E Compose configs valid; E2E API/DB loopback-only | 2026-09-29T12:38Z |
+| Production image import probe | 0 | `tests` package absent | 2026-09-29T12:38Z |
+| `docker compose ls --all` / `docker volume ls` | 0 | No E2E projects or volumes remain; development project/volume remain | 2026-09-29T12:38Z |
 
-The first full-DB run exposed one stale Phase 6 assertion that required the removed
-high-cardinality `feeds` field. Its owner test now asserts the stable aggregate
-`issues[].code` and explicitly confirms `feeds` is absent. The owner test passed, then
-the complete 967-test DB gate and the eight-scenario Compose gate both passed.
+The final post-review run includes the production retry recovery test, owner-shape health
+tests, startup-failure cleanup test, direct peak-counter tests, archive ledger/coverage
+assertions and verified gap-range assertions. The complete 971-test DB gate and the
+eight-scenario Compose gate both passed afterward.

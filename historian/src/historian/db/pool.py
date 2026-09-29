@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import cast
 
 import asyncpg
@@ -21,6 +22,8 @@ class Database:
         self._max_size = max_size
         self._command_timeout = command_timeout
         self._pool: asyncpg.Pool | None = None
+        self._checked_out = 0
+        self._peak_checked_out = 0
 
     async def connect(self) -> None:
         if self._pool is not None:
@@ -51,10 +54,25 @@ class Database:
                 pool.terminate()
                 raise
 
-    def acquire(self) -> AbstractAsyncContextManager[asyncpg.Connection]:
+    @asynccontextmanager
+    async def acquire(self) -> AsyncIterator[asyncpg.Connection]:
         if self._pool is None:
             raise RuntimeError("database pool is not connected")
-        return cast(AbstractAsyncContextManager[asyncpg.Connection], self._pool.acquire())
+        async with self._pool.acquire() as connection:
+            self._checked_out += 1
+            self._peak_checked_out = max(self._peak_checked_out, self._checked_out)
+            try:
+                yield connection
+            finally:
+                self._checked_out -= 1
+
+    @property
+    def checked_out(self) -> int:
+        return self._checked_out
+
+    @property
+    def peak_checked_out(self) -> int:
+        return self._peak_checked_out
 
     async def is_available(self) -> bool:
         if self._pool is None:

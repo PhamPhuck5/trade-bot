@@ -1,4 +1,8 @@
 services:
+  timescaledb:
+    ports: !override
+      - "127.0.0.1:${HISTORIAN_DB_PORT:-55432}:5432"
+
   historian:
     build:
       context: .

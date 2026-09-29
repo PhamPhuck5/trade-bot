@@ -22,10 +22,12 @@ async def test_supervisor_cancels_and_joins_owned_tasks() -> None:
     supervisor = Supervisor()
     await supervisor.start()
     supervisor.create_task(worker(), name="worker", critical=True)
+    assert supervisor.peak_pending_count == 1
     await supervisor.stop(timeout=1)
 
     assert stopped.is_set()
     assert supervisor.pending_count == 0
+    assert supervisor.peak_pending_count == 1
 
 
 @pytest.mark.asyncio

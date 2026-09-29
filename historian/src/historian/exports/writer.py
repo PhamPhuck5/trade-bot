@@ -85,6 +85,7 @@ class PartitionedParquetWriter:
         self._disk_usage = disk_usage
         self._artifact_paths: dict[UUID, Path] = {}
         self.peak_buffered_rows = 0
+        self.peak_part_rows = 0
 
     async def write_selection(
         self,
@@ -123,6 +124,7 @@ class PartitionedParquetWriter:
                     )
                 part.buffer.append(self._schemas.encode_row(selection, row))
                 self.peak_buffered_rows = max(self.peak_buffered_rows, len(part.buffer))
+                self.peak_part_rows = max(self.peak_part_rows, part.rows + len(part.buffer))
                 if (
                     len(part.buffer) >= self._limits.arrow_batch_rows
                     or part.rows + len(part.buffer) >= self._limits.part_max_rows

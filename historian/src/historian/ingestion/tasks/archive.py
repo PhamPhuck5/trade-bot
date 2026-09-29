@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -64,6 +64,7 @@ class ArchiveWorker:
         feature_schema_version: int,
         required_namespaces: frozenset[str],
         batch_size: int = 500,
+        observe_reducer_buckets: Callable[[int], None] | None = None,
     ) -> None:
         retention.validate()
         if feature_schema_version <= 0:
@@ -78,6 +79,8 @@ class ArchiveWorker:
         self._feature_schema_version = feature_schema_version
         self._required_namespaces = required_namespaces
         self._batch_size = batch_size
+        self._observe_reducer_buckets = observe_reducer_buckets
+        self.peak_reducer_bucket_count = 0
         self._reconciler = StatisticsReconciler(
             pool,
             statistics,
@@ -178,6 +181,9 @@ class ArchiveWorker:
             )
             for duration in durations
         }
+        self.peak_reducer_bucket_count = max(self.peak_reducer_bucket_count, len(reducers))
+        if self._observe_reducer_buckets is not None:
+            self._observe_reducer_buckets(len(reducers))
         latest_committed = {duration: archive.period_start for duration in durations}
         writes: list[TradeNamespaceWrite] = []
         row_count = 0

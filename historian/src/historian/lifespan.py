@@ -11,13 +11,14 @@ from datetime import datetime
 from types import TracebackType
 from urllib.parse import urlsplit
 
+import asyncpg
 from fastapi import FastAPI
 
 from historian.config import Settings
 from historian.db.migrations import MigrationRunner, default_migration_directory
 from historian.db.pool import Database
 from historian.db.schema import verify_schema
-from historian.exchanges.errors import ProviderConfigError
+from historian.exchanges.errors import ProviderConfigError, SourceUnavailable
 from historian.logging import configure_logging
 from historian.mcp.server import MountedMCP
 from historian.runtime.bindings import ResolvedBindingCatalog
@@ -25,6 +26,7 @@ from historian.runtime.models import StartupPhase
 from historian.runtime.providers import (
     ProviderConfiguration,
     ProviderRegistry,
+    ProviderTransientError,
     load_provider_configuration,
 )
 from historian.runtime.readiness import ReadinessRegistry
@@ -237,6 +239,7 @@ def create_lifespan(
                     health=readiness,
                     retry_initial=settings.provider_retry_initial_seconds,
                     retry_max=settings.provider_retry_max_seconds,
+                    classify_retryable=_background_failure_is_retryable,
                 )
             coordinator = StartupCoordinator(
                 providers,
@@ -326,3 +329,23 @@ def _configured_secrets(
     if database_password:
         values.add(database_password)
     return tuple(sorted((value for value in values if value), key=len, reverse=True))
+
+
+def _background_failure_is_retryable(error: BaseException) -> bool:
+    """Classify only transport/provider failures that can recover without code changes."""
+    return (
+        isinstance(
+            error,
+            (
+                SourceUnavailable,
+                ProviderTransientError,
+                asyncpg.PostgresConnectionError,
+                asyncpg.CannotConnectNowError,
+                asyncpg.InterfaceError,
+                ConnectionError,
+                OSError,
+                TimeoutError,
+            ),
+        )
+        or getattr(error, "retryable", False) is True
+    )

@@ -100,6 +100,8 @@ class ExportWorker:
         self._claim_stale_after = claim_stale_after
         self._jitter = jitter
         self.last_error_code: str | None = None
+        self.peak_arrow_batch_rows = 0
+        self.peak_parquet_part_rows = 0
 
     async def run_once(self, now: datetime) -> int:
         self.last_error_code = None
@@ -186,6 +188,12 @@ class ExportWorker:
                         rows_written,
                     )
                     selection_artifacts = await writer.write_selection(export_id, item, tracked)
+                    self.peak_arrow_batch_rows = max(
+                        self.peak_arrow_batch_rows, writer.peak_buffered_rows
+                    )
+                    self.peak_parquet_part_rows = max(
+                        self.peak_parquet_part_rows, writer.peak_part_rows
+                    )
                     artifacts.extend(selection_artifacts)
                     count = sum(artifact.row_count for artifact in selection_artifacts)
                     rows_written += count

@@ -134,6 +134,24 @@ def test_archive_statistics_reconciliation_and_replay_idempotency() -> None:
         assert archive_status == 200
         assert archive["records"] == 1
         assert archive["statistics_rows_changed"] > 0
+        assert (
+            runtime.psql_scalar(
+                "SELECT count(*) FROM archive_imports WHERE status='completed' "
+                "AND actual_sha256 ~ '^[0-9a-f]{64}$' AND row_count=9999"
+            )
+            == "1"
+        )
+        assert (
+            int(
+                runtime.psql_scalar(
+                    "SELECT count(*) FROM market_statistics "
+                    "WHERE coverage->'trades'->>'state'='verified' "
+                    "AND coverage->'trades'->>'source'='binance_archive' "
+                    "AND jsonb_array_length(coverage->'trades'->'archive_import_ids')=1"
+                )
+            )
+            > 0
+        )
         statistics_count = runtime.psql_scalar("SELECT count(*) FROM market_statistics")
         statistics_digest = runtime.psql_scalar(
             "SELECT md5(string_agg(features::text || coverage::text, '' "
@@ -163,7 +181,12 @@ def test_archive_statistics_reconciliation_and_replay_idempotency() -> None:
             "supervisor_pending_tasks": 32,
         }
         assert all(0 <= counters[name] <= limit for name, limit in limits.items())
+        assert counters["live_buffer_items"] > 0
+        assert counters["archive_reducer_bucket_count"] > 0
+        assert counters["db_pool_checked_out"] > 0
+        assert counters["supervisor_pending_tasks"] > 0
         assert counters["peak_rss_bytes"] > 0
+        print(f"phase10_peak_rss_bytes={counters['peak_rss_bytes']}")
 
 
 def test_db_backed_mixed_export_manifest_artifacts_and_sha256() -> None:
@@ -263,6 +286,10 @@ def test_required_provider_stale_revokes_and_recovers_readiness() -> None:
             int(runtime.psql_scalar("SELECT count(*) FROM ingestion_gaps WHERE status='resolved'"))
             > 0
         )
+        assert runtime.psql_scalar(
+            "SELECT count(*) FROM ingestion_gaps WHERE status='resolved' "
+            "AND gap_start < gap_end AND resolved_at IS NOT NULL"
+        ) == runtime.psql_scalar("SELECT count(*) FROM ingestion_gaps WHERE status='resolved'")
 
 
 def test_restart_reconciles_checkpoint_without_duplicates() -> None:

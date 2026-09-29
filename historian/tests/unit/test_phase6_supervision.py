@@ -30,6 +30,8 @@ async def test_periodic_worker_restarts_after_failure_and_cancels_cleanly() -> N
         interval=0.01,
         health=registry,
         classify_retryable=lambda _error: True,
+        retry_initial=0.01,
+        retry_max=0.01,
     )
     async with asyncio.timeout(1):
         await attempted.wait()

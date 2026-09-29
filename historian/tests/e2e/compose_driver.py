@@ -22,6 +22,7 @@ _DATABASE_URL = re.compile(
 )
 _HTTP_QUERY = re.compile(r"(https?://[^\s?\"']+)\?[^\s\"']+", re.IGNORECASE)
 _BEARER = re.compile(r"\bBearer\s+[^\s\"']+", re.IGNORECASE)
+_DIAGNOSTIC_LIMIT = 32_000
 
 
 class ComposeCommandError(RuntimeError):
@@ -64,7 +65,15 @@ class ComposeProject:
         self._suite_deadline = suite_deadline
 
     def __enter__(self) -> ComposeProject:
-        self.up()
+        try:
+            self.up()
+        except BaseException as error:
+            self._attach_diagnostics(error)
+            try:
+                self.down()
+            except ComposeCommandError as cleanup_error:
+                error.add_note(f"Phase-10 cleanup failed: {cleanup_error}")
+            raise
         return self
 
     def __exit__(
@@ -75,10 +84,12 @@ class ComposeProject:
     ) -> None:
         del exception_type, traceback
         if exception is not None:
+            self._attach_diagnostics(exception)
             try:
-                self.diagnostics = self.logs()
-            except ComposeCommandError:
-                self.diagnostics = "compose_logs_unavailable"
+                self.down()
+            except ComposeCommandError as cleanup_error:
+                exception.add_note(f"Phase-10 cleanup failed: {cleanup_error}")
+            return
         self.down()
 
     def up(self, *, timeout: float = 600) -> None:
@@ -101,8 +112,28 @@ class ComposeProject:
         )
 
     def logs(self, *, timeout: float = 30) -> str:
-        result = self._compose("logs", timeout=timeout, enforce_deadline=False)
+        result = self._compose(
+            "logs", "--no-color", "--tail", "200", timeout=timeout, enforce_deadline=False
+        )
         return self._sanitize(f"{result.stdout}\n{result.stderr}".strip())
+
+    def _attach_diagnostics(self, error: BaseException) -> None:
+        sections: list[str] = []
+        try:
+            status = self._compose(
+                "ps", "--all", "--format", "json", timeout=30, enforce_deadline=False
+            )
+            sections.append(
+                "compose ps\n" + self._sanitize(f"{status.stdout}\n{status.stderr}".strip())
+            )
+        except ComposeCommandError:
+            sections.append("compose ps\ncompose_status_unavailable")
+        try:
+            sections.append("compose logs (tail 200)\n" + self.logs())
+        except ComposeCommandError:
+            sections.append("compose logs (tail 200)\ncompose_logs_unavailable")
+        self.diagnostics = "\n\n".join(sections)[-_DIAGNOSTIC_LIMIT:]
+        error.add_note("Phase-10 Compose diagnostics:\n" + self.diagnostics)
 
     def psql_scalar(self, sql: str, *, timeout: float = 30) -> str:
         result = self._compose(
@@ -311,6 +342,9 @@ class ComposeProject:
 
     def _sanitize(self, value: str) -> str:
         sanitized = value
+        root = str(self.root.resolve())
+        for rendered in (root, root.replace("\\", "\\\\"), Path(root).as_posix()):
+            sanitized = sanitized.replace(rendered, "[REDACTED_PATH]")
         for secret in sorted((self.api_key, self.control_token), key=len, reverse=True):
             sanitized = sanitized.replace(secret, "[REDACTED]")
         sanitized = _DATABASE_URL.sub("[REDACTED_DSN]", sanitized)
