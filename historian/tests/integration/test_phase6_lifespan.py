@@ -49,8 +49,8 @@ async def test_lifespan_supervises_cold_work_after_migration_without_blocking_ap
             assert (await client.get("/health/live")).status_code == 200
             data = (await client.get("/health/data")).json()
             assert data["status"] == "degraded"
-            assert "archive_disk_pressure" in str(data)
-            assert "feeds" in data
+            assert "archive_disk_pressure" in {issue["code"] for issue in data["issues"]}
+            assert "feeds" not in data
     assert stopped.is_set()
     assert not provider.live_active
     assert app.state.supervisor.pending_count == 0

@@ -13,12 +13,12 @@ exit code 0. No production code was changed while producing this report.
 
 ## Verification environment
 
-- Python: `C:\Users\ADMIN\Documents\code\py\bot\historian\.venv\Scripts\python.exe`
-- Worktree: `C:\Users\ADMIN\Documents\code\py\bot\.worktrees\phase-10-operations-soak`
+- Python: lock-resolved Python 3.13 virtualenv; local executable path redacted.
+- Worktree: isolated Phase 10 Git worktree; local path redacted.
 - Database: Docker container `historian-timescaledb-1`, database
   `historian_test_phase10`; `docker inspect` reported `healthy` before owner gates.
-- Common test environment: `PYTHONPATH=<worktree>\historian\src` and
-  `TEST_DATABASE_URL=postgresql://historian:historian-dev@127.0.0.1:5432/historian_test_phase10`.
+- Common test environment: `PYTHONPATH=<worktree>\historian\src` and a redacted
+  `TEST_DATABASE_URL` targeting the isolated `historian_test_phase10` database.
 - Commands C0–C5 ran from `<worktree>\historian` with `python -m pytest
   -p no:cacheprovider ... -q`. Commands using `tmp_path` also used a dedicated
   `--basetemp <worktree>\.pytest-task7-*-admin`.
@@ -35,7 +35,7 @@ exit code 0. No production code was changed while producing this report.
 | C3 | `tests/unit/test_archive_selection.py tests/unit/test_kline_archive_parser.py tests/unit/test_series_precedence.py tests/unit/test_statistics_coverage.py tests/unit/test_candle_statistics.py tests/unit/test_sparse_statistics.py tests/integration/test_candle_pipeline.py tests/integration/test_funding_oi_pipeline.py tests/integration/test_market_statistics.py` | 0 | 192 passed in 30.91s | 2026-09-29T10:06:17Z |
 | C4 | `tests/unit/test_cursor.py tests/unit/test_query_coverage.py tests/unit/test_public_serialization.py tests/unit/test_settings.py tests/integration/test_query_repositories.py tests/integration/test_query_plans.py tests/integration/test_query_interfaces.py tests/integration/test_transport_parity.py tests/integration/test_mcp_mount.py tests/integration/test_mcp_auth_readiness.py tests/integration/test_mcp_protocol.py` | 0 | 262 passed in 33.44s | 2026-09-29T10:07:18Z |
 | C5 | `tests/unit/test_export_domain.py tests/unit/test_export_schemas.py tests/unit/test_export_writer.py tests/unit/test_export_manifest.py tests/integration/test_export_repository.py tests/integration/test_export_snapshot.py tests/integration/test_exports.py tests/integration/test_export_interfaces.py tests/integration/test_transport_parity.py tests/integration/test_mcp_protocol.py` | 0 | 85 passed in 27.02s | 2026-09-29T10:08:09Z |
-| C6 | `-m e2e tests/e2e/test_compose_mvp.py` | 0 | 8 passed in 517.90s | recorded by commit `4e462ab` at 2026-09-29T09:59:37Z |
+| C6 | `-m e2e tests/e2e/test_compose_mvp.py` | 0 | 8 passed in 487.67s | 2026-09-29T10:31Z |
 
 The first two C2 attempts were not acceptance evidence: pytest could not read its own
 user-specific temporary directory under the restricted Windows sandbox (`WinError 5`).
@@ -93,3 +93,26 @@ summary and command are recorded in the Phase 10 execution ledger at
 Peak RSS is report-only evidence in C6. Hard limits are assertions: live buffer depth,
 database pool checkout, supervisor pending tasks, archive concurrency and export
 writer row/byte bounds must remain within configuration for the suite to pass.
+
+## Final Phase 10 gate
+
+Final recorded gate results are below. Static checks, the DB suite and Compose suite were
+rerun after the last test-contract correction. The default offline run preceded that
+correction, which touched only a DB-marked test that the offline command skips.
+
+| Gate | Exit | Actual result | UTC |
+|---|---:|---|---|
+| `ruff format --check .` | 0 | 191 files already formatted | 2026-09-29 |
+| `ruff check .` | 0 | All checks passed | 2026-09-29 |
+| `mypy src` | 0 | No issues in 104 source files | 2026-09-29 |
+| Default offline `pytest -q` without DB URL | 0 | 791 passed, 176 skipped, 8 E2E deselected in 27.16s | 2026-09-29T10:15:01Z |
+| Full regression suite with isolated test DB | 0 | 967 passed, 8 E2E deselected in 165.83s | 2026-09-29T10:22:45Z |
+| Dedicated Compose C6 | 0 | 8 passed in 487.67s | 2026-09-29T10:31Z |
+| `docker compose --profile app config --quiet` | 0 | Production Compose config valid | 2026-09-29T10:32Z |
+| Production image import probe | 0 | `tests` package absent | 2026-09-29T10:34Z |
+| `docker compose ls --all` / `docker volume ls` | 0 | No E2E projects or volumes remain; development project/volume remain | 2026-09-29T10:35Z |
+
+The first full-DB run exposed one stale Phase 6 assertion that required the removed
+high-cardinality `feeds` field. Its owner test now asserts the stable aggregate
+`issues[].code` and explicitly confirms `feeds` is absent. The owner test passed, then
+the complete 967-test DB gate and the eight-scenario Compose gate both passed.
