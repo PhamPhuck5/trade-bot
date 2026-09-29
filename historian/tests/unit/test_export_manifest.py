@@ -5,7 +5,14 @@ from uuid import uuid4
 import pytest
 
 from historian.domain.errors import ExportStorageUnavailableError
-from historian.domain.exports import ExportManifest, SoftwareVersions, TrainingExportRequest
+from historian.domain.exports import (
+    ExportLifecycleRequest,
+    ExportManifest,
+    SoftwareVersions,
+    StaticPolicySnapshot,
+    TrainingExportRequest,
+)
+from historian.domain.lifecycle import StaticCutoffSnapshot
 from historian.exports.manifest import decode_manifest, encode_manifest
 from historian.exports.publication import ExportPublication, resolve_under
 
@@ -37,6 +44,50 @@ def test_manifest_codec_is_byte_canonical_and_round_trips() -> None:
     assert encoded == encode_manifest(value)
     assert decode_manifest(encoded) == value
     assert b'"version":1' in encoded
+
+
+def test_manifest_v2_copies_lifecycle_and_round_trips() -> None:
+    base = manifest()
+    lifecycle = ExportLifecycleRequest(
+        "training_full_v1",
+        1,
+        datetime(2026, 9, 30, 12, 35, tzinfo=UTC),
+        datetime(2026, 9, 27, tzinfo=UTC),
+        StaticCutoffSnapshot(
+            datetime(2026, 9, 30, 12, 35, tzinfo=UTC),
+            datetime(2026, 9, 27, tzinfo=UTC),
+            (),
+        ).by_selection,
+        StaticPolicySnapshot(0, 0, 0, 0, 259_200, 864_000),
+    )
+    request = TrainingExportRequest(
+        2,
+        base.request.start,
+        lifecycle.common_static_end,
+        base.request.selections,
+        (),
+        lifecycle,
+    )
+    value = ExportManifest(
+        2,
+        base.export_id,
+        request,
+        base.snapshot_started_at,
+        request.end,
+        base.software_versions,
+        base.instruments,
+        base.schemas,
+        base.source_semantics,
+        base.splits,
+        base.selections,
+        base.artifacts,
+        lifecycle,
+    )
+
+    encoded = encode_manifest(value)
+
+    assert decode_manifest(encoded) == value
+    assert b'"profile_name":"training_full_v1"' in encoded
 
 
 def test_resolve_under_rejects_escape(tmp_path: Path) -> None:

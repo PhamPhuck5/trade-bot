@@ -365,7 +365,7 @@ class ExportWorker:
             )
         semantics = tuple(_source_semantics(item) for item in resolved)
         return ExportManifest(
-            1,
+            request.version,
             export_id,
             request,
             snapshot_started_at,
@@ -377,6 +377,7 @@ class ExportWorker:
             request.splits,
             summaries,
             artifacts,
+            request.lifecycle,
         )
 
     async def _publish(self, manifest: ExportManifest) -> None:

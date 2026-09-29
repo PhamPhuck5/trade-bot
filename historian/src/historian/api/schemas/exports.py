@@ -176,7 +176,7 @@ class PublicExportProgress(PublicModel):
 
 
 class PublicManifestSummary(PublicModel):
-    version: Literal[1]
+    version: Literal[1, 2]
     snapshot_started_at: datetime
     source_cutoff: datetime
     selection_count: int
