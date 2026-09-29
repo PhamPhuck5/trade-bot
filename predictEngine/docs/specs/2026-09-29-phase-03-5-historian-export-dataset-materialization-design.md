@@ -176,29 +176,29 @@ Micro-gap vẫn được giữ trong `DataGap`, nhưng không làm reader fail v
 
 ### 7.1. Storage budget bắt buộc
 
-Ổ `D:` còn khoảng 33 GiB tại thời điểm thiết kế. Canonical Phase-3.5 run dùng hai giới hạn:
+Ổ `D:` còn khoảng 33 GiB tại thời điểm thiết kế. Canonical Phase-3.5 run có một hard limit:
 
 ```text
-max_dataset_bytes              = 25 GiB = 26_843_545_600 bytes
-minimum_free_after_write_bytes =  8 GiB =  8_589_934_592 bytes
+max_dataset_bytes = 25 GiB = 26_843_545_600 bytes
 ```
 
 `max_dataset_bytes` áp dụng cho toàn bộ final dataset directory, không chỉ `dataset.parquet`: Parquet,
-omissions, coverage, manifest và copied source manifest đều được tính. Free-space guard được đo trên
-volume chứa output sau khi Historian source export đã tồn tại.
+omissions, coverage, manifest và copied source manifest đều được tính. Available space được đo trên
+volume chứa output sau khi Historian source export đã tồn tại; không áp một mức free-space reserve cố
+định sau publish.
 
 Materializer phải:
 
 - chạy preflight estimate từ schemas, configured decision range/horizons/scenario set và sample row
   groups trước khi full write;
-- lấy budget thực tế là giá trị nhỏ hơn giữa 25 GiB và dung lượng còn có thể ghi mà vẫn giữ 8 GiB
-  free-space reserve;
+- so sánh projected required bytes với actual available bytes trước full write;
 - stream thẳng từ source artifacts vào một staging dataset trên cùng volume, không copy toàn bộ input
   hoặc tạo intermediate uncompressed dataset;
 - dùng Parquet Zstandard và bounded row groups;
 - kiểm tra cumulative bytes sau mỗi closed row group/file;
-- fail bằng `dataset_size_budget_exceeded` hoặc `dataset_disk_reserve_violated`, xóa staging an toàn và
-  không publish partial dataset nếu estimate/actual vượt budget;
+- fail bằng `dataset_size_budget_exceeded` nếu artifact dự kiến vượt 25 GiB; nếu ổ đĩa hiện không đủ
+  cho projected/actual write thì fail bằng `dataset_disk_space_insufficient`, báo required/available/
+  shortfall bytes để người dùng dọn ổ, xóa staging an toàn và không publish partial dataset;
 - báo projected/actual bytes theo dataset component và row/variant/horizon counts để operator biết
   phần nào chiếm dung lượng.
 
@@ -296,7 +296,7 @@ source-manifest.json
 Python code nhận output root qua config/CLI và không hard-code Windows drive.
 
 Final manifest phải ghi `dataset_byte_size`, byte size theo component, configured 25-GiB cap,
-free-space reserve và compression settings. Các performance-only batch/shard sizes không thuộc
+available bytes tại preflight/publication và compression settings. Các performance-only batch/shard sizes không thuộc
 logical dataset identity; compression/config làm thay đổi physical artifact checksum nhưng không được
 làm thay đổi logical row digest.
 
@@ -395,7 +395,8 @@ Implementation plan phải có test cho:
 11. coverage report dense-vs-sparse semantics và anomaly threshold 5 phút;
 12. dataset lineage đủ để explicit cleanup source export mà vẫn audit độc lập;
 13. Phase 3.5 không có HTTP/MCP/database/Binance client hoặc model-role selector.
-14. preflight/streaming writer enforce 25-GiB dataset cap và 8-GiB free-space reserve;
+14. preflight/streaming writer enforce 25-GiB dataset cap và báo exact disk shortfall khi available
+    space không đủ;
 15. vượt estimate hoặc actual budget không silent-truncate history/horizon/variant và không publish
     partial artifact;
 16. canonical acceptance chạy trên real Historian export và ghi size/coverage evidence ngoài Git.
@@ -431,7 +432,7 @@ contract.
 - Multi-year input được xử lý bounded-memory; physical shard size không đổi logical artifact identity.
 - Dataset giữ source manifest/checksums, coverage evidence, omissions và variant lineage.
 - Canonical real-data dataset đã được materialize dưới `D:\AIproject\predict-engine\datasets`, toàn bộ
-  directory không vượt 25 GiB và sau publish volume vẫn còn ít nhất 8 GiB trống.
+  directory không vượt 25 GiB; nếu disk không đủ thì phase dừng sạch và báo số byte cần dọn.
 - Missing optional funding/OI/context không bị biến thành dataset-wide failure.
 - Không có primary/fallback selection hoặc concrete `ModelInputContract` trong Phase 3.5.
 - Phase 4 có đủ per-feature health và coverage evidence để nghiên cứu rồi freeze contract riêng cho
