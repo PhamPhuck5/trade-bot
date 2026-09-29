@@ -12,6 +12,7 @@ RUN uv sync --frozen --no-dev --no-editable
 
 FROM python:3.13-slim AS runtime-base
 RUN groupadd --system historian && useradd --system --gid historian --home /app historian
+RUN install -d -o historian -g historian /data/archive-tmp /data/exports
 WORKDIR /app
 COPY --from=builder --chown=historian:historian /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1

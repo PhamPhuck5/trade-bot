@@ -6,6 +6,10 @@ import pytest
 
 from tests.e2e.fake_runtime import (
     HARD_COUNTER_NAMES,
+    LOCKED_CANDLE_UPDATES,
+    LOCKED_FUNDING_SETTLEMENTS,
+    LOCKED_OPEN_INTEREST_OBSERVATIONS,
+    LOCKED_UNIQUE_TRADES,
     CounterSnapshot,
     FakeRuntimeControlState,
     ManualClock,
@@ -61,6 +65,48 @@ async def test_disconnect_blocks_emission_until_reconnect_then_replays_boundary(
     await runtime.reconnect()
 
     assert await blocked == (*initial[-2:], initial[-1] + 1, initial[-1] + 2)
+
+
+@pytest.mark.asyncio
+async def test_replay_preserves_full_trade_identity_and_locked_unique_budget() -> None:
+    runtime = FakeRuntimeControlState(clock=ManualClock(START), seed=7, replay_boundary=2)
+    boundary_id = 7 << 32
+    boundary_time = START - timedelta(microseconds=1)
+    runtime.prime_trade_boundary(boundary_id, boundary_time)
+
+    initial = await runtime.emit_ids(3)
+    initial_identities = tuple((item, runtime.trade_instant(item)) for item in initial)
+    await runtime.disconnect()
+    await runtime.reconnect()
+    replayed = await runtime.emit_ids(2)
+
+    assert (
+        tuple((item, runtime.trade_instant(item)) for item in replayed[:2])
+        == (initial_identities[-2:])
+    )
+    assert runtime.unique_trade_count == 6
+    assert runtime.locked_trade_remainder == LOCKED_UNIQUE_TRADES - 6
+
+
+def test_locked_workload_budget_is_frozen() -> None:
+    assert (
+        LOCKED_UNIQUE_TRADES,
+        LOCKED_CANDLE_UPDATES,
+        LOCKED_FUNDING_SETTLEMENTS,
+        LOCKED_OPEN_INTEREST_OBSERVATIONS,
+    ) == (10_000, 2_000, 4, 20)
+
+
+def test_trade_repair_advances_one_sequence_at_a_new_frontier() -> None:
+    runtime = FakeRuntimeControlState(clock=ManualClock(START), seed=7)
+    base = 7 << 32
+    runtime.prime_trade_boundary(base, START)
+
+    repaired = runtime.trade_repair_identity(START + timedelta(seconds=6))
+
+    assert repaired == (base + 1, START + timedelta(seconds=6))
+    assert runtime.trade_repair_identity(START + timedelta(seconds=6)) == repaired
+    assert runtime.unique_trade_count == 2
 
 
 @pytest.mark.asyncio

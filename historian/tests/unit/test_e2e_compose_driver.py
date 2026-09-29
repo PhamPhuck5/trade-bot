@@ -158,3 +158,56 @@ def test_wait_live_polls_http_errors_until_success() -> None:
 
     assert body == {"version": 1, "status": "alive"}
     assert responses == []
+
+
+def test_authenticated_json_post_and_binary_download_use_explicit_requests() -> None:
+    requests: list[Any] = []
+    responses = [FakeResponse(202, b'{"status":"pending"}'), FakeResponse(200, b"parquet")]
+
+    def open_url(request: Any, **_kwargs: Any) -> FakeResponse:
+        requests.append(request)
+        return responses.pop(0)
+
+    project = ComposeProject(
+        Path("/repo"),
+        name="historian-e2e-0123456789ab",
+        api_port=18001,
+        db_port=55431,
+        api_key="api-secret",
+        opener=open_url,
+    )
+
+    assert project.post_json("/v1/datasets/exports", {"version": 1}) == (
+        202,
+        {"status": "pending"},
+    )
+    assert project.get_bytes("/v1/datasets/exports/id/artifacts/part") == (200, b"parquet")
+    assert requests[0].method == "POST"
+    assert requests[0].headers["Authorization"] == "Bearer api-secret"
+    assert requests[0].headers["Content-type"] == "application/json"
+    assert requests[0].data == b'{"version": 1}'
+    assert requests[1].method == "GET"
+    assert requests[1].headers["Authorization"] == "Bearer api-secret"
+
+
+def test_suite_deadline_stops_commands_before_they_start() -> None:
+    called = False
+
+    def run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        nonlocal called
+        called = True
+        raise AssertionError("runner_must_not_start")
+
+    project = ComposeProject(
+        Path("/repo"),
+        name="historian-e2e-0123456789ab",
+        api_port=18001,
+        db_port=55431,
+        runner=run,
+        clock=lambda: 901.0,
+        suite_deadline=900.0,
+    )
+
+    with pytest.raises(ComposeCommandError, match="compose_suite_timeout"):
+        project.up()
+    assert called is False

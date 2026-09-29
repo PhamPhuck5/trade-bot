@@ -43,6 +43,7 @@ class ComposeProject:
         opener: Callable[..., Any] = urlopen,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        suite_deadline: float | None = None,
     ) -> None:
         self.root = root
         self.name = name or f"historian-e2e-{secrets.token_hex(6)}"
@@ -60,6 +61,7 @@ class ComposeProject:
         self._opener = opener
         self._clock = clock
         self._sleep = sleep
+        self._suite_deadline = suite_deadline
 
     def __enter__(self) -> ComposeProject:
         self.up()
@@ -90,10 +92,16 @@ class ComposeProject:
 
     def down(self, *, timeout: float = 120) -> None:
         _require_safe_project(self.name)
-        self._compose("down", "--volumes", "--remove-orphans", timeout=timeout)
+        self._compose(
+            "down",
+            "--volumes",
+            "--remove-orphans",
+            timeout=timeout,
+            enforce_deadline=False,
+        )
 
     def logs(self, *, timeout: float = 30) -> str:
-        result = self._compose("logs", timeout=timeout)
+        result = self._compose("logs", timeout=timeout, enforce_deadline=False)
         return self._sanitize(f"{result.stdout}\n{result.stderr}".strip())
 
     def psql_scalar(self, sql: str, *, timeout: float = 30) -> str:
@@ -120,6 +128,9 @@ class ComposeProject:
         if body.get("status") != "ready":
             raise ComposeCommandError("compose_ready_invalid_response")
         return body
+
+    def wait_status(self, path: str, status: int, *, timeout: float = 120) -> dict[str, object]:
+        return self._wait_json(path, timeout=timeout, expected_status=status)
 
     def get_json(
         self,
@@ -155,8 +166,34 @@ class ComposeProject:
             timeout=timeout,
         )
 
+    def post_json(
+        self,
+        path: str,
+        body: Mapping[str, object],
+        *,
+        timeout: float = 30,
+    ) -> tuple[int, dict[str, object]]:
+        return self._request_json(
+            path,
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            },
+            data=json.dumps(dict(body)).encode("utf-8"),
+            timeout=timeout,
+        )
+
+    def get_bytes(self, path: str, *, timeout: float = 30) -> tuple[int, bytes]:
+        return self._request_bytes(
+            path,
+            method="GET",
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            timeout=timeout,
+        )
+
     def _wait_json(self, path: str, *, timeout: float, expected_status: int) -> dict[str, object]:
-        deadline = self._clock() + timeout
+        deadline = self._clock() + self._bounded_timeout(timeout)
         last_status = 0
         while self._clock() < deadline:
             try:
@@ -167,6 +204,8 @@ class ComposeProject:
             except (OSError, TimeoutError, URLError, json.JSONDecodeError):
                 pass
             self._sleep(0.2)
+        if self._suite_deadline is not None and self._clock() >= self._suite_deadline:
+            raise ComposeCommandError("compose_suite_timeout")
         raise ComposeCommandError(f"compose_http_timeout:{last_status}")
 
     def _request_json(
@@ -178,6 +217,28 @@ class ComposeProject:
         data: bytes | None = None,
         timeout: float,
     ) -> tuple[int, dict[str, object]]:
+        status, raw = self._request_bytes(
+            path,
+            method=method,
+            headers=headers,
+            data=data,
+            timeout=timeout,
+        )
+        decoded = json.loads(raw or b"{}")
+        if not isinstance(decoded, dict):
+            raise ComposeCommandError("compose_http_invalid_json")
+        return status, decoded
+
+    def _request_bytes(
+        self,
+        path: str,
+        *,
+        method: str,
+        headers: Mapping[str, str] | None = None,
+        data: bytes | None = None,
+        timeout: float,
+    ) -> tuple[int, bytes]:
+        timeout = self._bounded_timeout(timeout)
         request = Request(
             f"{self.api_url}{path}",
             method=method,
@@ -191,12 +252,16 @@ class ComposeProject:
         except HTTPError as error:
             status = error.code
             raw = error.read() if error.fp is not None else b"{}"
-        decoded = json.loads(raw or b"{}")
-        if not isinstance(decoded, dict):
-            raise ComposeCommandError("compose_http_invalid_json")
-        return status, decoded
+        return status, raw
 
-    def _compose(self, *arguments: str, timeout: float) -> subprocess.CompletedProcess[str]:
+    def _compose(
+        self,
+        *arguments: str,
+        timeout: float,
+        enforce_deadline: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        if enforce_deadline:
+            timeout = self._bounded_timeout(timeout)
         command = [
             "docker",
             "compose",
@@ -226,6 +291,14 @@ class ComposeProject:
         if result.returncode != 0:
             raise ComposeCommandError("compose_command_failed")
         return result
+
+    def _bounded_timeout(self, requested: float) -> float:
+        if self._suite_deadline is None:
+            return requested
+        remaining = self._suite_deadline - self._clock()
+        if remaining <= 0:
+            raise ComposeCommandError("compose_suite_timeout")
+        return min(requested, remaining)
 
     def _environment(self) -> dict[str, str]:
         return {

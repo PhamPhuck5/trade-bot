@@ -41,8 +41,7 @@ def create_control_router(harness: E2EHarness, token: str) -> APIRouter:
 
     @router.post("/workload/{preset}", dependencies=secured)
     async def emit_workload(preset: Literal["smoke", "locked"]) -> dict[str, int]:
-        emitted = await harness.emit(preset)
-        return {"emitted": len(emitted)}
+        return await harness.emit(preset)
 
     @router.post("/pause", dependencies=secured)
     async def pause() -> dict[str, bool]:
@@ -66,11 +65,11 @@ def create_control_router(harness: E2EHarness, token: str) -> APIRouter:
 
     @router.post("/archive", dependencies=secured)
     async def archive() -> dict[str, int]:
-        return {"records": harness.trigger_archive()}
+        return await harness.trigger_archive()
 
     @router.get("/counters", dependencies=secured)
     async def counters() -> dict[str, int]:
-        snapshot = harness.state.counters
+        snapshot = await harness.refresh_resource_counters()
         return {
             "live_buffer_items": snapshot.live_buffer_items,
             "archive_reducer_bucket_count": snapshot.archive_reducer_bucket_count,
@@ -78,6 +77,15 @@ def create_control_router(harness: E2EHarness, token: str) -> APIRouter:
             "parquet_part_rows": snapshot.parquet_part_rows,
             "db_pool_checked_out": snapshot.db_pool_checked_out,
             "supervisor_pending_tasks": snapshot.supervisor_pending_tasks,
+            "peak_rss_bytes": _peak_rss_bytes(),
         }
 
     return router
+
+
+def _peak_rss_bytes() -> int:
+    try:
+        import resource
+    except ImportError:
+        return 0
+    return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) * 1024

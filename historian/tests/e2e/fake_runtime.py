@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
@@ -24,6 +24,7 @@ from historian.domain.market import (
 )
 from historian.exchanges.base import build_stream_key
 from historian.ingestion.base import FeedPipeline, StreamBinding
+from historian.repositories.gaps import GapRepository
 from historian.repositories.instruments import MetadataRepository
 from historian.runtime.models import (
     ProviderSpec,
@@ -41,6 +42,10 @@ HARD_COUNTER_NAMES: Final[tuple[str, ...]] = (
     "db_pool_checked_out",
     "supervisor_pending_tasks",
 )
+LOCKED_UNIQUE_TRADES: Final = 10_000
+LOCKED_CANDLE_UPDATES: Final = 2_000
+LOCKED_FUNDING_SETTLEMENTS: Final = 4
+LOCKED_OPEN_INTEREST_OBSERVATIONS: Final = 20
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +77,10 @@ class ManualClock:
 
     def now(self) -> datetime:
         return self._current
+
+    @property
+    def initial(self) -> datetime:
+        return self._initial
 
     def advance(self, seconds: int | float) -> datetime:
         if isinstance(seconds, bool) or seconds < 0:
@@ -111,6 +120,7 @@ class FakeRuntimeControlState:
         self._running.set()
         self._cursor = 0
         self._history: list[int] = []
+        self._trade_instants: dict[int, datetime] = {}
         self._replay_pending = False
         self._counters = CounterSnapshot()
 
@@ -118,6 +128,7 @@ class FakeRuntimeControlState:
         self.clock.reset()
         self._cursor = 0
         self._history.clear()
+        self._trade_instants.clear()
         self._replay_pending = False
         self._connected.set()
         self._running.set()
@@ -140,9 +151,56 @@ class FakeRuntimeControlState:
         self._replay_pending = False
         base = self.seed << 32
         created = tuple(base + self._cursor + offset for offset in range(count))
+        for offset, identifier in enumerate(created, start=1):
+            self._trade_instants[identifier] = self.clock.now() + timedelta(
+                microseconds=self._cursor + offset
+            )
         self._cursor += count
         self._history.extend(created)
         return replay + created
+
+    def prime_trade_boundary(self, identifier: int, instant: datetime) -> None:
+        if instant.tzinfo is None or instant.utcoffset() is None:
+            raise ValueError("trade_identity_requires_timezone")
+        base = self.seed << 32
+        if identifier < base:
+            raise ValueError("trade_identity_before_seed")
+        self._trade_instants[identifier] = instant
+        if identifier not in self._history:
+            self._history.append(identifier)
+        self._cursor = max(self._cursor, identifier - base + 1)
+
+    def trade_instant(self, identifier: int) -> datetime:
+        try:
+            return self._trade_instants[identifier]
+        except KeyError:
+            raise ValueError("unknown_trade_identity") from None
+
+    @property
+    def unique_trade_count(self) -> int:
+        return self._cursor
+
+    @property
+    def locked_trade_remainder(self) -> int:
+        return max(0, LOCKED_UNIQUE_TRADES - self.unique_trade_count)
+
+    @property
+    def latest_trade_identity(self) -> tuple[int, datetime] | None:
+        if not self._trade_instants:
+            return None
+        identifier = max(self._trade_instants)
+        return identifier, self._trade_instants[identifier]
+
+    def trade_repair_identity(self, frontier: datetime) -> tuple[int, datetime]:
+        latest = self.latest_trade_identity
+        if latest is None:
+            return self.seed << 32, frontier
+        identifier, instant = latest
+        if instant < frontier:
+            identifier += 1
+            instant = frontier
+            self.prime_trade_boundary(identifier, instant)
+        return identifier, instant
 
     async def disconnect(self) -> None:
         self._connected.clear()
@@ -181,6 +239,9 @@ class FakeRuntimeControlState:
         if value > limit:
             raise ValueError("counter_limit_exceeded")
         self._counters = replace(self._counters, **{name: value})
+
+    def observe_counter(self, name: str, value: int) -> None:
+        self.set_counter(name, max(asdict(self._counters)[name], value))
 
     def reset_counters(self) -> None:
         self._counters = CounterSnapshot()
@@ -225,15 +286,18 @@ class DeterministicProviderRuntime:
         state: FakeRuntimeControlState,
         metadata: MetadataRepository,
         pipelines: Mapping[FeedType, FeedPipeline],
+        gaps: GapRepository,
     ) -> None:
         self.provider_id = spec.id
         self.requirements = _requirements(spec)
         self._state = state
         self._metadata = metadata
         self._pipelines = MappingProxyType(dict(pipelines))
+        self._gaps = gaps
         self._bindings: tuple[StreamBinding, ...] | None = None
         self._session: DeterministicLiveSession | None = None
         self._queues: dict[str, asyncio.Queue[MarketRecord]] = {}
+        self._progress: ProgressSink | None = None
 
     async def resolve_bindings(self) -> tuple[StreamBinding, ...]:
         if self._bindings is not None:
@@ -268,6 +332,7 @@ class DeterministicProviderRuntime:
         )
         session = DeterministicLiveSession(bindings, frontiers)
         self._session = session
+        self._progress = progress
         self._queues = {
             binding.requirement.stream_key: asyncio.Queue(
                 maxsize=self._state.limits.live_buffer_items
@@ -299,6 +364,7 @@ class DeterministicProviderRuntime:
             )
             for binding in bindings
         ]
+        self._state.observe_counter("supervisor_pending_tasks", len(tasks) + 1)
         try:
             yield session
         finally:
@@ -307,17 +373,48 @@ class DeterministicProviderRuntime:
             await asyncio.gather(*tasks, return_exceptions=True)
             self._queues.clear()
             self._session = None
+            self._progress = None
 
     async def catch_up(self, frontiers: Mapping[str, datetime], progress: ProgressSink) -> None:
         for binding in await self.resolve_bindings():
             frontier = frontiers[binding.requirement.stream_key]
             try:
-                await self._pipelines[binding.feed_type].catch_up(
+                pipeline = self._pipelines[binding.feed_type]
+                if binding.feed_type is FeedType.AGG_TRADE:
+                    checkpoint = await pipeline._trades.get_checkpoint(  # type: ignore[attr-defined]
+                        binding.requirement.stream_key
+                    )
+                    if checkpoint is not None and checkpoint.last_native_sequence is not None:
+                        self._state.prime_trade_boundary(
+                            checkpoint.last_native_sequence,
+                            checkpoint.last_event_time,
+                        )
+                source = _FixtureRecentSource(self._state)
+                await pipeline.catch_up(
                     binding,
                     frontier,
-                    _FixtureRecentSource(self._state.seed),
+                    source,
                     progress,
                 )
+                # The first candle repair intentionally records the bounded historical
+                # gap. Replaying its authoritative frontier opens the real live gate.
+                if binding.feed_type is FeedType.CANDLE:
+                    await pipeline.catch_up(binding, frontier, source, progress)
+                if binding.feed_type is FeedType.AGG_TRADE:
+                    checkpoint = await self._pipelines[FeedType.AGG_TRADE]._trades.get_checkpoint(  # type: ignore[attr-defined]
+                        binding.requirement.stream_key
+                    )
+                    if checkpoint is not None and checkpoint.last_native_sequence is not None:
+                        self._state.prime_trade_boundary(
+                            checkpoint.last_native_sequence,
+                            checkpoint.last_event_time,
+                        )
+                    for claim in await self._gaps.claim_due(self._state.clock.now(), 100):
+                        await self._gaps.mark_resolved(
+                            claim.id,
+                            claim.attempt_count,
+                            self._state.clock.now(),
+                        )
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -343,15 +440,137 @@ class DeterministicProviderRuntime:
         binding = next(
             item for item in self._session.bindings if item.feed_type is FeedType.AGG_TRADE
         )
+        await self._emit_records(
+            binding,
+            tuple(
+                _record(binding, self._state.trade_instant(identifier), identifier)
+                for identifier in identifiers
+            ),
+        )
+
+    async def emit_locked(self) -> dict[str, int]:
+        if self._session is None:
+            raise RuntimeError("e2e_provider_not_connected")
+        bindings = {item.feed_type: item for item in self._session.bindings}
+        identifiers = await self._state.emit_ids(max(0, self._state.locked_trade_remainder - 1))
+        await self.emit_ids(identifiers)
+
+        candle_binding = bindings[FeedType.CANDLE]
+        candle_updates: list[MarketRecord] = []
+        updates_per_candle = 100
+        for index in range(1, LOCKED_CANDLE_UPDATES // updates_per_candle + 1):
+            opened = self._state.clock.initial + timedelta(minutes=index)
+            candle_updates.extend(
+                _candle_record(
+                    candle_binding,
+                    opened,
+                    closed=revision == updates_per_candle - 1,
+                    revision=index * updates_per_candle + revision,
+                )
+                for revision in range(updates_per_candle)
+            )
+        await self._emit_records(candle_binding, tuple(candle_updates))
+
+        funding_binding = bindings[FeedType.FUNDING]
+        funding = tuple(
+            _record(
+                funding_binding,
+                self._state.clock.initial + timedelta(hours=index - 1),
+                index,
+            )
+            for index in range(1, LOCKED_FUNDING_SETTLEMENTS + 1)
+        )
+        await self._emit_records(funding_binding, funding)
+
+        oi_binding = bindings[FeedType.OPEN_INTEREST]
+        open_interest = tuple(
+            _record(
+                oi_binding,
+                self._state.clock.initial + timedelta(minutes=index * 5),
+                index,
+            )
+            for index in range(LOCKED_OPEN_INTEREST_OBSERVATIONS)
+        )
+        await self._emit_records(oi_binding, open_interest)
+        self._state.clock.advance(4 * 3_600)
+        heartbeat_ids = await self._state.emit_ids(self._state.locked_trade_remainder)
+        await self.emit_ids(heartbeat_ids)
+        await self.refresh_sparse_frontiers()
+        trade_attempts = (*identifiers, *heartbeat_ids)
+        return {
+            "emitted": (
+                len(trade_attempts)
+                + LOCKED_CANDLE_UPDATES
+                + LOCKED_FUNDING_SETTLEMENTS
+                + LOCKED_OPEN_INTEREST_OBSERVATIONS
+            ),
+            "trade_attempts": len(trade_attempts),
+            "unique_trades": self._state.unique_trade_count,
+            "candle_updates": LOCKED_CANDLE_UPDATES,
+            "funding_settlements": LOCKED_FUNDING_SETTLEMENTS,
+            "open_interest_observations": LOCKED_OPEN_INTEREST_OBSERVATIONS,
+        }
+
+    async def refresh_sparse_frontiers(self) -> None:
+        if self._session is None or self._progress is None:
+            raise RuntimeError("e2e_provider_not_connected")
+        source = _FixtureRecentSource(self._state)
+        for binding in self._session.bindings:
+            if binding.feed_type not in {FeedType.FUNDING, FeedType.OPEN_INTEREST}:
+                continue
+            await self._pipelines[binding.feed_type].catch_up(
+                binding,
+                self._state.clock.now(),
+                source,
+                self._progress,
+            )
+
+    async def emit_archive(self, records: tuple[Mapping[str, object], ...]) -> None:
+        if self._session is None:
+            raise RuntimeError("e2e_provider_not_connected")
+        binding = next(item for item in self._session.bindings if item.feed_type is FeedType.CANDLE)
+        replacements: list[MarketRecord] = []
+        for record in records:
+            minute = record.get("minute")
+            revision = record.get("revision")
+            if not isinstance(minute, int) or not isinstance(revision, int):
+                raise ValueError("invalid_archive_fixture")
+            replacements.append(
+                _candle_record(
+                    binding,
+                    self._state.clock.initial + timedelta(minutes=minute),
+                    closed=True,
+                    revision=revision,
+                    historical=True,
+                )
+            )
+        await self._emit_records(binding, tuple(replacements))
+
+    async def _emit_records(
+        self, binding: StreamBinding, records: tuple[MarketRecord, ...]
+    ) -> None:
+        self._state.observe_counter("db_pool_checked_out", 1)
         queue = self._queues[binding.requirement.stream_key]
-        for offset, identifier in enumerate(identifiers, start=1):
-            instant = self._state.clock.now() + timedelta(microseconds=offset)
-            await queue.put(_record(binding, instant, identifier))
-            self._state.set_counter("live_buffer_items", queue.qsize())
+        for record in records:
+            await queue.put(record)
+            self._state.observe_counter("live_buffer_items", queue.qsize())
+        await queue.join()
 
     def disconnect(self) -> None:
         if self._session is not None:
             self._session.close()
+
+    async def record_disconnect_gap(self) -> None:
+        if self._session is None:
+            return
+        binding = next(
+            item for item in self._session.bindings if item.feed_type is FeedType.AGG_TRADE
+        )
+        await self._pipelines[FeedType.AGG_TRADE].record_live_gap(  # type: ignore[attr-defined]
+            binding,
+            self._state.clock.now(),
+            "provider_disconnect",
+        )
 
 
 class E2EHarness:
@@ -364,16 +583,36 @@ class E2EHarness:
         self.state = state
         self.archive = archive
         self.runtime: DeterministicProviderRuntime | None = None
+        self._reconcile: Callable[[], Awaitable[int]] | None = None
+        self._resource_snapshot: Callable[[], Awaitable[Mapping[str, int]]] | None = None
 
     def bind_runtime(self, runtime: DeterministicProviderRuntime) -> None:
         if self.runtime is not None:
             raise RuntimeError("e2e_runtime_already_bound")
         self.runtime = runtime
 
+    def bind_reconciler(self, reconcile: Callable[[], Awaitable[int]]) -> None:
+        if self._reconcile is not None:
+            raise RuntimeError("e2e_reconciler_already_bound")
+        self._reconcile = reconcile
+
+    def bind_resource_snapshot(self, snapshot: Callable[[], Awaitable[Mapping[str, int]]]) -> None:
+        if self._resource_snapshot is not None:
+            raise RuntimeError("e2e_resource_snapshot_already_bound")
+        self._resource_snapshot = snapshot
+
+    async def refresh_resource_counters(self) -> CounterSnapshot:
+        if self._resource_snapshot is not None:
+            for name, value in (await self._resource_snapshot()).items():
+                self.state.observe_counter(name, value)
+        return self.state.counters
+
     async def reset(self) -> None:
         await self.state.reset()
 
     async def disconnect(self) -> None:
+        if self.runtime is not None:
+            await self.runtime.record_disconnect_gap()
         await self.state.disconnect()
         if self.runtime is not None:
             self.runtime.disconnect()
@@ -381,17 +620,32 @@ class E2EHarness:
     async def reconnect(self) -> None:
         await self.state.reconnect()
 
-    async def emit(self, preset: str) -> tuple[int, ...]:
-        count = {"smoke": 10, "locked": 12_000}.get(preset)
-        if count is None:
+    async def emit(self, preset: str) -> dict[str, int]:
+        if preset not in {"smoke", "locked"}:
             raise ValueError("unknown_workload_preset")
-        identifiers = await self.state.emit_ids(count)
-        if self.runtime is not None:
-            await self.runtime.emit_ids(identifiers)
-        return identifiers
+        if self.runtime is None:
+            raise RuntimeError("e2e_runtime_not_bound")
+        if preset == "locked":
+            return await self.runtime.emit_locked()
+        identifiers = await self.state.emit_ids(10)
+        await self.runtime.emit_ids(identifiers)
+        return {
+            "emitted": len(identifiers),
+            "trade_attempts": len(identifiers),
+            "unique_trades": self.state.unique_trade_count,
+            "candle_updates": 0,
+            "funding_settlements": 0,
+            "open_interest_observations": 0,
+        }
 
-    def trigger_archive(self) -> int:
-        return len(self.archive.records())
+    async def trigger_archive(self) -> dict[str, int]:
+        if self.runtime is None or self._reconcile is None:
+            raise RuntimeError("e2e_services_not_bound")
+        records = self.archive.records()
+        await self.runtime.emit_archive(records)
+        changed = await self._reconcile()
+        self.state.observe_counter("archive_reducer_bucket_count", changed)
+        return {"records": len(records), "statistics_rows_changed": changed}
 
 
 def _requirements(spec: ProviderSpec) -> tuple[StreamRequirement, ...]:
@@ -418,8 +672,8 @@ def _requirements(spec: ProviderSpec) -> tuple[StreamRequirement, ...]:
 
 
 class _FixtureRecentSource:
-    def __init__(self, seed: int) -> None:
-        self._seed = seed
+    def __init__(self, state: FakeRuntimeControlState) -> None:
+        self._state = state
 
     async def fetch(
         self,
@@ -436,15 +690,27 @@ class _FixtureRecentSource:
         )
         binding = StreamBinding(requirement, instrument_id, market_type, symbol, feed_type)
         instant = end - timedelta(microseconds=1)
+        identifier = self._state.seed << 32
+        if feed_type is FeedType.AGG_TRADE:
+            identifier, instant = self._state.trade_repair_identity(instant)
         if start <= instant < end:
-            yield _record(binding, instant, self._seed << 32)
+            yield _record(binding, instant, identifier)
 
 
 async def _queue_records(
     queue: asyncio.Queue[MarketRecord],
 ) -> AsyncIterator[MarketRecord]:
-    while True:
-        yield await queue.get()
+    pending = False
+    try:
+        while True:
+            if pending:
+                queue.task_done()
+            record = await queue.get()
+            pending = True
+            yield record
+    finally:
+        if pending:
+            queue.task_done()
 
 
 def _record(binding: StreamBinding, instant: datetime, identifier: int) -> MarketRecord:
@@ -464,25 +730,12 @@ def _record(binding: StreamBinding, instant: datetime, identifier: int) -> Marke
             instant,
         )
     if binding.feed_type is FeedType.CANDLE:
-        opened = instant.replace(second=0, microsecond=0)
-        return Candle(
-            binding.instrument_id,
-            60,
-            opened,
-            opened + timedelta(minutes=1) - timedelta(microseconds=1),
-            Decimal("50000"),
-            Decimal("50010"),
-            Decimal("49990"),
-            Decimal("50005"),
-            Decimal("1"),
-            Decimal("50005"),
-            10,
-            Decimal("0.5"),
-            Decimal("25002.5"),
-            True,
-            "exchange_rest" if historical else "exchange_ws",
-            20 if historical else 10,
-            instant,
+        return _candle_record(
+            binding,
+            instant.replace(second=0, microsecond=0),
+            closed=True,
+            revision=identifier % 1_000,
+            historical=historical,
         )
     if binding.feed_type is FeedType.FUNDING:
         return FundingSettlement(
@@ -492,16 +745,46 @@ def _record(binding: StreamBinding, instant: datetime, identifier: int) -> Marke
             Decimal("50000"),
             Decimal("49995"),
             480,
-            "historical_rest" if historical else "current_poll",
+            "funding_rate_rest",
             instant,
         )
     return OpenInterestSample(
         binding.instrument_id,
-        60,
+        300 if historical else 60,
         instant,
         Decimal("1000"),
         Decimal("50000000"),
         "historical_rest" if historical else "current_poll",
         20 if historical else 10,
         instant,
+    )
+
+
+def _candle_record(
+    binding: StreamBinding,
+    opened: datetime,
+    *,
+    closed: bool,
+    revision: int,
+    historical: bool = False,
+) -> Candle:
+    close = Decimal("50005") + Decimal(revision) / Decimal("100")
+    return Candle(
+        binding.instrument_id,
+        60,
+        opened,
+        opened + timedelta(minutes=1) - timedelta(microseconds=1),
+        Decimal("50000"),
+        max(Decimal("50010"), close),
+        Decimal("49990"),
+        close,
+        Decimal("1"),
+        close,
+        10,
+        Decimal("0.5"),
+        close / Decimal("2"),
+        closed,
+        "exchange_rest" if historical else "exchange_ws",
+        20 if historical else 10,
+        opened + timedelta(seconds=revision + 1),
     )
