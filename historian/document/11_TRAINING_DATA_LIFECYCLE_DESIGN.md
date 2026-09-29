@@ -265,6 +265,9 @@ dụng để silently tạo Parquet 5m/15m. Phase 3.5 chịu trách nhiệm roll
 - Completed export không tự xóa theo timer.
 - Chỉ explicit cleanup sau khi Phase 3.5 đã verify artifact checksums, publish immutable dataset và
   lưu source export ID/manifest checksum trong dataset lineage.
+- Phase 3.5 áp hard cap 25 GiB cho toàn bộ dataset directory và giữ tối thiểu 8 GiB trống trên volume;
+  Historian export phải nằm cùng data-root workflow để free-space preflight tính cả source artifacts
+  đang tồn tại.
 - Cleanup xóa file, set `deleted_at` và giữ audit metadata/manifest trong database như Phase 9.
 - predictEngine không gọi ngược Historian để cleanup; operator/orchestrator thực hiện bước này.
 

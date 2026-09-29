@@ -25,6 +25,10 @@ Phase này tạo dataset có thể đưa thẳng vào Phase 4–6, cùng source 
 không tự gọi Historian, Binance hoặc database; external operator/orchestrator truyền export directory
 và config vào một local entrypoint.
 
+Phase 3.5 không kết thúc ở mức thư viện hoặc test fixture. Deliverable bắt buộc của phase là chạy
+entrypoint trên completed Historian export thật, publish canonical dataset thật dưới data root và ghi
+coverage/size evidence của lần materialization đó. Dataset binary nằm ngoài Git.
+
 ## 2. Boundary và non-goals
 
 Phase 3.5 sở hữu:
@@ -34,6 +38,7 @@ Phase 3.5 sở hữu:
 - materialize point-in-time features, natural/simulated variants và strict outcomes;
 - ghi immutable dataset cùng coverage report và source lineage;
 - xử lý multi-year input theo bounded-memory shards.
+- thực hiện canonical real-data materialization và kiểm soát toàn bộ storage budget.
 
 Phase 3.5 không sở hữu:
 
@@ -169,7 +174,39 @@ Micro-gap vẫn được giữ trong `DataGap`, nhưng không làm reader fail v
 
 ## 7. Bounded-memory materialization
 
-### 7.1. Decision shards
+### 7.1. Storage budget bắt buộc
+
+Ổ `D:` còn khoảng 33 GiB tại thời điểm thiết kế. Canonical Phase-3.5 run dùng hai giới hạn:
+
+```text
+max_dataset_bytes              = 25 GiB = 26_843_545_600 bytes
+minimum_free_after_write_bytes =  8 GiB =  8_589_934_592 bytes
+```
+
+`max_dataset_bytes` áp dụng cho toàn bộ final dataset directory, không chỉ `dataset.parquet`: Parquet,
+omissions, coverage, manifest và copied source manifest đều được tính. Free-space guard được đo trên
+volume chứa output sau khi Historian source export đã tồn tại.
+
+Materializer phải:
+
+- chạy preflight estimate từ schemas, configured decision range/horizons/scenario set và sample row
+  groups trước khi full write;
+- lấy budget thực tế là giá trị nhỏ hơn giữa 25 GiB và dung lượng còn có thể ghi mà vẫn giữ 8 GiB
+  free-space reserve;
+- stream thẳng từ source artifacts vào một staging dataset trên cùng volume, không copy toàn bộ input
+  hoặc tạo intermediate uncompressed dataset;
+- dùng Parquet Zstandard và bounded row groups;
+- kiểm tra cumulative bytes sau mỗi closed row group/file;
+- fail bằng `dataset_size_budget_exceeded` hoặc `dataset_disk_reserve_violated`, xóa staging an toàn và
+  không publish partial dataset nếu estimate/actual vượt budget;
+- báo projected/actual bytes theo dataset component và row/variant/horizon counts để operator biết
+  phần nào chiếm dung lượng.
+
+Không được tự rút ngắn history, bỏ horizon, bỏ feature variant, giảm precision hoặc đổi scenario set
+để ép vừa 25 GiB. Những thay đổi đó làm đổi research contract và chỉ được thực hiện bằng config/version
+mới do người dùng chọn. Atomic rename trên cùng volume không tạo bản copy thứ hai của final dataset.
+
+### 7.2. Decision shards
 
 Canonical implementation dùng monthly decision shards. Mỗi shard có ba vùng:
 
@@ -184,7 +221,7 @@ materialize.
 Decision times thuộc đúng shard interval, nên overlap không được sinh duplicate example. Stable base
 example/variant IDs phải giống hệt dù đổi physical shard size.
 
-### 7.2. Ordering và dedupe
+### 7.3. Ordering và dedupe
 
 - Input artifacts được đọc theo manifest order và record identity order.
 - Duplicate logical identity giữa parts/selections là hard error.
@@ -258,6 +295,11 @@ source-manifest.json
 
 Python code nhận output root qua config/CLI và không hard-code Windows drive.
 
+Final manifest phải ghi `dataset_byte_size`, byte size theo component, configured 25-GiB cap,
+free-space reserve và compression settings. Các performance-only batch/shard sizes không thuộc
+logical dataset identity; compression/config làm thay đổi physical artifact checksum nhưng không được
+làm thay đổi logical row digest.
+
 ## 10. Dataset manifest và cleanup receipt
 
 Dataset manifest hiện hành được mở rộng để giữ ít nhất:
@@ -327,6 +369,15 @@ Phase 3.5 cung cấp một local command/application service nhận:
 Command không nhận Historian URL/API key và không tải artifact. Transport/scheduling nằm ngoài
 predictEngine đúng roadmap boundary.
 
+Canonical phase completion command phải chạy trên real export, không dùng fixture, và in ra ít nhất:
+
+- dataset ID/path và total byte size;
+- source export ID/manifest checksum;
+- decision/example/variant/omission counts;
+- coverage report path/checksum;
+- remaining free space;
+- explicit statement rằng artifact nằm dưới 25-GiB cap.
+
 ## 14. Verification strategy
 
 Implementation plan phải có test cho:
@@ -344,6 +395,10 @@ Implementation plan phải có test cho:
 11. coverage report dense-vs-sparse semantics và anomaly threshold 5 phút;
 12. dataset lineage đủ để explicit cleanup source export mà vẫn audit độc lập;
 13. Phase 3.5 không có HTTP/MCP/database/Binance client hoặc model-role selector.
+14. preflight/streaming writer enforce 25-GiB dataset cap và 8-GiB free-space reserve;
+15. vượt estimate hoặc actual budget không silent-truncate history/horizon/variant và không publish
+    partial artifact;
+16. canonical acceptance chạy trên real Historian export và ghi size/coverage evidence ngoài Git.
 
 ## 15. Downstream Phase-4 handoff đã chốt
 
@@ -375,6 +430,8 @@ contract.
 - Dataset dùng decision cadence 1m, features từ 1m/PT1M và labels 5m/15m/60m đúng point-in-time.
 - Multi-year input được xử lý bounded-memory; physical shard size không đổi logical artifact identity.
 - Dataset giữ source manifest/checksums, coverage evidence, omissions và variant lineage.
+- Canonical real-data dataset đã được materialize dưới `D:\AIproject\predict-engine\datasets`, toàn bộ
+  directory không vượt 25 GiB và sau publish volume vẫn còn ít nhất 8 GiB trống.
 - Missing optional funding/OI/context không bị biến thành dataset-wide failure.
 - Không có primary/fallback selection hoặc concrete `ModelInputContract` trong Phase 3.5.
 - Phase 4 có đủ per-feature health và coverage evidence để nghiên cứu rồi freeze contract riêng cho
