@@ -52,6 +52,7 @@ from historian.repositories.statistics import StatisticsRepository
 from historian.repositories.trades import TradeBatchWriter, TradeRepository
 from historian.runtime.bindings import ResolvedBindingCatalog
 from historian.runtime.models import WorkerHealthSnapshot
+from historian.runtime.policy import RuntimePolicy
 from historian.runtime.providers import ProviderConfiguration, ProviderRegistry
 from historian.runtime.readiness import ReadinessRegistry
 from historian.runtime.supervisor import Supervisor
@@ -129,6 +130,7 @@ def create_app(
         raise ValueError("provider_registry_and_composition_are_mutually_exclusive")
     require_provider_composition = provider_registry is None and provider_composition is None
     resolved_settings = settings or get_settings()
+    runtime_policy = RuntimePolicy.for_profile(resolved_settings.runtime_profile)
     registry = provider_registry or ProviderRegistry()
     readiness = ReadinessRegistry(
         recovery_stable_seconds=resolved_settings.readiness_recovery_stable_seconds
@@ -140,14 +142,24 @@ def create_app(
         database: Database, configuration: ProviderConfiguration
     ) -> ProviderRegistry:
         nonlocal default_runtime
-        default_runtime = Phase6TradeRuntime(database, configuration, resolved_settings, readiness)
+        default_runtime = Phase6TradeRuntime(
+            database,
+            configuration,
+            resolved_settings,
+            readiness,
+            runtime_policy,
+        )
         return default_runtime.provider_registry()
 
     def default_background_jobs(
         database: Database, configuration: ProviderConfiguration, health: ReadinessRegistry
     ) -> tuple[BackgroundJob, ...]:
         runtime = default_runtime or Phase6TradeRuntime(
-            database, configuration, resolved_settings, health
+            database,
+            configuration,
+            resolved_settings,
+            health,
+            runtime_policy,
         )
         return runtime.background_jobs()
 
@@ -283,6 +295,7 @@ def create_app(
         ),
     )
     app.state.settings = resolved_settings
+    app.state.runtime_policy = runtime_policy
     app.state.readiness = readiness
     application_database.bind(app)
     app.state.market_data_service = market_data_service
