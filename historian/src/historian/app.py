@@ -52,7 +52,8 @@ from historian.repositories.static_cutoffs import StaticCutoffRepository
 from historian.repositories.statistics import StatisticsRepository
 from historian.repositories.trades import TradeBatchWriter, TradeRepository
 from historian.runtime.bindings import ResolvedBindingCatalog
-from historian.runtime.models import WorkerHealthSnapshot
+from historian.runtime.data_health import default_lifecycle_health
+from historian.runtime.models import LifecycleHealthSnapshot, WorkerHealthSnapshot
 from historian.runtime.policy import RuntimePolicy
 from historian.runtime.providers import ProviderConfiguration, ProviderRegistry
 from historian.runtime.readiness import ReadinessRegistry
@@ -320,7 +321,20 @@ def create_app(
             else WorkerHealthSnapshot()
         )
 
-    app.include_router(create_health_router(readiness, worker_health))
+    def lifecycle_health() -> LifecycleHealthSnapshot:
+        if default_runtime is not None:
+            return default_runtime.lifecycle_health_snapshot()
+        return default_lifecycle_health(
+            resolved_settings.runtime_profile,
+            raw_trade_collector=(
+                "enabled"
+                if runtime_policy.collect_live_agg_trade
+                else "intentionally_disabled"
+            ),
+            policy=resolved_settings.static_policy,
+        )
+
+    app.include_router(create_health_router(readiness, worker_health, lifecycle_health))
     app.include_router(create_v1_router())
     mount_mcp(app, mounted_mcp)
     app.state.mcp = mounted_mcp

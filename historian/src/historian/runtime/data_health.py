@@ -2,14 +2,19 @@
 
 import re
 from collections import Counter
+from datetime import timedelta
+from typing import Literal
 
+from historian.domain.lifecycle import RuntimeProfile, StaticCutoffSnapshot, StaticPolicy
 from historian.runtime.models import (
     DataHealthProjection,
     HealthCodeCount,
+    LifecycleHealthSnapshot,
     OperationalHealthSnapshot,
     ReadinessHealthProjection,
     RequiredStreamsSnapshot,
     StartupPhase,
+    StaticSelectionHealthSnapshot,
     WorkerHealthSnapshot,
 )
 
@@ -128,6 +133,7 @@ def project_readiness(snapshot: OperationalHealthSnapshot) -> ReadinessHealthPro
 def project_data_health(
     snapshot: OperationalHealthSnapshot,
     workers: WorkerHealthSnapshot | None = None,
+    lifecycle: LifecycleHealthSnapshot | None = None,
 ) -> DataHealthProjection:
     worker_health = workers or WorkerHealthSnapshot()
     issues: Counter[str] = Counter()
@@ -176,6 +182,54 @@ def project_data_health(
         workers=worker_health,
         issues=_counts(issues),
         storage=snapshot.storage,
+        lifecycle=lifecycle or default_lifecycle_health(),
+    )
+
+
+def default_lifecycle_health(
+    runtime_profile: RuntimeProfile = RuntimeProfile.NORMAL,
+    *,
+    raw_trade_collector: Literal["enabled", "intentionally_disabled"] = "enabled",
+    policy: StaticPolicy | None = None,
+) -> LifecycleHealthSnapshot:
+    return LifecycleHealthSnapshot(
+        runtime_profile=runtime_profile,
+        training_export_profile="training_full_v1",
+        raw_trade_collector=raw_trade_collector,
+        daily_archive_grace_seconds=(
+            _seconds(policy.daily_archive_grace) if policy is not None else 0
+        ),
+        monthly_archive_grace_seconds=(
+            _seconds(policy.monthly_archive_grace) if policy is not None else 0
+        ),
+    )
+
+
+def project_lifecycle_health(
+    runtime_profile: RuntimeProfile,
+    snapshot: StaticCutoffSnapshot,
+    *,
+    raw_trade_collector: Literal["enabled", "intentionally_disabled"],
+    policy: StaticPolicy,
+) -> LifecycleHealthSnapshot:
+    return LifecycleHealthSnapshot(
+        runtime_profile=runtime_profile,
+        training_export_profile="training_full_v1",
+        raw_trade_collector=raw_trade_collector,
+        evaluation_time=snapshot.evaluation_time,
+        common_static_end=snapshot.common_static_end,
+        selection_count=len(snapshot.by_selection),
+        selection_static_cutoffs=tuple(
+            StaticSelectionHealthSnapshot(
+                selection_key=item.selection_key,
+                static_end=item.static_end,
+                constrains_common_end=item.constrains_common_end,
+                state=item.state,
+            )
+            for item in snapshot.by_selection
+        ),
+        daily_archive_grace_seconds=_seconds(policy.daily_archive_grace),
+        monthly_archive_grace_seconds=_seconds(policy.monthly_archive_grace),
     )
 
 
@@ -197,3 +251,7 @@ def _counts(values: Counter[str]) -> tuple[HealthCodeCount, ...]:
         for code, count in sorted(values.items())
         if count > 0
     )
+
+
+def _seconds(value: timedelta) -> int:
+    return int(value.total_seconds())

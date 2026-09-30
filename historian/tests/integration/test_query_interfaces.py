@@ -2893,7 +2893,7 @@ async def test_phase08_representative_asgi_smoke_is_offline_and_contract_complet
                             "get_market_statistics",
                             {**key_params, "duration_code": "PT1M"},
                         )
-                        assert len(tools.tools) == 13
+                        assert len(tools.tools) == 14
                         assert trade_tool.is_error is False
                         assert statistics_tool.is_error is False
                         assert trade_tool.structured_content["data"][0]["price"] == (

@@ -4,8 +4,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import SecretStr
+
+from historian.domain.lifecycle import DataLifecycleState, RuntimeProfile
 
 
 class StartupPhase(StrEnum):
@@ -142,6 +145,27 @@ class StorageHealthSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class StaticSelectionHealthSnapshot:
+    selection_key: str
+    static_end: datetime
+    constrains_common_end: bool
+    state: DataLifecycleState
+
+
+@dataclass(frozen=True, slots=True)
+class LifecycleHealthSnapshot:
+    runtime_profile: RuntimeProfile
+    training_export_profile: str
+    raw_trade_collector: Literal["enabled", "intentionally_disabled"]
+    evaluation_time: datetime | None = None
+    common_static_end: datetime | None = None
+    selection_count: int = 0
+    selection_static_cutoffs: tuple[StaticSelectionHealthSnapshot, ...] = ()
+    daily_archive_grace_seconds: int = 0
+    monthly_archive_grace_seconds: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class OperationalHealthSnapshot:
     readiness: ReadinessSnapshot
     ever_ready: bool
@@ -169,3 +193,4 @@ class DataHealthProjection:
     workers: WorkerHealthSnapshot
     issues: tuple[HealthCodeCount, ...]
     storage: StorageHealthSnapshot
+    lifecycle: LifecycleHealthSnapshot

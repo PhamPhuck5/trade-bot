@@ -3,6 +3,7 @@
 from datetime import datetime
 from typing import Literal
 
+from historian.domain.lifecycle import DataLifecycleState, RuntimeProfile
 from historian.services.serialization import PublicModel
 
 
@@ -36,6 +37,24 @@ class PublicStorageHealth(PublicModel):
     abandoned_export_directories: int
 
 
+class PublicStaticSelectionHealth(PublicModel):
+    static_end: datetime
+    constrains_common_end: bool
+    state: DataLifecycleState
+
+
+class PublicLifecycleHealth(PublicModel):
+    runtime_profile: RuntimeProfile
+    training_export_profile: str
+    raw_trade_collector: Literal["enabled", "intentionally_disabled"]
+    evaluation_time: datetime | None
+    common_static_end: datetime | None
+    selection_count: int
+    selection_static_cutoffs: tuple[PublicStaticSelectionHealth, ...]
+    daily_archive_grace_seconds: int
+    monthly_archive_grace_seconds: int
+
+
 class PublicLiveness(PublicModel):
     version: Literal[1] = 1
     status: Literal["alive"] = "alive"
@@ -65,3 +84,4 @@ class PublicDataHealth(PublicModel):
     workers: PublicWorkerHealth
     issues: tuple[PublicHealthCount, ...]
     storage: PublicStorageHealth
+    lifecycle: PublicLifecycleHealth

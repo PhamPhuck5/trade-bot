@@ -6,7 +6,7 @@
 
 Historian là server dữ liệu thị trường độc lập với bot/mô hình. Một Python 3.13 ASGI application cung cấp REST `/v1`, MCP Streamable HTTP `/mcp` và worker nội bộ cho realtime, repair, archive, statistics, export. PostgreSQL 17 + TimescaleDB là kho duy nhất; MVP không Redis, ClickHouse, Kafka hoặc Celery.
 
-Dev dùng Docker Compose: một historian container, đúng một Uvicorn worker. Start app luôn start REST, MCP và toàn bộ internal workers; không có runtime mode. Kubernetes và multi-instance worker là hậu MVP.
+Dev dùng Docker Compose: một historian container, đúng một Uvicorn worker. Start app luôn start REST, MCP và các internal worker thuộc runtime profile đã chọn. `normal` giữ live aggTrade/raw retention; `training_v1` tắt live aggTrade persistence và raw-retention worker nhưng vẫn chạy archive/statistics/export. Đây là versioned composition policy trong cùng process, không phải multi-instance ownership. Kubernetes và multi-instance worker là hậu MVP.
 
 Phạm vi:
 
@@ -86,7 +86,7 @@ Không `valid_from/valid_to`, exclusion constraint hoặc giả định exchange
 ### 3.3. Raw hypertables
 
 - `market_trades(event_time)`: aggTrade realtime + recent REST repair only; identity `(instrument_id,event_time,native_aggregate_id)`; chunk 1 ngày; retention target 3 ngày config 1–7; không columnstore, không bootstrap raw 2020 vào DB.
-- `market_candles(open_time)`: canonical exchange candle; key `(instrument_id,interval_seconds,open_time)`; priority derived 5, WS 10, REST/archive 20; training dùng closed rows.
+- `market_candles(open_time)`: canonical exchange candle 1m; key `(instrument_id,interval_seconds,open_time)`; priority derived 5, WS 10, REST/archive 20; training dùng closed rows. Candle 5m/15m chỉ aggregate khi query từ các child 1m hoàn chỉnh, không persist duplicate series.
 - `funding_rates(funding_time)`: settled rates only; estimates sau này là table khác.
 - `open_interest(sample_time)`: observed sampled state; không `is_observed`, không interpolate raw.
 
@@ -169,6 +169,7 @@ GET /v1/market-statistics
 GET /v1/data/freshness
 GET /v1/data/gaps
 POST /v1/datasets/exports
+POST /v1/datasets/exports/profiles/training-full-v1
 GET /v1/datasets/exports/{id}
 GET /v1/datasets/exports/{id}/manifest
 GET /v1/datasets/exports/{id}/artifacts/{artifact_id}
@@ -178,7 +179,7 @@ Latest price lấy từ indexed trade/candle hoặc optional coherent RAM cache 
 
 Signed keyset cursor gồm version, query fingerprint, snapshot cutoff, last tuple; HMAC-SHA256, constant-time compare, không OFFSET. HTTP chỉ bounded event-time, không giả MVCC snapshot.
 
-MCP: `server_info`, `server_status`, `get_latest_prices`, `get_candles`, `get_trades`, `get_funding_history`, `get_open_interest`, `get_market_statistics`, `get_instruments`, `check_data_freshness`, `find_data_gaps`, `request_training_export`, `get_training_export`. REST/MCP dùng chung services/serialization. Không register `compare_assets`.
+MCP: `server_info`, `server_status`, `get_latest_prices`, `get_candles`, `get_trades`, `get_funding_history`, `get_open_interest`, `get_market_statistics`, `get_instruments`, `check_data_freshness`, `find_data_gaps`, `request_training_export`, `request_training_export_profile`, `get_training_export`. REST/MCP dùng chung services/serialization. Không register `compare_assets`.
 
 ## 6. Training exports
 
@@ -193,6 +194,10 @@ exports/{id}/open_interest/resolution=.../...
 
 DB export dùng read-only `REPEATABLE READ`, ghi `snapshot_started_at`. Historical raw aggTrade stream trực tiếp verified archives sang Parquet, không rehydrate DB. Export theo dõi download trong `dataset_exports.progress`; completed statistics import không làm raw export skip source vì ZIP đã được xóa. Manifest giữ schemas/units/source semantics/archive URL+hash/splits/artifacts/rows/ranges/gaps/SHA. Publish atomic; failure không lộ partial.
 
+`training_full_v1` mặc định tạo đúng 15 selections cho BTCUSDT target và ETHUSDT/SOLUSDT context trên USD-M: candle 60s, statistics `PT1M` schema 1, funding, OI 60s và OI 300s cho mỗi instrument. Profile request/manifest version 2 freeze evaluation time, common static cutoff, per-selection cutoff và policy durations; version 1 cũ vẫn đọc được. Export không chứa raw aggTrade hoặc candle derived 5m/15m. Query REST/MCP hỗ trợ `{60,300,900}`, nhưng export candle capability chỉ `{60}`.
+
+Host data root là `${AI_PROJECT_DATA_ROOT:-D:/AIproject}` và chứa durable PostgreSQL, archive workspace cùng completed exports qua Compose mounts. Completed export chỉ cleanup explicit sau khi predictEngine Phase 3.5 đã ghi nhận và verify receipt/checksum; Historian không callback consumer để tự xóa.
+
 ## 7. Retention và health
 
 - Trades target 3 ngày config 1–7; gated. Nếu archive trễ thì raw có thể vượt target, không silent-drop.
@@ -200,7 +205,7 @@ DB export dùng read-only `REPEATABLE READ`, ghi `snapshot_started_at`. Historic
 - Statistics TTL cấu hình riêng theo duration, mặc định tất cả `null` để phục vụ training. Production deployment profile khuyến nghị `PT1M=90 ngày`, `PT1H=730 ngày`, `P1D/P1W/P1M/P1Y=null`; đây không phải runtime mode.
 - Statistics EOL xóa finalized row khỏi DB bằng bounded `DELETE`, không tạo recovery Parquet. Child chỉ xóa sau khi direct parent cần giữ đã final. Product không tự rebuild EOL range; nếu operator mở rộng retention rồi restart, desired-coverage planner mới tải lại Binance archive và rebuild phần thiếu.
 - Không CAGG/columnstore trước benchmark.
-- `/health/live`: process; `/health/ready`: runtime + required-provider hot catch-up; `/health/data`: startup progress, optional feeds, gaps, archive/statistics/retention/worker.
+- `/health/live`: process; `/health/ready`: runtime + required-provider hot catch-up; `/health/data`: startup progress, optional feeds, gaps, archive/statistics/retention/worker và lifecycle public-safe gồm active profile, raw collector state, common/per-selection static cutoff và archive grace. `intentionally_disabled` không phải worker failure.
 
 ## 8. Implementation order
 
@@ -214,6 +219,7 @@ DB export dùng read-only `REPEATABLE READ`, ghi `snapshot_started_at`. Historic
 8. Shared queries cùng REST/MCP data interfaces.
 9. Durable DB/archive-backed exports.
 10. Operations, health và deterministic Compose soak.
+11. Training runtime, static lifecycle/profile export và derived candle 5m/15m.
 
 Mỗi phase chỉ bắt đầu sau gate trước pass. Mark/index/BBO và microstructure nằm trong backlog, không đánh số như MVP phase. Chi tiết tại [`document/README.md`](./document/README.md).
 
@@ -227,6 +233,7 @@ Mỗi phase chỉ bắt đầu sau gate trước pass. Mark/index/BBO và micros
 - Funding/OI option-C sparse semantics đúng.
 - Raw retention blocked khi coverage/gap unsafe; statistics EOL mặc định off, blocked khi row/required parent chưa final, và atomic `eol_through` không giả ingestion gap.
 - REST/MCP parity; export durable/atomic; restart reconcile đúng.
+- Phase 11 profile export có đúng 15 selection dưới một snapshot, manifest v2 giữ lifecycle/static policy, final-only semantics; REST/MCP candle 5m/15m trả cùng `derived_1m` payload và không persist duplicate.
 - Required provider failure/staleness làm ready 503 nhưng live 200; optional provider failure chỉ degraded. DB/schema/migration failure chặn hoặc hạ readiness.
 
 ## References
