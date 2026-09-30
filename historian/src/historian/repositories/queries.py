@@ -8,7 +8,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Protocol, cast
+from typing import Literal, Protocol, cast
 from uuid import UUID
 
 import asyncpg
@@ -30,6 +30,7 @@ from historian.domain.query import (
     TradeRecord,
 )
 from historian.domain.statistics import DurationCode
+from historian.repositories.derived_candles import DerivedCandleRepository
 
 
 class ConnectionPool(Protocol):
@@ -48,6 +49,7 @@ class QueryRepository:
 
     def __init__(self, pool: ConnectionPool) -> None:
         self._pool = pool
+        self._derived_candles = DerivedCandleRepository(pool)
 
     async def database_now(self) -> datetime:
         row = await self._fetchrow("SELECT clock_timestamp() AS database_now")
@@ -239,6 +241,36 @@ class QueryRepository:
             LIMIT ${len(arguments)}
             """,
             *arguments,
+        )
+        return _map_value(lambda: tuple(_candle(row) for row in rows))
+
+    async def read_derived_candles(
+        self,
+        instrument_id: int,
+        start: datetime,
+        end: datetime,
+        cutoff: datetime,
+        after: datetime | None,
+        fetch_limit: int,
+        *,
+        interval_seconds: Literal[300, 900],
+        include_open: bool,
+    ) -> Sequence[CandleRecord]:
+        _series_arguments(instrument_id, start, end, cutoff)
+        if interval_seconds not in (300, 900) or type(include_open) is not bool:
+            raise DataInvariantError() from None
+        if after is not None:
+            _require_utc(after)
+        _require_fetch_limit(fetch_limit)
+        rows = await self._derived_candles.read(
+            instrument_id,
+            start,
+            end,
+            cutoff,
+            after,
+            fetch_limit,
+            interval_seconds=interval_seconds,
+            include_open=include_open,
         )
         return _map_value(lambda: tuple(_candle(row) for row in rows))
 
