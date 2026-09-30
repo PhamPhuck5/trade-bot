@@ -184,7 +184,7 @@ def create_app(
             max_response_bytes=resolved_settings.query_max_response_bytes,
         )
     capabilities = ExportCapabilities(
-        candle_intervals_seconds=resolved_settings.query_candle_intervals_seconds,
+        candle_intervals_seconds=resolved_settings.export_candle_intervals_seconds,
         open_interest_resolutions_seconds=(
             resolved_settings.query_open_interest_resolutions_seconds
         ),

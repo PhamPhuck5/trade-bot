@@ -169,6 +169,37 @@ def test_cursor_is_deterministic_padding_free_and_bound_to_query(
         )
 
 
+def test_candle_cursor_fingerprint_is_bound_to_requested_interval(
+    codec: CursorCodec,
+) -> None:
+    fingerprint_300 = query_fingerprint(
+        "candles",
+        {"instrument_id": 7, "interval_seconds": 300, "sort": "open_time_asc"},
+    )
+    fingerprint_900 = query_fingerprint(
+        "candles",
+        {"instrument_id": 7, "interval_seconds": 900, "sort": "open_time_asc"},
+    )
+    cursor = codec.encode(
+        CursorState(
+            1,
+            fingerprint_300,
+            END,
+            START,
+            START,
+            (encode_cursor_time(START),),
+        )
+    )
+
+    with pytest.raises(InvalidCursorError, match="invalid_cursor"):
+        codec.decode(
+            cursor,
+            expected_fingerprint=fingerprint_900,
+            tuple_schema=("time",),
+            last_time_bounds=TimeRange(START, END),
+        )
+
+
 def test_cursor_payload_is_canonical_and_uses_six_digit_utc(
     codec: CursorCodec, state: CursorState
 ) -> None:

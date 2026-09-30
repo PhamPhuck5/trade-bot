@@ -97,7 +97,7 @@ def register_market_tools(server: MCPServer[object], context: MCPApplicationCont
         limit: PageLimit | None = None,
         cursor: Cursor = None,
     ) -> PublicPage[PublicCandleRecord]:
-        """Read one configured candle interval in the retained half-open UTC range."""
+        """Read stored 1m or derived 5m/15m candles in a half-open UTC range."""
 
         return await _execute_query(
             lambda: context.queries.get_candles(

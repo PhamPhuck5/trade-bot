@@ -5,7 +5,11 @@ from pathlib import Path
 import pytest
 
 from historian.config import Settings
-from historian.domain.errors import RangeNotFinalizedError, ValidationError
+from historian.domain.errors import (
+    RangeNotFinalizedError,
+    UnsupportedIntervalError,
+    ValidationError,
+)
 from historian.domain.export_profiles import TrainingProfileExportRequest, expand_training_full_v1
 from historian.domain.exports import (
     CandleExportSelection,
@@ -203,6 +207,30 @@ def test_selection_capabilities_are_exact(
 ) -> None:
     with pytest.raises(ValidationError):
         validate_export_request(replace(valid_request, selections=(selection,)), capabilities)  # type: ignore[arg-type]
+
+
+def test_export_capabilities_reject_query_only_derived_candle_interval(
+    valid_request: TrainingExportRequest,
+) -> None:
+    settings = profile_settings()
+    export_capabilities = ExportCapabilities(
+        settings.export_candle_intervals_seconds,
+        settings.query_open_interest_resolutions_seconds,
+        settings.query_statistics_durations,
+        settings.query_statistics_schema_versions,
+        settings.export_max_selections,
+    )
+    selection = CandleExportSelection(
+        ExportDataType.CANDLES,
+        MarketKey("binance", MarketType.SPOT, "BTCUSDT"),
+        300,
+    )
+
+    with pytest.raises(UnsupportedIntervalError):
+        validate_export_request(
+            replace(valid_request, selections=(selection,)),
+            export_capabilities,
+        )
 
 
 def test_selection_count_is_bounded(
