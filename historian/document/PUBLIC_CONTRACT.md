@@ -191,7 +191,7 @@ Historian exports only `candles`, `funding`, `open_interest` and `market_statist
 }
 ```
 
-Selections are a non-empty discriminated union and exact duplicates are invalid. Funding/OI are valid only for an applicable USD-M instrument. Candle interval, OI resolution, statistics duration and schema must belong to the same configured capability allowlists used by Phase 08. Splits are optional; when present they are the ordered prefix of `train,validation,test`, adjacent and cover the full request range.
+Selections are a non-empty discriminated union and exact duplicates are invalid. Funding/OI are valid only for an applicable USD-M instrument. OI resolution, statistics duration and schema must belong to their configured export allowlists. Candle export uses its distinct `export_candle_intervals_seconds` allowlist (default `{60}`), not the query allowlist that also permits derived 300/900. Splits are optional; when present they are the ordered prefix of `train,validation,test`, adjacent and cover the full request range.
 
 The endpoint returns HTTP 202 with export UUID, `pending` status and creation timestamp. Equal requests create independent jobs; Phase 09 has no idempotency key or automatic deduplication.
 

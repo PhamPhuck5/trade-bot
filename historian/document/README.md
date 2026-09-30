@@ -62,7 +62,7 @@ Packet có DB/protocol phải chạy thêm test integration được nêu trong 
 - `Taget.md` là chính; `TARGET.md` chỉ redirect.
 - Không `instrument_versions`, `latest_market_state`, `trade_rollup_*`, Timescale CAGG hoặc raw-trade bootstrap 2020.
 - Có `instrument_metadata_observations`, `market_statistics`, `raw_trade_retention_state`, `dataset_exports`, `dataset_artifacts`.
-- Single-instance unified MVP, không runtime mode; multi-worker ownership chỉ ở `../backlog_document/README.md`.
+- Single-instance unified MVP dùng versioned composition policy `normal|training_v1`; đây không phải multi-worker ownership hoặc split deployment. Multi-worker ownership chỉ ở `../backlog_document/README.md`.
 - Provider config là strict versioned JSON: adapter = code driver, provider = configured exchange/environment/failure domain, một provider có nhiều markets; adapter capability quyết định live/recent/archive/metadata support.
 - Week bắt đầu Monday UTC; raw trade retention target mặc định 3 ngày, config 1–7. Statistics retention mặc định tắt; production profile khuyến nghị PT1M 90 ngày, PT1H 730 ngày, P1D+ vô hạn.
 - Statistics hierarchy là `PT1M → PT1H → P1D` và `P1D → P1W/P1M/P1Y`; per-duration EOL dùng bounded row delete, không `drop_chunks`.
