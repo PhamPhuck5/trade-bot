@@ -12,6 +12,7 @@ from predict_engine.data.contracts import (
     MarketType,
     OpenInterestRecord,
 )
+from predict_engine.data.sources.historian_export import HistorianExportSource, SourceWindow
 
 __all__ = [
     "AggTradeRecord",
@@ -20,10 +21,12 @@ __all__ = [
     "DataGap",
     "DataKind",
     "FundingRecord",
+    "HistorianExportSource",
     "InputSource",
     "InstrumentKey",
     "MarketDataBatch",
     "MarketStatisticsRecord",
     "MarketType",
     "OpenInterestRecord",
+    "SourceWindow",
 ]

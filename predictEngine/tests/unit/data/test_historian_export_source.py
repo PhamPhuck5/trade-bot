@@ -1,0 +1,161 @@
+from __future__ import annotations
+
+from datetime import timedelta
+from decimal import Decimal
+from hashlib import sha256
+from pathlib import Path
+
+import pyarrow as pa  # type: ignore[import-untyped]
+import pyarrow.parquet as pq  # type: ignore[import-untyped]
+import pytest
+
+from predict_engine.data import (
+    CandleRecord,
+    CoverageState,
+    DataKind,
+    FundingRecord,
+    InputSource,
+    MarketStatisticsRecord,
+    OpenInterestRecord,
+)
+from predict_engine.data.errors import SourceContractError
+from predict_engine.data.historian_export import HistorianExportSpec, HistorianExportVerifier
+from predict_engine.data.sources import HistorianExportSource, SourceWindow
+
+from ...support.historian_export import END, NOW, write_historian_export, write_manifest
+
+
+def _verified(root: Path):  # type: ignore[no-untyped-def]
+    return HistorianExportVerifier().verify(HistorianExportSpec(root=root))
+
+
+def test_source_maps_all_supported_parquet_rows_exactly(tmp_path: Path) -> None:
+    write_historian_export(tmp_path)
+
+    batches = tuple(
+        HistorianExportSource().iter_batches(
+            _verified(tmp_path),
+            SourceWindow(start=NOW, end=END),
+            batch_rows=2,
+        )
+    )
+
+    assert [batch.data_type for batch in batches] == [
+        DataKind.CANDLE,
+        DataKind.FUNDING,
+        DataKind.OPEN_INTEREST,
+        DataKind.MARKET_STATISTICS,
+    ]
+    assert all(batch.input_source is InputSource.HISTORIAN_EXPORT for batch in batches)
+    assert all(batch.coverage is CoverageState.COMPLETE for batch in (batches[0], batches[3]))
+    assert all(batch.coverage is CoverageState.SPARSE for batch in (batches[1], batches[2]))
+
+    candle = batches[0].records[0]
+    funding = batches[1].records[0]
+    open_interest = batches[2].records[0]
+    statistics = batches[3].records[0]
+    assert isinstance(candle, CandleRecord)
+    assert candle.close == Decimal("101")
+    assert candle.native_source == "binance_archive"
+    assert candle.open_time == NOW
+    assert isinstance(funding, FundingRecord)
+    assert funding.funding_rate == Decimal("0.0001")
+    assert isinstance(open_interest, OpenInterestRecord)
+    assert open_interest.open_interest_value == Decimal("5050")
+    assert isinstance(statistics, MarketStatisticsRecord)
+    assert statistics.features == {}
+    assert statistics.native_coverage == {}
+
+
+def test_source_clips_dense_gaps_and_marks_empty_optional_missing(tmp_path: Path) -> None:
+    manifest = write_historian_export(tmp_path)
+    manifest["selections"][0]["gaps"] = [
+        {
+            "start": (NOW - timedelta(minutes=1)).isoformat().replace("+00:00", "Z"),
+            "end": (NOW + timedelta(seconds=30)).isoformat().replace("+00:00", "Z"),
+            "reason": "native_gap",
+            "gap_id": "gap-1",
+        }
+    ]
+    write_manifest(tmp_path, manifest)
+    export = _verified(tmp_path)
+    source = HistorianExportSource()
+
+    batches = tuple(source.iter_batches(export, SourceWindow(start=NOW, end=END)))
+    candle = batches[0]
+    assert candle.coverage is CoverageState.PARTIAL
+    assert candle.gaps[0].start == NOW
+    assert candle.gaps[0].end == NOW + timedelta(seconds=30)
+
+    empty = tuple(
+        source.iter_batches(
+            export,
+            SourceWindow(
+                start=NOW + timedelta(seconds=1),
+                end=END,
+                include_sparse_seed=False,
+            ),
+        )
+    )
+    funding = next(batch for batch in empty if batch.data_type is DataKind.FUNDING)
+    assert funding.records == ()
+    assert funding.coverage is CoverageState.MISSING
+
+
+def test_source_includes_latest_sparse_seed_once(tmp_path: Path) -> None:
+    write_historian_export(tmp_path)
+    window = SourceWindow(start=NOW + timedelta(seconds=1), end=END)
+
+    batches = tuple(HistorianExportSource().iter_batches(_verified(tmp_path), window))
+
+    funding = next(batch for batch in batches if batch.data_type is DataKind.FUNDING)
+    open_interest = next(batch for batch in batches if batch.data_type is DataKind.OPEN_INTEREST)
+    assert [record.funding_time for record in funding.records] == [NOW]
+    assert [record.sample_time for record in open_interest.records] == [NOW]
+
+
+@pytest.mark.parametrize("row_order", [(1, 0), (0, 0)])
+def test_source_rejects_out_of_order_or_duplicate_record_identity(
+    tmp_path: Path,
+    row_order: tuple[int, int],
+) -> None:
+    manifest = write_historian_export(tmp_path)
+    artifact_document = manifest["artifacts"][0]
+    artifact = tmp_path / artifact_document["relative_path"]
+    original = pq.read_table(artifact)
+    first_row = original.to_pylist()[0]
+    later_row = dict(first_row)
+    later_row["open_time"] = NOW + timedelta(seconds=1)
+    later_row["close_time"] = END + timedelta(seconds=1)
+    rows = pa.Table.from_pylist((first_row, later_row), schema=original.schema).take(
+        pa.array(row_order)
+    )
+    pq.write_table(rows, artifact, compression="zstd")
+    artifact_document["byte_size"] = artifact.stat().st_size
+    artifact_document["row_count"] = 2
+    artifact_document["sha256"] = sha256(artifact.read_bytes()).hexdigest()
+    manifest["selections"][0]["row_count"] = 2
+    write_manifest(tmp_path, manifest)
+
+    with pytest.raises(SourceContractError, match="records_not_strictly_ordered"):
+        tuple(
+            HistorianExportSource().iter_batches(
+                _verified(tmp_path),
+                SourceWindow(start=NOW, end=END + timedelta(minutes=1)),
+                batch_rows=1,
+            )
+        )
+
+
+def test_source_batch_partition_is_bounded_and_deterministic(tmp_path: Path) -> None:
+    write_historian_export(tmp_path)
+    export = _verified(tmp_path)
+    source = HistorianExportSource()
+
+    small = tuple(source.iter_batches(export, SourceWindow(start=NOW, end=END), batch_rows=1))
+    large = tuple(source.iter_batches(export, SourceWindow(start=NOW, end=END), batch_rows=10))
+
+    assert all(len(batch.records) <= 1 for batch in small)
+    assert tuple(record for batch in small for record in batch.records) == tuple(
+        record for batch in large for record in batch.records
+    )
