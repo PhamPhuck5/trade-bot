@@ -96,6 +96,7 @@ class FrozenModel(BaseModel):
 class InputSource(StrEnum):
     ARCHIVE_FILE = "archive_file"
     HISTORIAN_SERVICE = "historian_service"
+    HISTORIAN_EXPORT = "historian_export"
 
 
 class MarketType(StrEnum):
