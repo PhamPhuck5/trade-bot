@@ -230,7 +230,7 @@ Profile jobs use request/manifest version 2. The lifecycle block freezes profile
 - `/health/data` always returns HTTP 200 when HTTP is available. Its exact fields are `version`, `status`, `checked_at`, aggregate `streams`, aggregate `workers`, sorted `issues:[{code,count}]`, aggregate `storage` and public-safe `lifecycle`. Lifecycle reports the active runtime profile, named export profile, raw collector state, evaluation/common cutoff, anonymous per-selection cutoff/state entries and archive grace seconds. Internal selection keys are deliberately omitted so the unauthenticated route does not disclose configured symbols. Operational `status` is `healthy|degraded|failed`; `raw_trade_collector=intentionally_disabled` under `training_v1` is policy state, not a worker failure.
 - Before first readiness, data health is `degraded/startup_in_progress`, not failed. Full archive bootstrap, optional feed failures, historical gaps, safe retention/EOL blocks and disk pressure are degraded conditions and do not independently revoke readiness.
 - A required stream that was current and then fails or becomes stale past its grace period, a required DB/schema/MCP/supervisor failure, or a critical worker fatal makes data health failed and readiness 503. An ordinary failed export request/job affects only that job.
-- Exact schemas, blocker allowlist, severity matrix and privacy tests are locked in [`10_OPERATIONS_SOAK.md`](./10_OPERATIONS_SOAK.md).
+- Exact schemas, blocker allowlist, severity matrix and privacy tests are locked in [`10_OPERATIONS_SOAK_HANDOFF.md`](./10_OPERATIONS_SOAK_HANDOFF.md).
 
 ## Primary references
 
