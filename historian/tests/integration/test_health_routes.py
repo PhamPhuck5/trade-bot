@@ -165,6 +165,7 @@ async def test_data_health_has_exact_aggregate_schema_and_recursive_privacy() ->
                 "runtime_profile": "normal",
                 "training_export_profile": "training_full_v1",
                 "raw_trade_collector": "enabled",
+                "static_cutoff_status": "pending",
                 "evaluation_time": None,
                 "common_static_end": None,
                 "selection_count": 0,

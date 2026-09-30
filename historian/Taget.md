@@ -205,7 +205,7 @@ Host data root là `${AI_PROJECT_DATA_ROOT:-D:/AIproject}` và chứa durable Po
 - Statistics TTL cấu hình riêng theo duration, mặc định tất cả `null` để phục vụ training. Production deployment profile khuyến nghị `PT1M=90 ngày`, `PT1H=730 ngày`, `P1D/P1W/P1M/P1Y=null`; đây không phải runtime mode.
 - Statistics EOL xóa finalized row khỏi DB bằng bounded `DELETE`, không tạo recovery Parquet. Child chỉ xóa sau khi direct parent cần giữ đã final. Product không tự rebuild EOL range; nếu operator mở rộng retention rồi restart, desired-coverage planner mới tải lại Binance archive và rebuild phần thiếu.
 - Không CAGG/columnstore trước benchmark.
-- `/health/live`: process; `/health/ready`: runtime + required-provider hot catch-up; `/health/data`: startup progress, optional feeds, gaps, archive/statistics/retention/worker và lifecycle public-safe gồm active profile, raw collector state, common/per-selection static cutoff và archive grace. `intentionally_disabled` không phải worker failure.
+- `/health/live`: process; `/health/ready`: runtime + required-provider hot catch-up; `/health/data`: startup progress, optional feeds, gaps, archive/statistics/retention/worker và lifecycle public-safe gồm active profile, raw collector state, `static_cutoff_status=pending|current|unavailable`, common/per-selection static cutoff và archive grace. Cutoff refresh thất bại xóa snapshot cũ và phát `static_cutoff_unavailable`; `intentionally_disabled` không phải worker failure.
 
 ## 8. Implementation order
 

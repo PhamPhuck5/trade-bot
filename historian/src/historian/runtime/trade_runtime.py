@@ -641,13 +641,19 @@ class Phase6TradeRuntime:
         await self.readiness.evaluate(now())
 
     async def refresh_lifecycle_health(self) -> None:
-        try:
-            snapshot = await self.static_cutoffs.resolve(self._training_profile_selections)
-        except RangeNotFinalizedError:
-            return
         raw_trade_collector: Literal["enabled", "intentionally_disabled"] = (
             "enabled" if self.policy.collect_live_agg_trade else "intentionally_disabled"
         )
+        try:
+            snapshot = await self.static_cutoffs.resolve(self._training_profile_selections)
+        except RangeNotFinalizedError:
+            self._lifecycle_health = default_lifecycle_health(
+                self.settings.runtime_profile,
+                raw_trade_collector=raw_trade_collector,
+                static_cutoff_status="unavailable",
+                policy=self.settings.static_policy,
+            )
+            return
         self._lifecycle_health = project_lifecycle_health(
             self.settings.runtime_profile,
             snapshot,

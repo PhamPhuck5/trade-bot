@@ -54,7 +54,7 @@ from historian.repositories.trades import TradeBatchWriter, TradeRepository
 from historian.runtime.bindings import ResolvedBindingCatalog
 from historian.runtime.data_health import default_lifecycle_health
 from historian.runtime.models import LifecycleHealthSnapshot, WorkerHealthSnapshot
-from historian.runtime.policy import RuntimePolicy
+from historian.runtime.policy import RuntimePolicy, project_live_provider_configuration
 from historian.runtime.providers import ProviderConfiguration, ProviderRegistry
 from historian.runtime.readiness import ReadinessRegistry
 from historian.runtime.supervisor import Supervisor
@@ -296,6 +296,9 @@ def create_app(
             settings=resolved_settings,
             provider_registry=registry,
             provider_composition=provider_composition,
+            provider_configuration_projection=lambda configuration: (
+                project_live_provider_configuration(configuration, runtime_policy)
+            ),
             require_provider_composition=require_provider_composition,
             runtime_contexts=runtime_contexts,
             mounted_mcp=mounted_mcp,

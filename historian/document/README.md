@@ -13,7 +13,8 @@ The detailed Phase 11 semantics are recorded in [the design](./11_TRAINING_DATA_
 
 ## Phase 11 operator handoff
 
-- Start the training deployment with `HISTORIAN_RUNTIME_PROFILE=training_v1`. `/health/data` reports the raw collector as `intentionally_disabled`; this policy state must not be counted as a worker failure.
+- Start the training deployment with `HISTORIAN_RUNTIME_PROFILE=training_v1`. The live-feed policy is applied at the lifespan build boundary even for a custom provider composition, while archive/background jobs retain the original configuration. `/health/data` reports the raw collector as `intentionally_disabled`; this policy state must not be counted as a worker failure.
+- Treat `lifecycle.static_cutoff_status=unavailable` and issue `static_cutoff_unavailable` as a degraded export-readiness signal. The service clears prior cutoff values on a failed refresh rather than exposing them as current.
 - Set `AI_PROJECT_DATA_ROOT` to the durable host root (default `D:/AIproject`). Compose mounts PostgreSQL, archive workspace, and completed exports below this root. Container-local paths are not the system of record.
 - Request the canonical job through REST `POST /v1/datasets/exports/profiles/training-full-v1` or MCP `request_training_export_profile`. Keep the returned export UUID and verify manifest/artifact SHA-256 values before Phase 3.5 consumes it.
 - Keep completed output until Phase 3.5 records a successful receipt. Cleanup is explicit and only then removes generated files; Historian never relies on a callback from predictEngine.

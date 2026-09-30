@@ -47,6 +47,7 @@ class PublicLifecycleHealth(PublicModel):
     runtime_profile: RuntimeProfile
     training_export_profile: str
     raw_trade_collector: Literal["enabled", "intentionally_disabled"]
+    static_cutoff_status: Literal["pending", "current", "unavailable"]
     evaluation_time: datetime | None
     common_static_end: datetime | None
     selection_count: int

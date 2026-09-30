@@ -85,6 +85,7 @@ def create_health_router(
                 runtime_profile=projection.lifecycle.runtime_profile,
                 training_export_profile=projection.lifecycle.training_export_profile,
                 raw_trade_collector=projection.lifecycle.raw_trade_collector,
+                static_cutoff_status=projection.lifecycle.static_cutoff_status,
                 evaluation_time=projection.lifecycle.evaluation_time,
                 common_static_end=projection.lifecycle.common_static_end,
                 selection_count=projection.lifecycle.selection_count,

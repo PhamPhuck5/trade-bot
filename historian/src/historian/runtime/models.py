@@ -157,6 +157,7 @@ class LifecycleHealthSnapshot:
     runtime_profile: RuntimeProfile
     training_export_profile: str
     raw_trade_collector: Literal["enabled", "intentionally_disabled"]
+    static_cutoff_status: Literal["pending", "current", "unavailable"] = "pending"
     evaluation_time: datetime | None = None
     common_static_end: datetime | None = None
     selection_count: int = 0

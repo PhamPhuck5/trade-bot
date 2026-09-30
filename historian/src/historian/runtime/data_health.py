@@ -136,6 +136,7 @@ def project_data_health(
     lifecycle: LifecycleHealthSnapshot | None = None,
 ) -> DataHealthProjection:
     worker_health = workers or WorkerHealthSnapshot()
+    lifecycle_health = lifecycle or default_lifecycle_health()
     issues: Counter[str] = Counter()
     if not snapshot.ever_ready:
         issues["startup_in_progress"] += 1
@@ -164,6 +165,8 @@ def project_data_health(
     for code, count in worker_severity.items():
         if count > 0:
             issues[code] += count
+    if lifecycle_health.static_cutoff_status == "unavailable":
+        issues["static_cutoff_unavailable"] += 1
 
     fatal_worker = any(
         count > 0
@@ -182,7 +185,7 @@ def project_data_health(
         workers=worker_health,
         issues=_counts(issues),
         storage=snapshot.storage,
-        lifecycle=lifecycle or default_lifecycle_health(),
+        lifecycle=lifecycle_health,
     )
 
 
@@ -190,12 +193,14 @@ def default_lifecycle_health(
     runtime_profile: RuntimeProfile = RuntimeProfile.NORMAL,
     *,
     raw_trade_collector: Literal["enabled", "intentionally_disabled"] = "enabled",
+    static_cutoff_status: Literal["pending", "unavailable"] = "pending",
     policy: StaticPolicy | None = None,
 ) -> LifecycleHealthSnapshot:
     return LifecycleHealthSnapshot(
         runtime_profile=runtime_profile,
         training_export_profile="training_full_v1",
         raw_trade_collector=raw_trade_collector,
+        static_cutoff_status=static_cutoff_status,
         daily_archive_grace_seconds=(
             _seconds(policy.daily_archive_grace) if policy is not None else 0
         ),
@@ -216,6 +221,7 @@ def project_lifecycle_health(
         runtime_profile=runtime_profile,
         training_export_profile="training_full_v1",
         raw_trade_collector=raw_trade_collector,
+        static_cutoff_status="current",
         evaluation_time=snapshot.evaluation_time,
         common_static_end=snapshot.common_static_end,
         selection_count=len(snapshot.by_selection),

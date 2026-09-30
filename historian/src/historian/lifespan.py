@@ -35,6 +35,7 @@ from historian.runtime.supervisor import Supervisor
 
 RuntimeContextFactory = Callable[[], AbstractAsyncContextManager[object]]
 ProviderComposition = Callable[[Database, ProviderConfiguration], ProviderRegistry]
+ProviderConfigurationProjection = Callable[[ProviderConfiguration], ProviderConfiguration]
 BackgroundJob = tuple[str, Callable[[], Awaitable[None]], float]
 BackgroundJobsFactory = Callable[
     [Database, ProviderConfiguration, ReadinessRegistry], tuple[BackgroundJob, ...]
@@ -140,6 +141,7 @@ def create_lifespan(
     settings: Settings,
     provider_registry: ProviderRegistry,
     provider_composition: ProviderComposition | None,
+    provider_configuration_projection: ProviderConfigurationProjection,
     require_provider_composition: bool,
     runtime_contexts: Sequence[RuntimeContextFactory],
     mounted_mcp: MountedMCP,
@@ -211,7 +213,11 @@ def create_lifespan(
                 if provider_composition is None
                 else provider_composition(database, configuration)
             )
-            providers = registry.build_all(configuration.providers, configuration.credentials)
+            live_configuration = provider_configuration_projection(configuration)
+            providers = registry.build_all(
+                live_configuration.providers,
+                live_configuration.credentials,
+            )
             await binding_catalog.configure(
                 {
                     provider.provider_id: frozenset(

@@ -21,15 +21,18 @@ STATIC_END = datetime(2026, 9, 27, tzinfo=UTC)
 
 
 class StaticCutoffReaderFake:
+    def __init__(self) -> None:
+        self.available = True
+
     async def latest_closed_candle_end(
         self, _selection: CandleExportSelection, _cutoff: datetime
-    ) -> datetime:
-        return STATIC_END
+    ) -> datetime | None:
+        return STATIC_END if self.available else None
 
     async def latest_final_statistics_end(
         self, _selection: StatisticsExportSelection, _cutoff: datetime
-    ) -> datetime:
-        return STATIC_END
+    ) -> datetime | None:
+        return STATIC_END if self.available else None
 
 
 def settings() -> Settings:
@@ -42,7 +45,7 @@ def settings() -> Settings:
     )
 
 
-def runtime() -> Phase6TradeRuntime:
+def runtime(reader: StaticCutoffReaderFake | None = None) -> Phase6TradeRuntime:
     configuration = load_provider_configuration(
         Path(__file__).parents[2] / "providers.example.json"
     )
@@ -53,7 +56,7 @@ def runtime() -> Phase6TradeRuntime:
         configured,
         ReadinessRegistry(recovery_stable_seconds=0),
         static_cutoffs=StaticCutoffService(
-            StaticCutoffReaderFake(), configured.static_policy, clock=lambda: NOW
+            reader or StaticCutoffReaderFake(), configured.static_policy, clock=lambda: NOW
         ),
     )
 
@@ -76,6 +79,7 @@ async def test_training_health_exposes_static_cutoffs_without_raw_worker_failure
     assert lifecycle.runtime_profile is RuntimeProfile.TRAINING_V1
     assert lifecycle.training_export_profile == "training_full_v1"
     assert lifecycle.raw_trade_collector == "intentionally_disabled"
+    assert lifecycle.static_cutoff_status == "current"
     assert lifecycle.evaluation_time == NOW
     assert lifecycle.common_static_end == STATIC_END
     assert lifecycle.selection_count == 15
@@ -108,6 +112,7 @@ async def test_training_health_exposes_static_cutoffs_without_raw_worker_failure
     assert body["issues"] == []
     assert body["lifecycle"]["runtime_profile"] == "training_v1"
     assert body["lifecycle"]["raw_trade_collector"] == "intentionally_disabled"
+    assert body["lifecycle"]["static_cutoff_status"] == "current"
     assert body["lifecycle"]["common_static_end"] == "2026-09-27T00:00:00.000000Z"
     assert body["lifecycle"]["selection_count"] == 15
     serialized = str(body)
@@ -125,5 +130,43 @@ def test_lifecycle_health_defaults_are_public_safe() -> None:
         raw_trade_collector="enabled",
     )
 
+    assert snapshot.static_cutoff_status == "pending"
     assert snapshot.common_static_end is None
     assert snapshot.selection_static_cutoffs == ()
+
+
+@pytest.mark.asyncio
+async def test_failed_cutoff_refresh_clears_stale_snapshot_and_degrades_health() -> None:
+    reader = StaticCutoffReaderFake()
+    actual = runtime(reader)
+    await actual.refresh_lifecycle_health()
+    assert actual.lifecycle_health_snapshot().static_cutoff_status == "current"
+
+    reader.available = False
+    await actual.refresh_lifecycle_health()
+    lifecycle = actual.lifecycle_health_snapshot()
+
+    assert lifecycle.static_cutoff_status == "unavailable"
+    assert lifecycle.evaluation_time is None
+    assert lifecycle.common_static_end is None
+    assert lifecycle.selection_count == 0
+    assert lifecycle.selection_static_cutoffs == ()
+
+    registry = await ready_registry()
+    app = FastAPI()
+    app.include_router(
+        create_health_router(
+            registry,
+            lifecycle_health=lambda: lifecycle,
+        )
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.get("/health/data")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "degraded"
+    assert response.json()["issues"] == [
+        {"code": "static_cutoff_unavailable", "count": 1}
+    ]
