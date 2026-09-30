@@ -15,10 +15,17 @@ import asyncpg
 
 from historian.domain.errors import (
     ArtifactNotFoundError,
+    DataInvariantError,
     ExportDeletedError,
     ExportNotCompletedError,
     ExportNotFoundError,
     ExportStorageUnavailableError,
+)
+from historian.domain.export_profiles import (
+    TrainingProfileExportRequest,
+    TrainingProfileSettings,
+    expand_training_full_v1,
+    training_full_v1_selections,
 )
 from historian.domain.exports import (
     ExportCapabilities,
@@ -35,6 +42,7 @@ from historian.exports.publication import ExportPublication, resolve_under
 from historian.repositories.export_data import ExportDataRepository
 from historian.repositories.exports import ExportJob, ExportRepository
 from historian.repositories.queries import QueryRepository
+from historian.services.static_cutoffs import StaticCutoffService
 
 
 class ConnectionPool(Protocol):
@@ -73,6 +81,8 @@ class TrainingExportService:
         pool: ConnectionPool,
         publication: ExportPublication,
         capabilities: ExportCapabilities,
+        profile_settings: TrainingProfileSettings | None = None,
+        static_cutoffs: StaticCutoffService | None = None,
     ) -> None:
         self._jobs = jobs
         self._queries = queries
@@ -80,6 +90,22 @@ class TrainingExportService:
         self._pool = pool
         self._publication = publication
         self._capabilities = capabilities
+        self._profile_settings = profile_settings
+        self._static_cutoffs = static_cutoffs
+
+    async def request_profile_export(
+        self, request: TrainingProfileExportRequest
+    ) -> ExportStatusView:
+        if self._profile_settings is None or self._static_cutoffs is None:
+            raise DataInvariantError()
+        selections = training_full_v1_selections(self._profile_settings)
+        snapshot = await self._static_cutoffs.resolve(
+            selections,
+            evaluation_time=request.evaluation_time,
+            requested_end=request.end,
+        )
+        expanded = expand_training_full_v1(request, self._profile_settings, snapshot)
+        return await self.request_export(expanded)
 
     async def request_export(self, request: TrainingExportRequest) -> ExportStatusView:
         validate_export_request(request, self._capabilities)
@@ -207,7 +233,7 @@ class TrainingExportService:
 
 def _manifest_summary(manifest: ExportManifest) -> ManifestSummary:
     return ManifestSummary(
-        version=1,
+        version=manifest.version,
         snapshot_started_at=manifest.snapshot_started_at,
         source_cutoff=manifest.source_cutoff,
         selection_count=len(manifest.selections),

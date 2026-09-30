@@ -48,6 +48,7 @@ from historian.repositories.exports import ExportRepository
 from historian.repositories.gaps import GapRepository
 from historian.repositories.instruments import MetadataRepository
 from historian.repositories.queries import QueryRepository
+from historian.repositories.static_cutoffs import StaticCutoffRepository
 from historian.repositories.statistics import StatisticsRepository
 from historian.repositories.trades import TradeBatchWriter, TradeRepository
 from historian.runtime.bindings import ResolvedBindingCatalog
@@ -61,6 +62,7 @@ from historian.services.cursors import CursorCodec
 from historian.services.exports import TrainingExportService
 from historian.services.metadata import MetadataService, MetadataSource
 from historian.services.queries import MarketDataService, MarketQueryService
+from historian.services.static_cutoffs import StaticCutoffService
 
 PipelineRegistryFactory = Callable[[Database], FeedPipelineRegistry]
 MetadataSourcesFactory = Callable[[ProviderConfiguration], Mapping[str, MetadataSource]]
@@ -193,6 +195,7 @@ def create_app(
     publication = ExportPublication(resolved_settings.export_dir)
     export_runtime_enabled = export_service is None
     if export_service is None:
+        cutoff_clock = runtime_clock or (lambda: datetime.now(UTC))
         export_service = TrainingExportService(
             jobs=ExportRepository(
                 application_database,
@@ -204,6 +207,12 @@ def create_app(
             pool=application_database,
             publication=publication,
             capabilities=capabilities,
+            profile_settings=resolved_settings,
+            static_cutoffs=StaticCutoffService(
+                StaticCutoffRepository(application_database),
+                resolved_settings.static_policy,
+                clock=cutoff_clock,
+            ),
         )
     selected_background_jobs = background_jobs_factory or default_background_jobs
 

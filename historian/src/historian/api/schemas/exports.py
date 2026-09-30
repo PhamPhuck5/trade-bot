@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import Field, field_validator, model_validator
 
+from historian.domain.export_profiles import TrainingProfileExportRequest
 from historian.domain.exports import (
     CandleExportSelection,
     ExportCapabilities,
@@ -152,6 +153,28 @@ class PublicTrainingExportRequest(PublicModel):
             self.end,
             tuple(item.to_domain() for item in self.selections),
             tuple(item.to_domain() for item in self.splits),
+        )
+
+
+class PublicTrainingProfileExportRequest(PublicModel):
+    profile_name: Literal["training_full_v1"] = "training_full_v1"
+    start: datetime | None = None
+    end: datetime | None = None
+    evaluation_time: datetime | None = None
+
+    @field_validator("start", "end", "evaluation_time")
+    @classmethod
+    def require_utc(cls, value: datetime | None) -> datetime | None:
+        if value is not None and value.utcoffset() != timedelta(0):
+            raise ValueError("timestamp_must_be_utc")
+        return value
+
+    def to_domain(self) -> TrainingProfileExportRequest:
+        return TrainingProfileExportRequest(
+            self.profile_name,
+            self.start,
+            self.end,
+            self.evaluation_time,
         )
 
 

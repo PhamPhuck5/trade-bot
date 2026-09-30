@@ -60,15 +60,7 @@ def expand_training_full_v1(
         and request.evaluation_time != cutoff_snapshot.evaluation_time
     ):
         raise ValidationError({"reason": "export_profile_evaluation_mismatch"})
-    instruments = tuple(_instrument(value) for value in settings.training_export_instruments)
-    if len(instruments) != len(set(instruments)):
-        raise ValidationError({"reason": "export_profile_instrument_duplicate"})
-    selections = tuple(
-        sorted(
-            (selection for instrument in instruments for selection in _selections(instrument)),
-            key=canonical_json_dumps,
-        )
-    )
+    selections = training_full_v1_selections(settings)
     common_end = cutoff_snapshot.common_static_end
     end = common_end if request.end is None else request.end
     if end > common_end:
@@ -96,6 +88,21 @@ def expand_training_full_v1(
         lifecycle,
     )
     return validate_export_request(expanded, _capabilities(settings))
+
+
+def training_full_v1_selections(
+    settings: TrainingProfileSettings,
+) -> tuple[ExportSelection, ...]:
+    """Return the canonical selection set used for cutoff resolution and export."""
+    instruments = tuple(_instrument(value) for value in settings.training_export_instruments)
+    if len(instruments) != len(set(instruments)):
+        raise ValidationError({"reason": "export_profile_instrument_duplicate"})
+    return tuple(
+        sorted(
+            (selection for instrument in instruments for selection in _selections(instrument)),
+            key=canonical_json_dumps,
+        )
+    )
 
 
 def _instrument(value: str) -> MarketKey:

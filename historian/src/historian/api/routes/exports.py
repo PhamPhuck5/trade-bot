@@ -10,6 +10,7 @@ from historian.api.router import get_export_service
 from historian.api.schemas.exports import (
     PublicExportStatus,
     PublicTrainingExportRequest,
+    PublicTrainingProfileExportRequest,
     serialize_export_status,
 )
 from historian.exports.manifest import encode_manifest
@@ -24,6 +25,18 @@ async def request_training_export(
     service: Annotated[TrainingExportService, Depends(get_export_service)],
 ) -> PublicExportStatus:
     return serialize_export_status(await service.request_export(request.to_domain()))
+
+
+@router.post(
+    "/profiles/training-full-v1",
+    response_model=PublicExportStatus,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def request_training_export_profile(
+    request: PublicTrainingProfileExportRequest,
+    service: Annotated[TrainingExportService, Depends(get_export_service)],
+) -> PublicExportStatus:
+    return serialize_export_status(await service.request_profile_export(request.to_domain()))
 
 
 @router.get("/{export_id}", response_model=PublicExportStatus)

@@ -1,24 +1,31 @@
 import hashlib
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import httpx
 import httpx2
 import pytest
+from fastapi import FastAPI
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from mcp.types import TextContent
 
-from historian.api.schemas.exports import PublicTrainingExportRequest
+from historian.api.schemas.exports import (
+    PublicTrainingExportRequest,
+    PublicTrainingProfileExportRequest,
+)
 from historian.app import create_app
 from historian.config import Settings
 from historian.domain.errors import ExportNotCompletedError, ExportNotFoundError
 from historian.domain.exports import (
+    CandleExportSelection,
     ExportProgress,
     ExportStage,
     ExportStatus,
+    StatisticsExportSelection,
     TrainingExportRequest,
 )
 from historian.mcp.context import BuildInfo, MCPApplicationContext
@@ -27,8 +34,10 @@ from historian.runtime.providers import ProviderRegistry
 from historian.runtime.readiness import ReadinessRegistry
 from historian.services.exports import ArtifactDownload, ExportStatusView, TrainingExportService
 from historian.services.queries import MarketDataService
+from historian.services.static_cutoffs import StaticCutoffService
 
 NOW = datetime(2026, 9, 1, tzinfo=UTC)
+STATIC_END = datetime(2026, 8, 31, 23, 55, tzinfo=UTC)
 AUTH = {"Authorization": "Bearer export-secret"}
 
 
@@ -72,8 +81,54 @@ class ExportServiceSpy:
         raise ExportNotCompletedError({"export_id": str(export_id)})
 
 
-async def route_app(service: ExportServiceSpy, *, ready: bool = True):  # type: ignore[no-untyped-def]
-    settings = Settings.model_validate(
+class StaticCutoffReaderFake:
+    async def latest_closed_candle_end(
+        self, _selection: CandleExportSelection, _cutoff: datetime
+    ) -> datetime:
+        return STATIC_END
+
+    async def latest_final_statistics_end(
+        self, _selection: StatisticsExportSelection, _cutoff: datetime
+    ) -> datetime:
+        return STATIC_END
+
+
+class ProfileExportServiceHarness(TrainingExportService):
+    def __init__(self, settings: Settings) -> None:
+        unused = cast(Any, object())
+        super().__init__(
+            jobs=unused,
+            queries=unused,
+            data=unused,
+            pool=unused,
+            publication=unused,
+            capabilities=unused,
+            profile_settings=settings,
+            static_cutoffs=StaticCutoffService(
+                StaticCutoffReaderFake(), settings.static_policy, clock=lambda: NOW
+            ),
+        )
+        self.requests: list[TrainingExportRequest] = []
+        self.export_id = uuid4()
+
+    async def request_export(self, request: TrainingExportRequest) -> ExportStatusView:
+        self.requests.append(request)
+        return ExportStatusView(
+            self.export_id,
+            ExportStatus.PENDING,
+            0,
+            ExportProgress(1, ExportStage.QUEUED, len(request.selections), 0, 0, 0),
+            NOW,
+            NOW,
+            None,
+            None,
+            None,
+            (),
+        )
+
+
+def interface_settings() -> Settings:
+    return Settings.model_validate(
         {
             "database_url": "postgresql://u:p@localhost/db",
             "api_key": "export-secret",
@@ -82,12 +137,21 @@ async def route_app(service: ExportServiceSpy, *, ready: bool = True):  # type: 
             "readiness_recovery_stable_seconds": 0,
         }
     )
+
+
+async def route_app(
+    service: ExportServiceSpy | TrainingExportService,
+    *,
+    ready: bool = True,
+    settings: Settings | None = None,
+) -> FastAPI:
+    settings = settings or interface_settings()
     app = create_app(
         settings=settings,
         provider_registry=ProviderRegistry(),
         market_data_service=cast(MarketDataService, object()),
+        export_service=cast(TrainingExportService, service),
     )
-    app.state.export_service = cast(TrainingExportService, service)
     if ready:
         await app.state.readiness.evaluate(NOW)
     return app
@@ -255,9 +319,13 @@ async def test_mcp_export_discovery_request_and_status_parity() -> None:
                     await session.initialize()
                     tools = await session.list_tools()
                     names = [tool.name for tool in tools.tools]
-                    assert len(names) == 13
-                    assert names[-2:] == ["request_training_export", "get_training_export"]
-                    request_tool = tools.tools[-2]
+                    assert len(names) == 14
+                    assert names[-3:] == [
+                        "request_training_export",
+                        "request_training_export_profile",
+                        "get_training_export",
+                    ]
+                    request_tool = tools.tools[-3]
                     schema_text = json.dumps(request_tool.input_schema)
                     assert '"trades"' not in schema_text
                     assert "path" not in schema_text.lower()
@@ -277,3 +345,113 @@ async def test_mcp_export_discovery_request_and_status_parity() -> None:
     assert created.structured_content["export_id"] == str(service.export_id)
     expected = PublicTrainingExportRequest.model_validate(request_body()).to_domain()
     assert service.requests == [expected, expected]
+    assert all(request.version == 1 for request in service.requests)
+
+
+@pytest.mark.asyncio
+async def test_rest_and_mcp_profile_requests_expand_to_the_same_v2_request() -> None:
+    settings = interface_settings()
+    service = ProfileExportServiceHarness(settings)
+    rest_app = await route_app(service, settings=settings)
+    mounted = create_mcp(
+        MCPApplicationContext(
+            BuildInfo("historian", "0.1.0", 10),
+            ReadinessRegistry(recovery_stable_seconds=0),
+            cast(MarketDataService, object()),
+            exports=service,
+        ),
+        settings,
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=rest_app), base_url="http://testserver"
+    ) as rest_client:
+        rest_created = await rest_client.post(
+            "/v1/datasets/exports/profiles/training-full-v1",
+            headers=AUTH,
+            json={},
+        )
+
+    async with mounted.server.session_manager.run():
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=mounted.app),
+            base_url="http://testserver",
+        ) as client:
+            async with streamable_http_client("http://testserver/", http_client=client) as streams:
+                async with ClientSession(*streams) as session:
+                    await session.initialize()
+                    tools = await session.list_tools()
+                    names = [tool.name for tool in tools.tools]
+                    assert "request_training_export_profile" in names
+                    mcp_created = await session.call_tool(
+                        "request_training_export_profile", {"request": {}}
+                    )
+
+    assert rest_created.status_code == 202
+    assert mcp_created.is_error is False
+    assert rest_created.json() == mcp_created.structured_content
+    assert len(service.requests) == 2
+    assert service.requests[0] == service.requests[1]
+    expanded = service.requests[0]
+    assert expanded.version == 2
+    assert expanded.start == settings.training_export_start
+    assert expanded.end == STATIC_END
+    assert len(expanded.selections) == 15
+    assert expanded.lifecycle is not None
+    assert expanded.lifecycle.evaluation_time == NOW
+
+
+@pytest.mark.asyncio
+async def test_rest_and_mcp_profile_reject_the_same_end_above_static_cutoff() -> None:
+    settings = interface_settings()
+    service = ProfileExportServiceHarness(settings)
+    rest_app = await route_app(service, settings=settings)
+    mounted = create_mcp(
+        MCPApplicationContext(
+            BuildInfo("historian", "0.1.0", 10),
+            ReadinessRegistry(recovery_stable_seconds=0),
+            cast(MarketDataService, object()),
+            exports=service,
+        ),
+        settings,
+    )
+    request = PublicTrainingProfileExportRequest(
+        end=STATIC_END + timedelta(minutes=1)
+    ).model_dump(mode="json")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=rest_app), base_url="http://testserver"
+    ) as rest_client:
+        rest_error = await rest_client.post(
+            "/v1/datasets/exports/profiles/training-full-v1",
+            headers=AUTH,
+            json=request,
+        )
+
+    async with mounted.server.session_manager.run():
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=mounted.app),
+            base_url="http://testserver",
+        ) as client:
+            async with streamable_http_client("http://testserver/", http_client=client) as streams:
+                async with ClientSession(*streams) as session:
+                    await session.initialize()
+                    mcp_error = await session.call_tool(
+                        "request_training_export_profile", {"request": request}
+                    )
+
+    rest_body = rest_error.json()
+    assert rest_error.status_code == 409
+    assert rest_body["error"]["code"] == "range_not_finalized"
+    assert rest_body["error"]["details"] == {
+        "reason": "requested_end_after_common_static_cutoff",
+        "requested_end": "2026-08-31T23:56:00Z",
+        "common_static_end": "2026-08-31T23:55:00Z",
+    }
+    assert mcp_error.is_error is True
+    content = mcp_error.content[0]
+    assert isinstance(content, TextContent)
+    error_text = content.text
+    mcp_body = json.loads(error_text[error_text.index("{") :])
+    assert mcp_body == rest_body
+    assert service.requests == []
