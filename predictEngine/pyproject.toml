@@ -13,6 +13,9 @@ dependencies = [
     "tzdata>=2025.2,<2027 ; sys_platform == 'win32'",
 ]
 
+[project.scripts]
+predict-engine-prepare-dataset = "predict_engine.cli:main"
+
 [dependency-groups]
 dev = [
     "mypy>=1.17,<2",

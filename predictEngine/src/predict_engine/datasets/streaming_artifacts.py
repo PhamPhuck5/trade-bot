@@ -176,6 +176,10 @@ class DatasetWriteSession:
         self._available_at_preflight: int | None = None
         self._closed = False
 
+    @property
+    def bytes_written(self) -> int:
+        return 0 if not self.staging.exists() else _directory_size(self.staging)
+
     def preflight(self, projected_bytes: int) -> None:
         self._ensure_open()
         if projected_bytes > self.budget.max_dataset_bytes:

@@ -24,6 +24,11 @@ from predict_engine.datasets.materialization import (
     make_observed_variant,
     make_simulated_variant,
 )
+from predict_engine.datasets.preparation import (
+    DatasetPreparationReceipt,
+    DatasetPreparationService,
+)
+from predict_engine.datasets.preparation_contracts import DatasetPreparationConfig
 from predict_engine.datasets.splits import (
     FoldAssignment,
     FoldWindow,
@@ -46,6 +51,9 @@ __all__ = [
     "DatasetExample",
     "DatasetLineage",
     "DatasetManifest",
+    "DatasetPreparationConfig",
+    "DatasetPreparationReceipt",
+    "DatasetPreparationService",
     "DatasetDiskSpaceError",
     "DatasetSizeBudget",
     "DatasetSizeEstimator",
