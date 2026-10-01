@@ -28,6 +28,7 @@ from predict_engine.datasets.artifacts import (
     flatten_example,
 )
 from predict_engine.datasets.contracts import DatasetExample, OmittedExample
+from predict_engine.datasets.coverage import CoverageReport
 from predict_engine.datasets.materialization import MaterializedShard
 from predict_engine.labels.contracts import CostModelConfig, LabelConfig
 
@@ -258,7 +259,7 @@ class DatasetWriteSession:
     def finalize(
         self,
         *,
-        coverage: object,
+        coverage: CoverageReport | Mapping[str, object],
         source_manifest_path: Path,
     ) -> DatasetArtifact:
         self._ensure_open()

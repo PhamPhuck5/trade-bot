@@ -17,6 +17,7 @@ from predict_engine.datasets.contracts import (
     FeatureVariantKind,
     OmittedExample,
 )
+from predict_engine.datasets.coverage import CoverageAccumulator, CoverageReport
 from predict_engine.datasets.materialization import (
     MaterializedShard,
     ShardMaterializer,
@@ -51,6 +52,8 @@ __all__ = [
     "DatasetSizeProjection",
     "DatasetWriteSession",
     "DatasetWriter",
+    "CoverageAccumulator",
+    "CoverageReport",
     "FeatureVariant",
     "FeatureVariantKind",
     "FoldAssignment",
