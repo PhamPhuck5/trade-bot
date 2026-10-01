@@ -1,0 +1,137 @@
+# Phase 3.5 — real-data acceptance (2026-10-01)
+
+## Kết quả và phạm vi
+
+PASS trên chunk lịch sử thật `[2020-09-15T00:00:00Z, 2020-09-16T00:00:00Z)`.
+Đây là acceptance end-to-end của Phase 3.5, **không phải** bằng chứng đã backfill toàn bộ
+2020–hiện tại hoặc đủ population cho Phase 4–6. User chọn lịch sử chia đoạn với ngân sách
+aggTrade 20 GiB; lần này chỉ materialize chunk đầu. Không chạy train hay chọn primary/fallback.
+
+- Branch: `feature/predict-engine-phase-3-5-dataset-materialization`.
+- Rebased onto main `5b534412cffd636c62aeb76fb222c0fa2eb77b2d`; artifact code revision `966d793`.
+- Source export: `6fd39b06-c161-4038-ba52-9a336e9fee32`.
+- Source root: `D:\AIproject\historian\exports\6fd39b06-c161-4038-ba52-9a336e9fee32`.
+- Dataset ID: `b554f6cb74d4fe76193e2d6e`.
+- Dataset root: `D:\AIproject\predict-engine\datasets\b554f6cb74d4fe76193e2d6e`.
+- Source manifest SHA-256: `558657b00d7d055e80d9f241d52d9b254a8ada87a4c7be4ab28aeffcf9f1b26b`.
+- Dataset Parquet SHA-256: `07907a52377678e05aaf0e7045a90e6bdc7e9e20d762a897c6aca280c1f51d5e`.
+- Coverage SHA-256: `744d45c72b7161e0f76e5d9798fbdc3047d319bac2f4bbb7d2da571920438a4d`.
+- Logical rows SHA-256: `065cc80b42c88f6cd6b05587721d1363e425aa439eac137d7f5330a9838c1c45`.
+
+## Real source và storage
+
+Historian chạy Docker image từ nhánh trên, profile `training_v1`, provider
+`providers.training-v1.json`: BTC target, ETH/SOL context, đều Binance USD-M.
+Archive Binance ngày 2020-09-15 được tải và xác minh CHECKSUM qua downloader hiện có;
+worker tạo PT1M statistics, candle worker nhập candle 1m, coordinator tính ba namespace
+candles/funding/OI. Không cập nhật `is_final` hay audit checksum thủ công.
+
+| Symbol | aggTrades ZIP bytes | 1m candle ZIP bytes | PT1M final rows |
+| --- | ---: | ---: | ---: |
+| BTCUSDT | 5,880,745 | 62,057 | 1,440 |
+| ETHUSDT | 4,699,385 | 58,407 | 1,440 |
+| SOLUSDT | 647,472 | 45,980 | 1,440 |
+
+Raw aggTrade rows trong DB: **0**. Archive raw chỉ là scratch, được discard sau xử lý.
+Compose giới hạn 512 MiB cho monthly archive, 2 GiB cho một archive; downloader mặc định
+một download tại một thời điểm. Đây **không phải** hard cap 20 GiB cho tổng scratch directory:
+coarse recomputation có thể giữ nhiều auxiliary files. Chunk này nhỏ hơn 20 GiB; scratch
+đo trong lần chạy là 10,580,130 bytes và trước shutdown là 3,244,657 bytes.
+Không tự mở rộng acceptance thành nhiều năm. App Historian đã dừng sau export;
+PostgreSQL và dữ liệu được giữ lại.
+
+DB chunk: `historian_training_202009` trong Linux named volume
+`historian_historian-training-db`; tại kiểm tra cuối, DB khoảng 87 MB.
+DB `historian` (backfill từ January 2020) và legacy volume `historian_historian-db` được giữ nguyên.
+PGDATA bind mount ổ D không dùng được vì Docker/Windows từ chối chmod; DB nằm trên Docker disk,
+không thuộc dataset-directory cap. Archive/export/dataset vẫn ở `D:\AIproject`.
+Không yêu cầu reserve cố định 8 GiB; dataset directory cap vẫn 25 GiB.
+
+## Export gate
+
+POST `/v1/datasets/exports/profiles/training-full-v1` với start/end chunk trên,
+không bypass static guard. Các yêu cầu trước khi đủ finality trả HTTP 409:
+`static_cutoff_unavailable`, rồi `requested_end_after_common_static_cutoff`.
+Yêu cầu cuối được nhận và hoàn tất lúc `2026-10-01T16:48:07.875306Z`:
+
+- Manifest v2, 15 selections, 6 Parquet artifacts, 8,640 source rows.
+- Candle và PT1M statistics: mỗi loại/symbol đủ 1,440 phút, 0 known gaps, 0 anomaly segments.
+- Funding, OI 60s và OI 300s: **0 source rows trong chunk 2020 này**.
+  Không giả lập, backdate hoặc resample dữ liệu thiếu.
+
+## Dataset gate
+
+Chạy canonical config không override decision range: dùng toàn bộ source export,
+feature lookback 60m, effective label lookahead 61m, horizons 5/15/60.
+
+- 1,319 candidate decisions và 1,319 observed feature variants.
+- 3,957 horizon-specific base examples/rows: 1,319 cho mỗi horizon.
+- Decision timestamps: `2020-09-15T01:00:00Z` đến `2020-09-15T22:58:00Z`, inclusive.
+- Omissions: **0**; file omissions rỗng là kết quả thật, không phải thiếu evidence.
+- Variants: natural_gap 3,957 rows; quality degraded 789, minimal 3,168; không có FULL rows.
+  Dense source coverage không đồng nghĩa full feature quality: sparse feeds thiếu và
+  point-in-time availability vẫn được giữ nguyên (không backdate received_time).
+- Directory total: **642,213 bytes**, dưới cap **26,843,545,600 bytes**.
+
+| File | Bytes |
+| --- | ---: |
+| dataset.parquet | 589,800 |
+| manifest.json | 7,753 |
+| omissions.jsonl | 0 |
+| coverage.json | 19,062 |
+| source-manifest.json | 25,598 |
+
+Independent verification exit 0: exact five-file set, all component sizes and total bytes,
+source/artifact checksums, copied source-manifest byte identity, recomputed logical Parquet
+row digest, omission file/logical digests, Parquet row count, unique base/variant counts,
+horizon counts, target/context identities, anchor <= decision < label end, no staging sibling.
+Source export retained; no explicit export cleanup was invoked.
+
+## Commands và diagnostics
+
+Reproduction from the Phase-3.5 branch checkout:
+
+```powershell
+cd predictEngine
+$env:PYTHONPATH = (Resolve-Path src).Path
+.\.venv\Scripts\python.exe -m predict_engine `
+  --source-export 'D:\AIproject\historian\exports\6fd39b06-c161-4038-ba52-9a336e9fee32' `
+  --output-root 'D:\AIproject\predict-engine\datasets' `
+  --config 'config\training_full_v1.json' --code-revision 966d793
+```
+
+An identical destination already exists; do not overwrite it. For an intentional repeat,
+use a different output root, then compare logical digests.
+
+Starting the retained training deployment from main checkout:
+
+```powershell
+cd historian
+$env:AI_PROJECT_DATA_ROOT = 'D:/AIproject'
+$env:HISTORIAN_API_KEY = '<local token>'
+$env:HISTORIAN_TRAINING_START = '2020-09-15T00:00:00Z'
+$env:HISTORIAN_TRAINING_DATABASE = 'historian_training_202009'
+docker compose -p historian -f compose.yaml -f compose.training.yaml --profile app up -d --no-build historian
+```
+
+This uses the retained image with the USD-M endpoint fix. Rebuilding from unmerged main
+would lose that fix; integrate the branch before a main-checkout rebuild.
+Start does not impose a bootstrap end: planner will continue beyond the acceptance chunk.
+Keep the app stopped until choosing the next explicit chunk/export; do not treat
+per-archive limits as a global 20-GiB storage guarantee.
+
+Runtime prerequisite fixed: USD-M market streams now route through
+`wss://fstream.binance.com/market`; legacy connected but delivered no klines.
+Reference: [Binance WebSocket migration](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Important-WebSocket-Change-Notice).
+
+Other observed prerequisites: fresh cold-start metadata refresh races stopped metadata
+and archive-plan workers (`MetadataConflictError`); restarting after metadata was cached
+restored them. This pre-existing Historian race is not fixed by the endpoint change.
+SQL migration bytes in the worktree were formatted to match main's mixed LF/CRLF baseline
+before building; no migration history or SQL semantics were changed.
+
+Verification baseline: predictEngine **177 passed**, Ruff passed, mypy passed (39 files).
+Endpoint fix watched RED→GREEN; Historian suite **834 passed, 184 skipped, 8 deselected**,
+Ruff passed, mypy passed (110 files). Skips/deselections require DB/e2e harness and are not
+claimed as verified. Sandbox tmp-path permission failures were rerun outside sandbox
+with an explicit task-owned basetemp.
