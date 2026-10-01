@@ -28,6 +28,14 @@ from predict_engine.datasets.splits import (
     FoldWindow,
     materialize_fold,
 )
+from predict_engine.datasets.streaming_artifacts import (
+    DatasetDiskSpaceError,
+    DatasetSizeBudget,
+    DatasetSizeEstimator,
+    DatasetSizeProjection,
+    DatasetWriteSession,
+    StreamingDatasetWriter,
+)
 
 __all__ = [
     "DatasetArtifact",
@@ -37,6 +45,11 @@ __all__ = [
     "DatasetExample",
     "DatasetLineage",
     "DatasetManifest",
+    "DatasetDiskSpaceError",
+    "DatasetSizeBudget",
+    "DatasetSizeEstimator",
+    "DatasetSizeProjection",
+    "DatasetWriteSession",
     "DatasetWriter",
     "FeatureVariant",
     "FeatureVariantKind",
@@ -45,6 +58,7 @@ __all__ = [
     "MaterializedShard",
     "OmittedExample",
     "ShardMaterializer",
+    "StreamingDatasetWriter",
     "instrument_key",
     "make_base_example_id",
     "make_observed_variant",

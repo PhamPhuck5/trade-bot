@@ -64,6 +64,14 @@ class DatasetManifest(FrozenModel):
     parquet_sha256: str
     omissions_file_sha256: str
     columns: tuple[str, ...]
+    dataset_byte_size: int | None = None
+    component_byte_sizes: dict[str, int] = Field(default_factory=dict)
+    coverage_sha256: str | None = None
+    source_manifest_sha256: str | None = None
+    compression: str | None = None
+    max_dataset_bytes: int | None = None
+    available_bytes_at_preflight: int | None = None
+    available_bytes_after_publish: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +81,8 @@ class DatasetArtifact:
     omissions_path: Path
     manifest_path: Path
     manifest: DatasetManifest
+    coverage_path: Path | None = None
+    source_manifest_path: Path | None = None
 
 
 def _canonical(value: Any) -> Any:
