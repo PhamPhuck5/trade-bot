@@ -1,0 +1,23 @@
+# Run with compose.yaml. PostgreSQL requires a Linux named volume on Docker/Windows.
+services:
+  timescaledb:
+    volumes: !override
+      - historian-training-db:/var/lib/postgresql/data
+  historian:
+    environment:
+      DATABASE_URL: postgresql://historian:${POSTGRES_PASSWORD:-historian-dev}@timescaledb:5432/${HISTORIAN_TRAINING_DATABASE:-historian}
+      HISTORIAN_RUNTIME_PROFILE: training_v1
+      HISTORIAN_BOOTSTRAP_START: ${HISTORIAN_TRAINING_START:-2020-01-01T00:00:00Z}
+      HISTORIAN_TRAINING_EXPORT_START: ${HISTORIAN_TRAINING_START:-2020-01-01T00:00:00Z}
+      HISTORIAN_MONTHLY_ARCHIVE_MAX_BYTES: "536870912"
+      HISTORIAN_ARCHIVE_HARD_MAX_BYTES: "2147483648"
+    ports:
+      - "127.0.0.1:${HISTORIAN_API_PORT:-8000}:8000"
+    volumes:
+      - type: bind
+        source: ./providers.training-v1.json
+        target: /config/providers.json
+        read_only: true
+
+volumes:
+  historian-training-db:
