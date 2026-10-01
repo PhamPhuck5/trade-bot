@@ -141,3 +141,66 @@ Endpoint fix watched RED→GREEN; Historian suite **834 passed, 184 skipped, 8 d
 Ruff passed, mypy passed (110 files). Skips/deselections require DB/e2e harness and are not
 claimed as verified. Sandbox tmp-path permission failures were rerun outside sandbox
 with an explicit task-owned basetemp.
+
+## Source backfill đang chạy — 2026-10-02 (Asia/Bangkok)
+
+Mục tiêu hiện tại: full compact history từ 2020/onboarding đến thời điểm hiện tại;
+aggTrade ZIP chỉ là scratch tuần tự để tạo statistics. Chưa chạy train hoặc simulated gaps.
+
+Snapshot xác nhận trong database `historian`, không phải database smoke-check một ngày:
+
+| Source | BTCUSDT | ETHUSDT | SOLUSDT |
+|---|---:|---:|---:|
+| Funding thật | 7,398 | 7,398 | 6,701 |
+| Native OI 300s gần 30 ngày | 8,639 | 8,639 | 8,639 |
+| Candle 60s tại snapshot | 797,834 | 797,834 | 427,334 |
+
+Funding bắt đầu 2020-01-01 với BTC/ETH, 2020-09-14T08:00:00.008Z với SOL;
+kết thúc 2026-10-01T16:00:00.003Z. OI300 đã lấy
+[2026-09-01T17:50:00Z, 2026-10-01T17:40:00Z] theo observations thật.
+Không tuyên bố có native OI60 lịch sử từ 2020. REST OI chỉ có gần 30 ngày;
+nguồn archive OI khác chưa được tích hợp trong contract hiện tại.
+
+Candle historical max ở snapshot là 2021-06-30T23:59Z cho cả ba symbol, còn worker tiếp tục;
+latest live candle không chứng minh phần lịch sử giữa hai đầu đã đầy đủ.
+BTC aggTrade tháng 01/2020 đã process, worker đang chuyển sang ETH tháng 01/2020.
+Statistics vẫn cần reconciliation/finality; chưa đủ nguồn để tuyên bố full training export hoàn tất.
+
+- Raw `market_trades`: **0 rows**.
+- Archive scratch snapshot: **24,840,055 bytes**, configured aggregate cap **20 GiB**.
+- Independent compact-candle scratch: `exports/.operations/candle-tmp`, cap 64 MiB,
+  không chạy downloader thứ hai trong aggTrade scratch directory.
+- DB snapshot: khoảng **790 MiB**, nằm trong Linux Docker named volume
+  `historian_historian-training-db` (Docker disk/C drive), không phải native D PostgreSQL bind.
+- Export/dataset/scratch paths vẫn dưới `D:\AIproject`.
+- Không xóa hai database hoặc source export/dataset cũ.
+
+Operational logs:
+
+- `D:\AIproject\historian\exports\.operations\sparse-backfill-20261002.log`
+- `D:\AIproject\historian\exports\.operations\oi-backfill-20261002.log`
+- `D:\AIproject\historian\exports\.operations\candle-backfill-20261002.log`
+
+Funding/OI dùng operation-owned checkpoints; không reset live collector position.
+OI lần đầu bị newest-page/stalled, được sửa và replay toàn cửa sổ bằng namespace
+`training-backfill-oi-v2`; lần replay đầu cũng bị checkpoint regression khi dùng namespace cũ,
+không có transaction nào ghi backward. Namespace mới đã chạy xong cả ba symbol.
+
+Source prerequisites committed: `356d005`.
+
+- Funding: chỉ decode exact empty optional markPrice thành null; invalid nonempty price vẫn reject.
+- OI: request từng khoảng tối đa 500 native samples, không bỏ phần đầu của historical range.
+- Scratch: account cả files đang giữ trước mỗi serialized download; cap optional, normal defaults unchanged.
+- TDD regressions RED→GREEN; full Historian **842 passed / 184 skipped / 8 deselected**;
+  Ruff pass, mypy pass (110 files). Skipped DB/e2e không được tính là passing evidence.
+- Built image identity:
+  `sha256:ff8f8bf176b103c705256f644833bb9fb949277dc446f73018d0bc15c59a31f4`.
+  OI module đã được triển khai vào running disposable container cho process backfill mới;
+  image rebuild chứa cùng fix. Không recreate container khi compact-candle job đang chạy.
+
+Các operator scripts hiện được giữ trong workspace của plan:
+`.superpowers/sdd/2026-09-29-phase-03-5-historian-export-dataset-materialization-implementation/ops-backfill-*.py`.
+Bản chạy nằm tại `/tmp/phase35-backfill-{sparse,oi,candles}.py` trong container.
+Container recreation xóa /tmp và dừng các job này; cần copy scripts lại và resume.
+Background server archive planner/worker vẫn dùng durable archive ledger.
+Đây là progress receipt, **không phải acceptance full-history hay hoàn tất Phase 3.5**.
