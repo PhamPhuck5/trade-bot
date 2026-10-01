@@ -292,7 +292,11 @@ class MinuteBarBuilder:
                         high=row.high,
                         low=row.low,
                         close=row.close,
-                        vwap=None,
+                        vwap=(
+                            row.quote_volume / row.base_volume
+                            if row.quote_volume is not None and row.base_volume > 0
+                            else None
+                        ),
                         base_volume=row.base_volume,
                         quote_volume=row.quote_volume,
                         taker_buy_base_volume=row.taker_buy_base_volume,

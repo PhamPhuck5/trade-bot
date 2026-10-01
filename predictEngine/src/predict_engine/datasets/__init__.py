@@ -17,6 +17,12 @@ from predict_engine.datasets.contracts import (
     FeatureVariantKind,
     OmittedExample,
 )
+from predict_engine.datasets.materialization import (
+    MaterializedShard,
+    ShardMaterializer,
+    make_observed_variant,
+    make_simulated_variant,
+)
 from predict_engine.datasets.splits import (
     FoldAssignment,
     FoldWindow,
@@ -36,8 +42,12 @@ __all__ = [
     "FeatureVariantKind",
     "FoldAssignment",
     "FoldWindow",
+    "MaterializedShard",
     "OmittedExample",
+    "ShardMaterializer",
     "instrument_key",
     "make_base_example_id",
+    "make_observed_variant",
+    "make_simulated_variant",
     "materialize_fold",
 ]
