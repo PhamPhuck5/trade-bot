@@ -198,7 +198,9 @@ class MarketStatisticsCoordinator:
                                     active_end,
                                     instrument["exchange_symbol"],
                                 )
-                            computed[(namespace, duration, bucket.start)] = write
+                            # Each child is durably committed below. Parent folds
+                            # load those children from PostgreSQL; retaining every
+                            # historical minute here makes multi-year replay unbounded.
                             async with self._pool.acquire() as connection, connection.transaction():
                                 await self._statistics.replace_namespace(
                                     connection, write, required_namespaces=NAMESPACES

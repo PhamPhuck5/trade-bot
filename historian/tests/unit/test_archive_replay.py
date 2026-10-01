@@ -1,0 +1,105 @@
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+
+from historian.domain.market import MarketType
+from historian.exchanges.binance.archive.catalog import ArchivePeriodKind
+from historian.ingestion.tasks.archive import ArchiveWorker
+from historian.repositories.archive_imports import ArchiveClaim
+from historian.repositories.statistics import StatisticsRepository
+from historian.statistics.retention import StatisticsRetentionPolicy
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("complete", [True, False])
+async def test_unchanged_replay_requires_all_retained_trade_minutes(complete):
+    start = datetime(2020, 1, 1, tzinfo=UTC)
+    checksum = "a" * 64
+    claim = ArchiveClaim(
+        uuid4(),
+        1,
+        MarketType.USD_M_PERPETUAL,
+        "BTCUSDT",
+        "aggTrades",
+        "",
+        ArchivePeriodKind.DAILY,
+        start,
+        start + timedelta(days=1),
+        "https://data.binance.vision/BTCUSDT-aggTrades-2020-01-01.zip",
+        100,
+        2,
+        checksum,
+        checksum,
+        5000,
+        None,
+        start + timedelta(days=2),
+    )
+
+    class Connection:
+        @asynccontextmanager
+        async def transaction(self):
+            yield
+
+        async def fetchval(self, query, instrument_id, period_start, period_end, version, digest):
+            assert (instrument_id, period_start, period_end, version, digest) == (
+                1,
+                start,
+                start + timedelta(days=1),
+                1,
+                checksum,
+            )
+            return 1440 if complete else 1439
+
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield Connection()
+
+    class Imports:
+        restored = False
+        retried = False
+
+        async def restore_completed_if_unchanged(self, connection, claim_id, digest):
+            assert claim_id == claim.id and digest == checksum
+            self.restored = True
+            return True
+
+        async def mark_retry(self, *args):
+            self.retried = True
+
+    class Downloader:
+        async def fetch_checksum(self, archive):
+            return checksum
+
+        async def fetch(self, *args):
+            raise OSError("fixture download unavailable")
+
+    imports = Imports()
+    worker = ArchiveWorker(
+        Pool(),
+        imports,
+        StatisticsRepository(),
+        Downloader(),
+        retention=StatisticsRetentionPolicy(),
+        feature_schema_version=1,
+        required_namespaces=frozenset({"trades"}),
+    )
+    reconciled = []
+
+    async def reconcile(*args, **kwargs):
+        reconciled.append(args)
+        return 0
+
+    worker._reconciler.recompute_range = reconcile
+    assert await worker._run_claim(claim, datetime(2026, 10, 1, tzinfo=UTC)) is complete
+    assert imports.restored is complete
+    assert imports.retried is not complete
+    assert bool(reconciled) is complete
+    assert not await worker._complete_unchanged_if_present(
+        replace(claim, completed_at=None),
+        checksum,
+    )
+    assert not await worker._complete_unchanged_if_present(claim, "b" * 64)

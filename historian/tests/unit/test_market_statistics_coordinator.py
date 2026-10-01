@@ -1,17 +1,87 @@
+import weakref
 from contextlib import asynccontextmanager
+from dataclasses import fields
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
 from historian.domain.market import Candle, FeedType, MarketType, OpenInterestSample
-from historian.domain.statistics import CoverageState, DurationCode, bucket_for
+from historian.domain.statistics import CoverageState, DurationCode, NamespaceWrite, bucket_for
 from historian.ingestion.tasks.statistics import MarketStatisticsCoordinator
 from historian.repositories.statistics import StatisticsRepository
 from historian.statistics.candles import NamespaceBuildContext, build_candle_namespace
 from historian.statistics.sparse import build_open_interest_namespace
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_historical_recompute_releases_committed_minute_writes() -> None:
+    class TracedWrite(NamespaceWrite):
+        pass
+
+    class Connection:
+        @asynccontextmanager
+        async def transaction(self):
+            yield
+
+        async def fetchrow(self, *args):
+            return {
+                "market_type": "usd_m_perpetual",
+                "exchange_symbol": "BTCUSDT",
+                "onboard_time": START,
+                "delivery_time": None,
+            }
+
+        async def fetchval(self, *args):
+            return None
+
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield Connection()
+
+    statistics = StatisticsRepository()
+    coordinator = MarketStatisticsCoordinator(
+        Pool(),
+        statistics,
+        bootstrap_start=START,
+        enabled_feeds={},
+    )
+    references = []
+    peak = 0
+    persisted = 0
+
+    async def build(namespace, instrument_id, market, bucket, version, *args):
+        nonlocal peak
+        value = build_candle_namespace(
+            NamespaceBuildContext(
+                1, bucket, 1, bucket.end, START, None, ("source-gap",), False, True
+            ),
+            (),
+        )
+        traced = TracedWrite(*(getattr(value, field.name) for field in fields(value)))
+        references.append(weakref.ref(traced))
+        peak = max(peak, sum(ref() is not None for ref in references))
+        return traced
+
+    async def persist(connection, write, **kwargs):
+        nonlocal persisted
+        persisted += 1
+
+    coordinator._build = build
+    statistics.replace_namespace = persist
+    changed = await coordinator.recompute_exact_range(
+        1,
+        START,
+        START + timedelta(days=1),
+        frozenset({"candles"}),
+        1,
+        _rebuild_duration=DurationCode.PT1M,
+    )
+    assert changed == persisted == 1440
+    assert peak <= 2
 
 
 class _Connection:

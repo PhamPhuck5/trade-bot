@@ -117,6 +117,22 @@ class ArchiveWorker:
             ):
                 await self._imports.mark_stale(claim.id, expected_sha256)
                 return False
+            if await self._complete_unchanged_if_present(claim, expected_sha256):
+                await self._reconciler.recompute_range(
+                    claim.instrument_id,
+                    claim.period_start,
+                    claim.period_end,
+                    self._feature_schema_version,
+                    now=now,
+                )
+                logger.info(
+                    "archive replay skipped",
+                    extra={
+                        "event": "archive_replay_skipped",
+                        "archive_import_id": str(claim.id),
+                    },
+                )
+                return True
             verified = await self._downloader.fetch(archive, expected_sha256)
             await self._imports.mark_verified(
                 claim.id,
@@ -160,6 +176,42 @@ class ArchiveWorker:
             )
             await self._downloader.discard(verified.path)
             return True
+
+    async def _complete_unchanged_if_present(
+        self,
+        claim: ArchiveClaim,
+        expected_sha256: str,
+    ) -> bool:
+        if (
+            claim.completed_at is None
+            or claim.actual_sha256 != expected_sha256
+            or claim.row_count is None
+        ):
+            return False
+        expected = int((claim.period_end - claim.period_start).total_seconds() // 60)
+        async with self._pool.acquire() as connection, connection.transaction():
+            count = await connection.fetchval(
+                "SELECT count(*) FROM market_statistics WHERE instrument_id=$1 "
+                "AND duration_code='PT1M' AND start_time >= $2 AND end_time <= $3 "
+                "AND feature_schema_version=$4 AND features ? 'trades' "
+                "AND coverage->'trades'->>'terminal'='true' "
+                "AND coverage->'trades'->>'complete'='true' "
+                "AND coverage->'trades'->>'state'='verified' "
+                "AND coverage->'trades'->>'source'='binance_archive' "
+                "AND coverage->'trades'->>'source_checksum'=$5",
+                claim.instrument_id,
+                claim.period_start,
+                claim.period_end,
+                self._feature_schema_version,
+                expected_sha256,
+            )
+            if count != expected:
+                return False
+            return await self._imports.restore_completed_if_unchanged(
+                connection,
+                claim.id,
+                expected_sha256,
+            )
 
     async def _process_verified(
         self,
