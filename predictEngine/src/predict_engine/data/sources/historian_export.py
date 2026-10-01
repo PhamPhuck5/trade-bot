@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime
+from hashlib import sha256
 from typing import Any
 
 import pyarrow.parquet as pq  # type: ignore[import-untyped]
@@ -30,7 +32,9 @@ from predict_engine.data.historian_export.contracts import (
     VerifiedArtifact,
     VerifiedHistorianExport,
 )
+from predict_engine.data.historian_export.verification import _safe_artifact_path
 from predict_engine.data.sources.base import ensure_strict_order, series_key
+from predict_engine.features.point_in_time import StoredRecord, available_at
 
 _DATA_KINDS = {
     "candles": DataKind.CANDLE,
@@ -113,7 +117,9 @@ def _clipped_gaps(
         end = min(gap.end, window.end)
         if start < end:
             clipped.append(
-                DataGap(start=start, end=end, reason=gap.reason, gap_id=gap.gap_id)
+                DataGap(
+                    start=start, end=end, reason=gap.reason, gap_id=gap.gap_id, known_at=gap.end
+                )
             )
     return tuple(clipped)
 
@@ -164,51 +170,76 @@ class HistorianExportSource:
         mapper = _MAPPERS[selection.data_type]
         gaps = _clipped_gaps(summary, window)
         buffered: list[MarketRecord] = []
-        seed: MarketRecord | None = None
+        seeds: list[MarketRecord] = []
         previous: MarketRecord | None = None
         yielded = False
 
         for artifact in artifacts:
             try:
-                parquet = pq.ParquetFile(artifact.path)
-                batches = parquet.iter_batches(batch_size=batch_rows)
-                for arrow_batch in batches:
-                    for row in arrow_batch.to_pylist():
-                        record = mapper(row)
-                        if previous is not None:
-                            ensure_strict_order((previous, record))
-                        previous = record
-                        timestamp = _membership_time(record)
-                        if sparse and timestamp < window.start:
-                            seed = record
-                            continue
-                        if not window.start <= timestamp < window.end:
-                            continue
-                        if sparse and window.include_sparse_seed and seed is not None:
-                            buffered.append(seed)
-                            seed = None
+                path = _safe_artifact_path(
+                    export.root, artifact.path.relative_to(export.root).as_posix()
+                )
+                with path.open("rb") as stream:
+                    digest = sha256()
+                    while chunk := stream.read(1024 * 1024):
+                        digest.update(chunk)
+                    if digest.hexdigest() != artifact.sha256:
+                        raise SourceContractError("historian_artifact_checksum_mismatch")
+                    if os.fstat(stream.fileno()).st_size != artifact.byte_size:
+                        raise SourceContractError("historian_artifact_byte_size_mismatch")
+                    stream.seek(0)
+                    parquet = pq.ParquetFile(stream)
+                    for arrow_batch in parquet.iter_batches(batch_size=batch_rows):
+                        for row in arrow_batch.to_pylist():
+                            record = mapper(row)
+                            if previous is not None:
+                                ensure_strict_order((previous, record))
+                            previous = record
+                            timestamp = _membership_time(record)
+                            if sparse and timestamp < window.start:
+                                ready = available_at(
+                                    StoredRecord(
+                                        _instrument(selection),
+                                        export.input_source,
+                                        CoverageState.SPARSE,
+                                        export.source_cutoff,
+                                        (),
+                                        record,
+                                    )
+                                )
+                                if ready <= window.start:
+                                    seeds.clear()
+                                    seeds.append(record)
+                                else:
+                                    seeds.append(record)
+                                continue
+                            if not window.start <= timestamp < window.end:
+                                continue
+                            if sparse and window.include_sparse_seed and seeds:
+                                for seed in seeds:
+                                    buffered.append(seed)
+                                    if len(buffered) == batch_rows:
+                                        yield self._batch(export, selection, tuple(buffered), gaps)
+                                        buffered.clear()
+                                        yielded = True
+                                seeds.clear()
+                            buffered.append(record)
                             if len(buffered) == batch_rows:
                                 yield self._batch(export, selection, tuple(buffered), gaps)
                                 buffered.clear()
                                 yielded = True
-                        buffered.append(record)
-                        if len(buffered) == batch_rows:
-                            yield self._batch(export, selection, tuple(buffered), gaps)
-                            buffered.clear()
-                            yielded = True
             except SourceContractError:
                 raise
             except (OSError, ValueError, TypeError, KeyError):
                 raise SourceContractError("historian_artifact_row_invalid") from None
 
-        if (
-            sparse
-            and window.include_sparse_seed
-            and seed is not None
-            and not yielded
-            and not buffered
-        ):
-            buffered.append(seed)
+        if sparse and window.include_sparse_seed and seeds and not yielded and not buffered:
+            for seed in seeds:
+                buffered.append(seed)
+                if len(buffered) == batch_rows:
+                    yield self._batch(export, selection, tuple(buffered), gaps)
+                    buffered.clear()
+                    yielded = True
         if buffered:
             yield self._batch(export, selection, tuple(buffered), gaps)
         elif not yielded:

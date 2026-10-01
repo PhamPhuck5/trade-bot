@@ -81,6 +81,7 @@ class _Session(Protocol):
         *,
         coverage: CoverageReport,
         source_manifest_path: Path,
+        source_manifest_bytes: bytes,
     ) -> DatasetArtifact: ...
 
     def abort(self) -> None: ...
@@ -209,13 +210,14 @@ class DatasetPreparationService:
                         sampled_decisions=materialized.candidate_decision_count,
                         total_decisions=total_decisions,
                         bytes_written=session.bytes_written,
-                        fixed_bytes=export.manifest_path.stat().st_size,
+                        fixed_bytes=len(export.manifest_bytes),
                     )
                     session.preflight(projection.projected_total_bytes)
             report = coverage.finalize()
             artifact = session.finalize(
                 coverage=report,
                 source_manifest_path=export.manifest_path,
+                source_manifest_bytes=export.manifest_bytes,
             )
         except Exception:
             session.abort()

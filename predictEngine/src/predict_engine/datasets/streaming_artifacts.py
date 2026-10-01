@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import shutil
 from collections import Counter
 from collections.abc import Callable, Mapping
@@ -9,7 +10,7 @@ from math import ceil
 from os import replace
 from pathlib import Path
 from tempfile import mkdtemp
-from typing import Any, BinaryIO, Protocol
+from typing import Any, BinaryIO, NoReturn, Protocol
 
 import pyarrow as pa  # type: ignore[import-untyped]
 import pyarrow.parquet as pq  # type: ignore[import-untyped]
@@ -31,6 +32,8 @@ from predict_engine.datasets.contracts import DatasetExample, OmittedExample
 from predict_engine.datasets.coverage import CoverageReport
 from predict_engine.datasets.materialization import MaterializedShard
 from predict_engine.labels.contracts import CostModelConfig, LabelConfig
+
+_ROW_GROUP_ROWS = 4096
 
 
 class _DiskUsage(Protocol):
@@ -72,9 +75,7 @@ class DatasetSizeEstimator:
                 raise ValueError("dataset_size_projection_sample_required")
         else:
             sampled_variable = max(0, bytes_written - fixed_bytes)
-            projected = fixed_bytes + ceil(
-                sampled_variable * total_decisions / sampled_decisions
-            )
+            projected = fixed_bytes + ceil(sampled_variable * total_decisions / sampled_decisions)
             projected = max(projected, bytes_written)
         return DatasetSizeProjection(
             sampled_decisions=sampled_decisions,
@@ -186,8 +187,9 @@ class DatasetWriteSession:
             raise DatasetArtifactError("dataset_size_budget_exceeded")
         available = self._disk_usage(self.output_root).free
         self._available_at_preflight = available
-        if projected_bytes > available:
-            raise DatasetDiskSpaceError(projected_bytes, available)
+        remaining = max(0, projected_bytes - self.bytes_written)
+        if remaining > available:
+            raise DatasetDiskSpaceError(remaining, available)
 
     def append(self, shard: MaterializedShard) -> None:
         self._ensure_open()
@@ -204,11 +206,15 @@ class DatasetWriteSession:
             self._candidate_decisions += shard.candidate_decision_count
             if _directory_size(self.staging) > self.budget.max_dataset_bytes:
                 raise DatasetArtifactError("dataset_size_budget_exceeded")
-        except Exception:
-            self.abort()
-            raise
+        except Exception as error:
+            self._fail(error)
 
     def _append_examples(self, examples: tuple[DatasetExample, ...]) -> None:
+        for offset in range(0, len(examples), _ROW_GROUP_ROWS):
+            self._append_row_group(examples[offset : offset + _ROW_GROUP_ROWS])
+            self._check_budget()
+
+    def _append_row_group(self, examples: tuple[DatasetExample, ...]) -> None:
         if not examples:
             return
         rows = [flatten_example(item) for item in examples]
@@ -254,17 +260,38 @@ class DatasetWriteSession:
             self._instruments.add(_instrument_name(item))
 
     def _append_omissions(self, omissions: tuple[OmittedExample, ...]) -> None:
-        for item in omissions:
+        for index, item in enumerate(omissions, start=1):
             encoded = _json_bytes(item.model_dump(mode="json")) + b"\n"
             self._omissions_stream.write(encoded)
             self._omission_digest.update(encoded)
             self._omitted_count += 1
+            if index % _ROW_GROUP_ROWS == 0:
+                self._omissions_stream.flush()
+                self._check_budget()
+        self._omissions_stream.flush()
+        self._check_budget()
+
+    def _check_budget(self) -> None:
+        if self.bytes_written > self.budget.max_dataset_bytes:
+            raise DatasetArtifactError("dataset_size_budget_exceeded")
+
+    def _fail(self, error: Exception) -> NoReturn:
+        available = self._disk_usage(self.output_root).free
+        self.abort()
+        if isinstance(error, OSError) and (
+            error.errno == errno.ENOSPC or getattr(error, "winerror", None) == 112
+        ):
+            # The failed compressed write has unknown length: report a lower
+            # bound, not an invented exact estimate of the missing bytes.
+            raise DatasetDiskSpaceError(available + 1, available) from error
+        raise error
 
     def finalize(
         self,
         *,
         coverage: CoverageReport | Mapping[str, object],
         source_manifest_path: Path,
+        source_manifest_bytes: bytes | None = None,
     ) -> DatasetArtifact:
         self._ensure_open()
         try:
@@ -272,21 +299,19 @@ class DatasetWriteSession:
             if self._row_count == 0 or self._feature_version is None or self._columns is None:
                 raise DatasetArtifactError("dataset_has_no_examples")
             self._coverage_path.write_bytes(_json_bytes(_jsonable(coverage)) + b"\n")
-            self._source_manifest_path.write_bytes(source_manifest_path.read_bytes())
+            self._source_manifest_path.write_bytes(
+                source_manifest_path.read_bytes()
+                if source_manifest_bytes is None
+                else source_manifest_bytes
+            )
             logical_rows = self._row_digest.hexdigest()
             logical_omissions = self._omission_digest.hexdigest()
-            label_digest = sha256(
-                _json_bytes(self.labels.model_dump(mode="json"))
-            ).hexdigest()
-            cost_digest = sha256(
-                _json_bytes(self.costs.model_dump(mode="json"))
-            ).hexdigest()
+            label_digest = sha256(_json_bytes(self.labels.model_dump(mode="json"))).hexdigest()
+            cost_digest = sha256(_json_bytes(self.costs.model_dump(mode="json"))).hexdigest()
             identity = {
                 "source_snapshot_id": self.lineage.source_snapshot_id,
                 "code_revision": self.lineage.code_revision,
-                "missingness_scenario_set_version": (
-                    self.lineage.missingness_scenario_set_version
-                ),
+                "missingness_scenario_set_version": (self.lineage.missingness_scenario_set_version),
                 "target_instruments": self.lineage.target_instruments,
                 "context_instruments": self.lineage.context_instruments,
                 "source_artifact_checksums": self.lineage.source_artifact_checksums,
@@ -307,9 +332,7 @@ class DatasetWriteSession:
                 dataset_id=dataset_id,
                 source_snapshot_id=self.lineage.source_snapshot_id,
                 code_revision=self.lineage.code_revision,
-                missingness_scenario_set_version=(
-                    self.lineage.missingness_scenario_set_version
-                ),
+                missingness_scenario_set_version=(self.lineage.missingness_scenario_set_version),
                 feature_set_version=self._feature_version,
                 label_set_version=self.labels.version,
                 decision_policy_version=self.labels.decision_policy_version,
@@ -361,9 +384,8 @@ class DatasetWriteSession:
                 coverage_path=target / "coverage.json",
                 source_manifest_path=target / "source-manifest.json",
             )
-        except Exception:
-            self.abort()
-            raise
+        except Exception as error:
+            self._fail(error)
 
     def _component_sizes(self) -> dict[str, int]:
         return {
@@ -379,9 +401,7 @@ class DatasetWriteSession:
     def _write_stable_manifest(self, manifest: DatasetManifest) -> DatasetManifest:
         current = manifest
         for _ in range(10):
-            self._manifest_path.write_bytes(
-                _json_bytes(current.model_dump(mode="json")) + b"\n"
-            )
+            self._manifest_path.write_bytes(_json_bytes(current.model_dump(mode="json")) + b"\n")
             manifest_size = self._manifest_path.stat().st_size
             components = {**self._component_sizes(), "manifest.json": manifest_size}
             total = sum(components.values())
@@ -399,15 +419,23 @@ class DatasetWriteSession:
     def abort(self) -> None:
         if self._closed:
             return
-        self._close_streams()
-        shutil.rmtree(self.staging, ignore_errors=True)
-        self._closed = True
+        try:
+            self._close_streams()
+        except OSError:
+            pass
+        finally:
+            shutil.rmtree(self.staging, ignore_errors=True)
+            self._closed = True
 
     def _close_streams(self) -> None:
         if self._parquet_writer is not None:
-            self._parquet_writer.close()
+            writer = self._parquet_writer
             self._parquet_writer = None
-        if not self._omissions_stream.closed:
+            try:
+                writer.close()
+            finally:
+                self._omissions_stream.close()
+        elif not self._omissions_stream.closed:
             self._omissions_stream.close()
 
     def _ensure_open(self) -> None:

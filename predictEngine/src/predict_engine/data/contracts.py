@@ -133,6 +133,7 @@ class DataGap(FrozenModel):
     end: UtcDateTime
     reason: str = Field(min_length=1)
     gap_id: str | None = None
+    known_at: UtcDateTime | None = None
 
     @model_validator(mode="after")
     def start_precedes_end(self) -> DataGap:

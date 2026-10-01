@@ -103,6 +103,14 @@ def _record_coverage(
         gap for gap in stored.batch_gaps if not gap.reason.startswith("simulated:")
     )
     if stored.batch_coverage is CoverageState.PARTIAL and natural_gaps:
+        if stored.input_source is InputSource.HISTORIAN_EXPORT:
+            overlaps = any(
+                gap.start < end
+                and gap.end > start
+                and gap_available_at(gap, stored.batch_source_cutoff, stored.input_source) <= as_of
+                for gap in natural_gaps
+            )
+            return 0.5 if overlaps else 1.0
         all_gaps_known = all(
             gap_available_at(
                 gap,

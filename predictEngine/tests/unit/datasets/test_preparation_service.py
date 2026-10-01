@@ -75,7 +75,7 @@ def test_service_runs_first_shard_projection_before_remaining_shards(tmp_path: P
         def preflight(self, projected_bytes):  # type: ignore[no-untyped-def]
             events.append("preflight")
 
-        def finalize(self, *, coverage, source_manifest_path):  # type: ignore[no-untyped-def]
+        def finalize(self, *, coverage, source_manifest_path, source_manifest_bytes):  # type: ignore[no-untyped-def]
             events.append("finalize")
             manifest = SimpleNamespace(
                 dataset_id="dataset-1",

@@ -48,7 +48,7 @@ def gap_available_at(
     if gap.reason.startswith("simulated:"):
         return gap.start
     if input_source is InputSource.HISTORIAN_EXPORT:
-        return gap.end
+        return gap.known_at or gap.end
     return max(gap.end, batch_source_cutoff or gap.end)
 
 

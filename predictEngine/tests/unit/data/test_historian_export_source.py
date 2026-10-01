@@ -159,3 +159,89 @@ def test_source_batch_partition_is_bounded_and_deterministic(tmp_path: Path) -> 
     assert tuple(record for batch in small for record in batch.records) == tuple(
         record for batch in large for record in batch.records
     )
+
+
+def test_source_rejects_artifact_changed_after_verification(tmp_path: Path) -> None:
+    write_historian_export(tmp_path)
+    export = _verified(tmp_path)
+    artifact = export.artifacts[0].path
+    table = pq.read_table(artifact)
+    rows = table.to_pylist()
+    rows[0]["close"] = Decimal("100.1")
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), artifact, compression="zstd")
+    with pytest.raises(SourceContractError, match="historian_artifact_checksum_mismatch"):
+        tuple(HistorianExportSource().iter_batches(export, SourceWindow(start=NOW, end=END)))
+
+
+def test_verified_export_retains_manifest_bytes(tmp_path: Path) -> None:
+    write_historian_export(tmp_path)
+    original = (tmp_path / "manifest.json").read_bytes()
+    export = _verified(tmp_path)
+    (tmp_path / "manifest.json").write_bytes(b"changed")
+    assert export.manifest_bytes == original
+
+
+def test_clipping_gap_does_not_make_it_known_earlier(tmp_path: Path) -> None:
+    from predict_engine.features.point_in_time import gap_available_at
+
+    manifest = write_historian_export(tmp_path)
+    original_end = END + timedelta(minutes=10)
+    manifest["selections"][0]["gaps"] = [
+        {"start": NOW.isoformat(), "end": original_end.isoformat(), "reason": "native_gap"}
+    ]
+    write_manifest(tmp_path, manifest)
+    export = _verified(tmp_path)
+    batch = next(HistorianExportSource().iter_batches(export, SourceWindow(start=NOW, end=END)))
+    assert gap_available_at(batch.gaps[0], batch.source_cutoff, batch.input_source) == original_end
+
+
+def test_sparse_seed_keeps_older_observation_until_late_newer_one_available(tmp_path: Path) -> None:
+    from predict_engine.features.point_in_time import PointInTimeView
+
+    manifest = write_historian_export(tmp_path)
+    artifact_document = manifest["artifacts"][1]
+    artifact = tmp_path / artifact_document["relative_path"]
+    table = pq.read_table(artifact)
+    older = table.to_pylist()[0]
+    older["received_time"] = NOW + timedelta(seconds=1)
+    newer = {
+        **older,
+        "funding_time": NOW + timedelta(seconds=10),
+        "received_time": NOW + timedelta(seconds=40),
+        "funding_rate": Decimal("0.0002"),
+    }
+    pq.write_table(
+        pa.Table.from_pylist((older, newer), schema=table.schema), artifact, compression="zstd"
+    )
+    artifact_document.update(
+        byte_size=artifact.stat().st_size,
+        row_count=2,
+        sha256=sha256(artifact.read_bytes()).hexdigest(),
+    )
+    manifest["selections"][1]["row_count"] = 2
+    write_manifest(tmp_path, manifest)
+    source = HistorianExportSource()
+    export = _verified(tmp_path)
+    whole = tuple(source.iter_batches(export, SourceWindow(start=NOW, end=END), batch_rows=1))
+    sliced = tuple(
+        source.iter_batches(
+            export, SourceWindow(start=NOW + timedelta(seconds=20), end=END), batch_rows=1
+        )
+    )
+    views = (PointInTimeView(), PointInTimeView())
+    for view, batches in zip(views, (whole, sliced), strict=True):
+        for batch in batches:
+            view.ingest(batch)
+    instrument = sliced[0].instrument
+    for offset in (20, 40):
+        records = [
+            tuple(
+                item.record
+                for item in view.records_as_of(
+                    instrument, DataKind.FUNDING, NOW + timedelta(seconds=offset)
+                )
+            )
+            for view in views
+        ]
+        assert records[0] == records[1]
+        assert records[1][-1].funding_rate == Decimal("0.0001" if offset == 20 else "0.0002")

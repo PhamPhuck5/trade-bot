@@ -257,6 +257,7 @@ class HistorianExportVerifier:
             root=root,
             manifest_path=manifest_path,
             manifest_sha256=manifest_sha256,
+            manifest_bytes=manifest_bytes,
             source_snapshot_id=(
                 f"historian-export:{manifest.export_id}:{manifest_sha256}"
             ),

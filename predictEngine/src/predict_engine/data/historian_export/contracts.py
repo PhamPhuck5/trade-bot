@@ -219,6 +219,7 @@ class VerifiedHistorianExport(FrozenModel):
     root: Path
     manifest_path: Path
     manifest_sha256: str
+    manifest_bytes: bytes
     source_snapshot_id: str
     request_start: UtcDateTime
     request_end: UtcDateTime

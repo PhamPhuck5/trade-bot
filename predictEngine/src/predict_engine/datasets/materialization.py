@@ -3,8 +3,8 @@ from __future__ import annotations
 from datetime import timedelta
 from hashlib import sha256
 
-from predict_engine.data import MarketDataBatch
-from predict_engine.data.contracts import FrozenModel, UtcDateTime
+from predict_engine.data import CandleRecord, CoverageState, DataKind, MarketDataBatch
+from predict_engine.data.contracts import FrozenModel, InstrumentKey, UtcDateTime
 from predict_engine.datasets.builder import DatasetBuilder, instrument_key
 from predict_engine.datasets.contracts import (
     DatasetBuildResult,
@@ -14,6 +14,7 @@ from predict_engine.datasets.contracts import (
 from predict_engine.datasets.preparation_contracts import DatasetPreparationConfig
 from predict_engine.datasets.shards import DecisionShard
 from predict_engine.features.contracts import FeatureQualityTier, FeatureRow, GapProfile
+from predict_engine.features.minute_bars import MinuteBar
 from predict_engine.features.missingness import MissingnessScenario, apply_missingness
 from predict_engine.features.pipeline import FeaturePipeline
 from predict_engine.features.point_in_time import PointInTimeView
@@ -29,8 +30,7 @@ class MaterializedShard(FrozenModel):
 
 def make_observed_variant(feature: FeatureRow) -> FeatureVariant:
     pristine = (
-        feature.quality_tier is FeatureQualityTier.FULL
-        and feature.gap_profile is GapProfile.NONE
+        feature.quality_tier is FeatureQualityTier.FULL and feature.gap_profile is GapProfile.NONE
     )
     kind = FeatureVariantKind.ORIGINAL if pristine else FeatureVariantKind.NATURAL_GAP
     variant_id = "original" if pristine else f"natural:{feature.gap_profile.value}"
@@ -60,6 +60,49 @@ def _view(batches: tuple[MarketDataBatch, ...]) -> PointInTimeView:
     return view
 
 
+def _outcome_bars(
+    batches: tuple[MarketDataBatch, ...],
+    instrument: InstrumentKey,
+    shard: DecisionShard,
+) -> tuple[MinuteBar, ...]:
+    bars: list[MinuteBar] = []
+    for batch in batches:
+        if batch.instrument != instrument or batch.data_type is not DataKind.CANDLE:
+            continue
+        for record in batch.records:
+            if (
+                not isinstance(record, CandleRecord)
+                or not record.is_closed
+                or record.interval_seconds != 60
+            ):
+                continue
+            end = record.open_time + timedelta(minutes=1)
+            if not shard.load_start <= record.open_time < shard.load_end or end > shard.load_end:
+                continue
+            gap = any(item.start < end and item.end > record.open_time for item in batch.gaps)
+            complete = batch.coverage in {CoverageState.COMPLETE, CoverageState.VERIFIED} or (
+                batch.coverage is CoverageState.PARTIAL and bool(batch.gaps)
+            )
+            bars.append(
+                MinuteBar(
+                    start=record.open_time,
+                    end=end,
+                    open=record.open,
+                    high=record.high,
+                    low=record.low,
+                    close=record.close,
+                    vwap=record.quote_volume / record.base_volume
+                    if record.quote_volume is not None and record.base_volume > 0
+                    else None,
+                    base_volume=record.base_volume,
+                    quote_volume=record.quote_volume,
+                    coverage_ratio=1.0 if complete and not gap else 0.5,
+                    source="candle",
+                )
+            )
+    return tuple(sorted(bars, key=lambda bar: bar.start))
+
+
 class ShardMaterializer:
     def materialize(
         self,
@@ -69,8 +112,7 @@ class ShardMaterializer:
     ) -> MaterializedShard:
         base_view = _view(batches)
         scenario_views = tuple(
-            (scenario, _view(apply_missingness(batches, scenario)))
-            for scenario in config.scenarios
+            (scenario, _view(apply_missingness(batches, scenario))) for scenario in config.scenarios
         )
         pipeline = FeaturePipeline(config.feature_config)
         variants: list[FeatureVariant] = []
@@ -94,25 +136,42 @@ class ShardMaterializer:
                     )
             decision += timedelta(minutes=1)
 
-        lookback_minutes = max(
-            1,
-            int((shard.load_end - shard.load_start).total_seconds() // 60),
-        )
         outcomes = {
             instrument_key(instrument): OutcomeSeries(
                 instrument,
-                FeaturePipeline(config.feature_config).minute_builder.build(
-                    base_view,
-                    instrument,
-                    shard.load_end,
-                    lookback_minutes,
-                ),
+                _outcome_bars(batches, instrument, shard),
             )
             for instrument in config.target_instruments
         }
         result = DatasetBuilder(config.labels, config.costs).build(
             tuple(variants),
             outcomes,
+        )
+        result = result.model_copy(
+            update={
+                "examples": tuple(
+                    sorted(
+                        result.examples,
+                        key=lambda item: (
+                            item.feature.as_of,
+                            instrument_key(item.feature.instrument),
+                            item.targets.horizon_minutes,
+                            item.feature_variant_id,
+                        ),
+                    )
+                ),
+                "omissions": tuple(
+                    sorted(
+                        result.omissions,
+                        key=lambda item: (
+                            item.decision_time,
+                            instrument_key(item.instrument),
+                            item.horizon_minutes,
+                            item.feature_variant_id,
+                        ),
+                    )
+                ),
+            }
         )
         return MaterializedShard(
             decision_start=shard.decision_start,
