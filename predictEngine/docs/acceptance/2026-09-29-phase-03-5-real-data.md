@@ -204,3 +204,51 @@ Bản chạy nằm tại `/tmp/phase35-backfill-{sparse,oi,candles}.py` trong co
 Container recreation xóa /tmp và dừng các job này; cần copy scripts lại và resume.
 Background server archive planner/worker vẫn dùng durable archive ledger.
 Đây là progress receipt, **không phải acceptance full-history hay hoàn tất Phase 3.5**.
+
+
+## 2026-10-02 — tiếp tục full-history, ngân sách mới 30 GB
+
+Trạng thái vẫn **in progress**, chưa có full export/dataset và chưa công nhận acceptance.
+Ngân sách operator mới là **30,000,000,000 bytes** cho scoped data
+(PostgreSQL PGDATA trên C + archive/export/dataset trên D); dataset vẫn tối đa 25 GiB.
+Không đặt reserve 8 GiB. Theo dõi cả C và D; source download có admission headroom
+cho một archive đang chạy. Trước materialization, effective dataset cap được lấy
+bằng min(25 GiB, phần ngân sách tổng còn lại), ghi rõ trong config/manifest;
+nếu không đủ thì fail, không rút lịch sử/horizon hay tự thêm gap simulation.
+
+Source run freeze từ 2020/onboarding đến **2026-09-28T00:00:00Z**, theo daily
+publication frontier lúc bắt đầu. Không gọi một-day smoke là full acceptance.
+
+- Runtime confirmed: training_v1, scratch_max_bytes=30000000000; không collect raw aggTrade.
+- Final-review fixes committed: 6609564; PredictEngine 193 passed, Ruff/mypy 39 files pass.
+  Labels chỉ lấy closed candle 1m, không lấy statistics; feature vẫn point-in-time.
+  Đã sửa future-gap/clipping leakage, multi-target shard ordering, source byte
+  integrity, sparse seed availability, ENOSPC cleanup/bounded row groups và preflight double count.
+- Historian fixes committed: 08d68a5; 845 passed / 184 skipped / 8 deselected,
+  Ruff pass, mypy 110 files pass. Không gọi skipped DB/e2e là đã verify.
+  Recompute không giữ toàn bộ historical writes trong RAM; archive replay bỏ tải
+  thừa chỉ khi checksum không đổi và toàn bộ retained PT1M trade namespaces còn nguyên.
+  Checksum đổi/thiếu minutes vẫn phải xử lý lại.
+- Image deployed: sha256:9db9b0f984084f924847f53def8877a261bafa55568ad5ac048ad6b5d011e2be.
+  App đã restart có kiểm soát; recover 3 orphan claims bằng repository khi tất cả
+  workers app dừng, không xóa source rows/checkpoints. Compact job resume từ ledger.
+- Snapshot 2026-10-01T18:59Z: candle BTC 2,420,788; ETH 2,390,148; SOL 2,043,088.
+  Cold endpoints BTC/SOL 2024-07-31, ETH 2024-07-10 (endpoint không chứng minh
+  gap-free coverage). Không có unresolved candle gaps được ghi ở snapshot này.
+  Scoped data 4,036,411,835 bytes; C free 22,286,237,696; D free 42,285,137,920.
+  Raw market_trades count đã verify bằng 0.
+
+Finite operator job: ops-full-acceptance.py trong workspace của plan,
+PID hiện tại **38900**, state full-acceptance-state.json, stdout/stderr
+full-acceptance.log / full-acceptance.stderr.log. State hiện tại waiting_for_full_sources.
+Job kiểm tra completed archive intervals và final PT1M; khi đủ mới request
+training_full_v1 export thật, dừng ingestion sau export completed rồi chạy CLI,
+verify checksums/counts/lineage/horizons/size. Khi thành công mới dọn đúng các
+aggTrade ZIP/partial trong scratch; giữ compact data/dataset/manifest.
+Job failure hoặc storage pressure không phải acceptance; job dừng ingestion
+và để evidence cho operator. Máy/Docker cần tiếp tục chạy để job tiến triển.
+
+Một lần thử rerun smoke source cũ trả historian_export_root_invalid: directory
+6fd39b06-c161-4038-ba52-9a336e9fee32 không còn tại D ở snapshot này.
+Chưa xác định ai/cơ chế nào đã dọn; không suy diễn là automatic expiry.
+Dataset smoke cũ còn giữ để audit, không phải dataset full mới.
