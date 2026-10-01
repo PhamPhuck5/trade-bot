@@ -33,7 +33,7 @@ from historian.domain.errors import (
     ValidationError,
 )
 from historian.domain.market import FeedType, MarketType
-from historian.domain.query import QueryCoverageState, SeriesQuery
+from historian.domain.query import CandleQuery, QueryCoverageState, SeriesQuery
 from historian.mcp.context import BuildInfo, MCPApplicationContext
 from historian.mcp.server import create_mcp
 from historian.mcp.tools.market import _execute_query
@@ -329,7 +329,34 @@ class _ParityService:
         return await self._call("get_trades", query)
 
     async def get_candles(self, query: object) -> PublicPage:  # type: ignore[type-arg]
-        return await self._call("get_candles", query)
+        assert isinstance(query, CandleQuery)
+        page = await self._call("get_candles", query)
+        record = page.data[0]
+        assert isinstance(record, PublicCandleRecord)
+        derived = query.interval_seconds in (300, 900)
+        return page.model_copy(
+            update={
+                "data": (
+                    record.model_copy(
+                        update={
+                            "interval_seconds": query.interval_seconds,
+                            "close_time": record.open_time
+                            + timedelta(seconds=query.interval_seconds),
+                            "source": "derived_1m" if derived else record.source,
+                        }
+                    ),
+                ),
+                "meta": page.meta.model_copy(
+                    update={
+                        "source_semantics": {
+                            "membership_timestamp": "open_time",
+                            "interval_seconds": query.interval_seconds,
+                            "source": "derived_1m" if derived else "stored_1m",
+                        }
+                    }
+                ),
+            }
+        )
 
     async def get_funding_history(self, query: object) -> PublicPage:  # type: ignore[type-arg]
         return await self._call("get_funding_history", query)
@@ -409,6 +436,32 @@ PARITY_CASES = (
         },
     ),
     (
+        "get_candles",
+        "/v1/candles?exchange=binance&market_type=spot&symbol=BTCUSDT"
+        "&interval_seconds=300&start=2026-09-27T00:00:00Z&end=2026-09-28T00:00:00Z",
+        {
+            "exchange": "binance",
+            "market_type": "spot",
+            "symbol": "BTCUSDT",
+            "interval_seconds": 300,
+            "start": "2026-09-27T00:00:00Z",
+            "end": "2026-09-28T00:00:00Z",
+        },
+    ),
+    (
+        "get_candles",
+        "/v1/candles?exchange=binance&market_type=spot&symbol=BTCUSDT"
+        "&interval_seconds=900&start=2026-09-27T00:00:00Z&end=2026-09-28T00:00:00Z",
+        {
+            "exchange": "binance",
+            "market_type": "spot",
+            "symbol": "BTCUSDT",
+            "interval_seconds": 900,
+            "start": "2026-09-27T00:00:00Z",
+            "end": "2026-09-28T00:00:00Z",
+        },
+    ),
+    (
         "get_funding_history",
         "/v1/funding?exchange=binance&market_type=spot&symbol=BTCUSDT"
         "&start=2026-09-27T00:00:00Z&end=2026-09-28T00:00:00Z",
@@ -472,7 +525,7 @@ def _error_payload_from_tool(result: object) -> dict[str, object]:
 
 
 @pytest.mark.asyncio
-async def test_all_nine_rest_mcp_success_pairs_have_identical_public_payloads() -> None:
+async def test_all_rest_mcp_success_pairs_have_identical_public_payloads() -> None:
     service = _ParityService()
     readiness = ReadinessRegistry(recovery_stable_seconds=0)
     app = create_app(

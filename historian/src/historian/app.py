@@ -48,10 +48,13 @@ from historian.repositories.exports import ExportRepository
 from historian.repositories.gaps import GapRepository
 from historian.repositories.instruments import MetadataRepository
 from historian.repositories.queries import QueryRepository
+from historian.repositories.static_cutoffs import StaticCutoffRepository
 from historian.repositories.statistics import StatisticsRepository
 from historian.repositories.trades import TradeBatchWriter, TradeRepository
 from historian.runtime.bindings import ResolvedBindingCatalog
-from historian.runtime.models import WorkerHealthSnapshot
+from historian.runtime.data_health import default_lifecycle_health
+from historian.runtime.models import LifecycleHealthSnapshot, WorkerHealthSnapshot
+from historian.runtime.policy import RuntimePolicy, project_live_provider_configuration
 from historian.runtime.providers import ProviderConfiguration, ProviderRegistry
 from historian.runtime.readiness import ReadinessRegistry
 from historian.runtime.supervisor import Supervisor
@@ -60,6 +63,7 @@ from historian.services.cursors import CursorCodec
 from historian.services.exports import TrainingExportService
 from historian.services.metadata import MetadataService, MetadataSource
 from historian.services.queries import MarketDataService, MarketQueryService
+from historian.services.static_cutoffs import StaticCutoffService
 
 PipelineRegistryFactory = Callable[[Database], FeedPipelineRegistry]
 MetadataSourcesFactory = Callable[[ProviderConfiguration], Mapping[str, MetadataSource]]
@@ -129,6 +133,7 @@ def create_app(
         raise ValueError("provider_registry_and_composition_are_mutually_exclusive")
     require_provider_composition = provider_registry is None and provider_composition is None
     resolved_settings = settings or get_settings()
+    runtime_policy = RuntimePolicy.for_profile(resolved_settings.runtime_profile)
     registry = provider_registry or ProviderRegistry()
     readiness = ReadinessRegistry(
         recovery_stable_seconds=resolved_settings.readiness_recovery_stable_seconds
@@ -140,14 +145,24 @@ def create_app(
         database: Database, configuration: ProviderConfiguration
     ) -> ProviderRegistry:
         nonlocal default_runtime
-        default_runtime = Phase6TradeRuntime(database, configuration, resolved_settings, readiness)
+        default_runtime = Phase6TradeRuntime(
+            database,
+            configuration,
+            resolved_settings,
+            readiness,
+            runtime_policy,
+        )
         return default_runtime.provider_registry()
 
     def default_background_jobs(
         database: Database, configuration: ProviderConfiguration, health: ReadinessRegistry
     ) -> tuple[BackgroundJob, ...]:
         runtime = default_runtime or Phase6TradeRuntime(
-            database, configuration, resolved_settings, health
+            database,
+            configuration,
+            resolved_settings,
+            health,
+            runtime_policy,
         )
         return runtime.background_jobs()
 
@@ -170,7 +185,7 @@ def create_app(
             max_response_bytes=resolved_settings.query_max_response_bytes,
         )
     capabilities = ExportCapabilities(
-        candle_intervals_seconds=resolved_settings.query_candle_intervals_seconds,
+        candle_intervals_seconds=resolved_settings.export_candle_intervals_seconds,
         open_interest_resolutions_seconds=(
             resolved_settings.query_open_interest_resolutions_seconds
         ),
@@ -181,6 +196,7 @@ def create_app(
     publication = ExportPublication(resolved_settings.export_dir)
     export_runtime_enabled = export_service is None
     if export_service is None:
+        cutoff_clock = runtime_clock or (lambda: datetime.now(UTC))
         export_service = TrainingExportService(
             jobs=ExportRepository(
                 application_database,
@@ -192,6 +208,12 @@ def create_app(
             pool=application_database,
             publication=publication,
             capabilities=capabilities,
+            profile_settings=resolved_settings,
+            static_cutoffs=StaticCutoffService(
+                StaticCutoffRepository(application_database),
+                resolved_settings.static_policy,
+                clock=cutoff_clock,
+            ),
         )
     selected_background_jobs = background_jobs_factory or default_background_jobs
 
@@ -274,6 +296,9 @@ def create_app(
             settings=resolved_settings,
             provider_registry=registry,
             provider_composition=provider_composition,
+            provider_configuration_projection=lambda configuration: (
+                project_live_provider_configuration(configuration, runtime_policy)
+            ),
             require_provider_composition=require_provider_composition,
             runtime_contexts=runtime_contexts,
             mounted_mcp=mounted_mcp,
@@ -283,6 +308,7 @@ def create_app(
         ),
     )
     app.state.settings = resolved_settings
+    app.state.runtime_policy = runtime_policy
     app.state.readiness = readiness
     application_database.bind(app)
     app.state.market_data_service = market_data_service
@@ -298,7 +324,20 @@ def create_app(
             else WorkerHealthSnapshot()
         )
 
-    app.include_router(create_health_router(readiness, worker_health))
+    def lifecycle_health() -> LifecycleHealthSnapshot:
+        if default_runtime is not None:
+            return default_runtime.lifecycle_health_snapshot()
+        return default_lifecycle_health(
+            resolved_settings.runtime_profile,
+            raw_trade_collector=(
+                "enabled"
+                if runtime_policy.collect_live_agg_trade
+                else "intentionally_disabled"
+            ),
+            policy=resolved_settings.static_policy,
+        )
+
+    app.include_router(create_health_router(readiness, worker_health, lifecycle_health))
     app.include_router(create_v1_router())
     mount_mcp(app, mounted_mcp)
     app.state.mcp = mounted_mcp

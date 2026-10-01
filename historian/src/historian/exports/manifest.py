@@ -1,4 +1,4 @@
-"""Canonical manifest construction and version-one codec."""
+"""Canonical manifest construction and versioned codec."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def build_manifest(**values: object) -> ExportManifest:
 
 
 def encode_manifest(manifest: ExportManifest) -> bytes:
-    if manifest.version != 1:
+    if manifest.version not in (1, 2) or (manifest.version == 1) != (manifest.lifecycle is None):
         raise DataInvariantError()
     return canonical_json_dumps(manifest).encode("utf-8")
 
@@ -38,11 +38,17 @@ def decode_manifest(value: object) -> ExportManifest:
         else:
             raise TypeError
         manifest = _ADAPTER.validate_python(document)
-        if manifest.version != 1 or any(
+        if (
+            manifest.version not in (1, 2)
+            or (manifest.version == 1) != (manifest.lifecycle is None)
+            or manifest.request.version != manifest.version
+            or manifest.request.lifecycle != manifest.lifecycle
+            or any(
             artifact.relative_path.startswith(("/", "\\"))
             or ".." in artifact.relative_path.split("/")
             or len(artifact.sha256) != 64
             for artifact in manifest.artifacts
+            )
         ):
             raise ValueError
         return manifest

@@ -1,11 +1,13 @@
-"""Phase 08 query capability configuration."""
+"""Query and export capability configuration."""
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
 from historian.config import Settings
+from historian.domain.lifecycle import RuntimeProfile
 from historian.domain.statistics import DurationCode
 
 
@@ -32,10 +34,24 @@ def test_query_capabilities_defaults_are_locked() -> None:
         actual.query_max_response_bytes,
         actual.cursor_max_bytes,
     ) == (100, 8_388_608, 2048)
-    assert actual.query_candle_intervals_seconds == frozenset({60})
+    assert actual.runtime_profile is RuntimeProfile.NORMAL
+    assert actual.query_candle_intervals_seconds == frozenset({60, 300, 900})
+    assert actual.export_candle_intervals_seconds == frozenset({60})
     assert actual.query_open_interest_resolutions_seconds == frozenset({60, 300})
     assert actual.query_statistics_durations == frozenset(DurationCode)
     assert actual.query_statistics_schema_versions == frozenset({1})
+    assert actual.static_policy.candle_delay == timedelta(0)
+    assert actual.static_policy.funding_delay == timedelta(0)
+    assert actual.static_policy.open_interest_delay == timedelta(0)
+    assert actual.static_policy.statistics_delay == timedelta(0)
+    assert actual.static_policy.daily_archive_grace == timedelta(hours=72)
+    assert actual.static_policy.monthly_archive_grace == timedelta(days=10)
+    assert actual.training_export_start == datetime(2020, 1, 1, tzinfo=UTC)
+    assert actual.training_export_instruments == (
+        "binance:usd_m_perpetual:BTCUSDT",
+        "binance:usd_m_perpetual:ETHUSDT",
+        "binance:usd_m_perpetual:SOLUSDT",
+    )
 
 
 @pytest.mark.parametrize(
@@ -43,7 +59,9 @@ def test_query_capabilities_defaults_are_locked() -> None:
     [
         ("query_candle_intervals_seconds", []),
         ("query_candle_intervals_seconds", [0]),
-        ("query_candle_intervals_seconds", [300]),
+        ("query_candle_intervals_seconds", [120]),
+        ("export_candle_intervals_seconds", []),
+        ("export_candle_intervals_seconds", [300]),
         ("query_open_interest_resolutions_seconds", []),
         ("query_open_interest_resolutions_seconds", [-1]),
         ("query_open_interest_resolutions_seconds", [900]),
@@ -75,6 +93,45 @@ def test_query_capabilities_accept_subsets_from_json_environment(
     actual = Settings()  # type: ignore[call-arg]
     assert actual.query_open_interest_resolutions_seconds == frozenset({300})
     assert actual.query_statistics_durations == frozenset({DurationCode.PT1M, DurationCode.P1D})
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "candle_static_delay_seconds",
+        "funding_static_delay_seconds",
+        "open_interest_static_delay_seconds",
+        "statistics_static_delay_seconds",
+    ],
+)
+def test_static_delays_reject_negative_values(field: str) -> None:
+    with pytest.raises(ValidationError):
+        settings(**{field: -1})
+
+
+@pytest.mark.parametrize(
+    "instruments",
+    [
+        (),
+        ("BTCUSDT",),
+        ("binance:usd_m_perpetual:",),
+        ("binance:usd_m_perpetual:btcusdt",),
+        (
+            "binance:usd_m_perpetual:BTCUSDT",
+            "binance:usd_m_perpetual:BTCUSDT",
+        ),
+    ],
+)
+def test_training_profile_rejects_malformed_or_duplicate_instruments(
+    instruments: tuple[str, ...],
+) -> None:
+    with pytest.raises(ValidationError):
+        settings(training_export_instruments=instruments)
+
+
+def test_training_export_start_must_be_timezone_aware() -> None:
+    with pytest.raises(ValidationError):
+        settings(training_export_start=datetime(2020, 1, 1))
 
 
 @pytest.mark.parametrize(

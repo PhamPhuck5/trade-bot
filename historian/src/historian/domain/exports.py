@@ -20,6 +20,7 @@ from historian.domain.errors import (
     UnsupportedSchemaVersionError,
     ValidationError,
 )
+from historian.domain.lifecycle import DataLifecycleState, SelectionStaticCutoff
 from historian.domain.market import MarketType
 from historian.domain.query import InstrumentRecord, JsonValue, MarketKey, QueryGap
 from historian.domain.statistics import DurationCode
@@ -76,12 +77,33 @@ class TrainingSplit:
 
 
 @dataclass(frozen=True, slots=True)
+class StaticPolicySnapshot:
+    candle_delay_seconds: int
+    funding_delay_seconds: int
+    open_interest_delay_seconds: int
+    statistics_delay_seconds: int
+    daily_archive_grace_seconds: int
+    monthly_archive_grace_seconds: int
+
+
+@dataclass(frozen=True, slots=True)
+class ExportLifecycleRequest:
+    profile_name: Literal["training_full_v1"]
+    profile_version: Literal[1]
+    evaluation_time: datetime
+    common_static_end: datetime
+    selection_static_cutoffs: tuple[SelectionStaticCutoff, ...]
+    static_policy: StaticPolicySnapshot
+
+
+@dataclass(frozen=True, slots=True)
 class TrainingExportRequest:
-    version: Literal[1]
+    version: Literal[1, 2]
     start: datetime
     end: datetime
     selections: tuple[ExportSelection, ...]
     splits: tuple[TrainingSplit, ...] = ()
+    lifecycle: ExportLifecycleRequest | None = None
 
 
 class ExportStatus(StrEnum):
@@ -200,7 +222,7 @@ class ExportSourceSemantics:
 
 @dataclass(frozen=True, slots=True)
 class ManifestSummary:
-    version: Literal[1]
+    version: Literal[1, 2]
     snapshot_started_at: datetime
     source_cutoff: datetime
     selection_count: int
@@ -211,7 +233,7 @@ class ManifestSummary:
 
 @dataclass(frozen=True, slots=True)
 class ExportManifest:
-    version: Literal[1]
+    version: Literal[1, 2]
     export_id: UUID
     request: TrainingExportRequest
     snapshot_started_at: datetime
@@ -223,13 +245,16 @@ class ExportManifest:
     splits: tuple[TrainingSplit, ...]
     selections: tuple[SelectionExportSummary, ...]
     artifacts: tuple[StagedArtifact, ...]
+    lifecycle: ExportLifecycleRequest | None = None
 
 
 def validate_export_request(
     request: TrainingExportRequest, capabilities: ExportCapabilities
 ) -> TrainingExportRequest:
-    if not isinstance(request, TrainingExportRequest) or request.version != 1:
+    if not isinstance(request, TrainingExportRequest) or request.version not in (1, 2):
         raise ValidationError({"reason": "export_request_version_invalid"})
+    if (request.version == 1) != (request.lifecycle is None):
+        raise ValidationError({"reason": "export_request_lifecycle_invalid"})
     start, end = _utc(request.start), _utc(request.end)
     if start >= end:
         raise ValidationError({"reason": "export_range_invalid"})
@@ -243,6 +268,8 @@ def validate_export_request(
         raise ValidationError({"reason": "export_selection_duplicate"})
     for selection in request.selections:
         _validate_selection(selection, capabilities)
+    if request.lifecycle is not None:
+        _validate_lifecycle(request.lifecycle, end)
     _validate_splits(request)
     return request
 
@@ -251,18 +278,25 @@ def parse_export_request(value: object, capabilities: ExportCapabilities) -> Tra
     try:
         document = _object(value)
         _exact_keys(
-            document, required={"version", "start", "end", "selections"}, optional={"splits"}
+            document,
+            required={"version", "start", "end", "selections"},
+            optional={"splits", "lifecycle"},
         )
         selection_values = document["selections"]
         split_values = document.get("splits", [])
         if not isinstance(selection_values, list) or not isinstance(split_values, list):
             raise ValueError
         request = TrainingExportRequest(
-            version=_literal_one(document["version"]),
+            version=_literal_version(document["version"]),
             start=_parse_time(document["start"]),
             end=_parse_time(document["end"]),
             selections=tuple(_parse_selection(item) for item in selection_values),
             splits=tuple(_parse_split(item) for item in split_values),
+            lifecycle=(
+                None
+                if document.get("lifecycle") is None
+                else _parse_lifecycle(document["lifecycle"])
+            ),
         )
         return validate_export_request(request, capabilities)
     except ValidationError:
@@ -381,6 +415,31 @@ def _validate_splits(request: TrainingExportRequest) -> None:
         raise ValidationError({"reason": "export_splits_not_contiguous"})
 
 
+def _validate_lifecycle(lifecycle: ExportLifecycleRequest, request_end: datetime) -> None:
+    if lifecycle.profile_name != "training_full_v1" or lifecycle.profile_version != 1:
+        raise ValidationError({"reason": "export_lifecycle_profile_invalid"})
+    evaluation = _utc(lifecycle.evaluation_time)
+    common_end = _utc(lifecycle.common_static_end)
+    if request_end > common_end or common_end > evaluation:
+        raise ValidationError({"reason": "export_lifecycle_range_invalid"})
+    values = tuple(
+        getattr(lifecycle.static_policy, field.name)
+        for field in fields(lifecycle.static_policy)
+    )
+    if any(type(value) is not int or value < 0 for value in values):
+        raise ValidationError({"reason": "export_lifecycle_policy_invalid"})
+    keys: list[str] = []
+    for item in lifecycle.selection_static_cutoffs:
+        if not item.selection_key or type(item.constrains_common_end) is not bool:
+            raise ValidationError({"reason": "export_lifecycle_selection_invalid"})
+        _utc(item.static_end)
+        if not isinstance(item.state, DataLifecycleState):
+            raise ValidationError({"reason": "export_lifecycle_selection_invalid"})
+        keys.append(item.selection_key)
+    if len(keys) != len(set(keys)):
+        raise ValidationError({"reason": "export_lifecycle_selection_duplicate"})
+
+
 def _validate_progress(progress: ExportProgress) -> None:
     counts = (
         progress.selections_total,
@@ -439,6 +498,63 @@ def _parse_split(value: object) -> TrainingSplit:
     )
 
 
+def _parse_lifecycle(value: object) -> ExportLifecycleRequest:
+    document = _object(value)
+    _exact_keys(
+        document,
+        required={
+            "profile_name",
+            "profile_version",
+            "evaluation_time",
+            "common_static_end",
+            "selection_static_cutoffs",
+            "static_policy",
+        },
+    )
+    cutoff_values = document["selection_static_cutoffs"]
+    if not isinstance(cutoff_values, list):
+        raise ValueError
+    return ExportLifecycleRequest(
+        profile_name=_profile_name(document["profile_name"]),
+        profile_version=_literal_one(document["profile_version"]),
+        evaluation_time=_parse_time(document["evaluation_time"]),
+        common_static_end=_parse_time(document["common_static_end"]),
+        selection_static_cutoffs=tuple(_parse_selection_cutoff(item) for item in cutoff_values),
+        static_policy=_parse_static_policy(document["static_policy"]),
+    )
+
+
+def _parse_selection_cutoff(value: object) -> SelectionStaticCutoff:
+    document = _object(value)
+    _exact_keys(
+        document,
+        required={"selection_key", "static_end", "constrains_common_end", "state"},
+    )
+    constrains = document["constrains_common_end"]
+    if type(constrains) is not bool:
+        raise ValueError
+    return SelectionStaticCutoff(
+        _string(document["selection_key"]),
+        _parse_time(document["static_end"]),
+        constrains,
+        DataLifecycleState(_string(document["state"])),
+    )
+
+
+def _parse_static_policy(value: object) -> StaticPolicySnapshot:
+    document = _object(value)
+    names = {
+        "candle_delay_seconds",
+        "funding_delay_seconds",
+        "open_interest_delay_seconds",
+        "statistics_delay_seconds",
+        "daily_archive_grace_seconds",
+        "monthly_archive_grace_seconds",
+    }
+    _exact_keys(document, required=names)
+    return StaticPolicySnapshot(**{name: _integer(document[name]) for name in names})
+
+
 def _parse_market_key(value: object) -> MarketKey:
     document = _object(value)
     _exact_keys(document, required={"exchange", "market_type", "symbol"})
@@ -482,6 +598,18 @@ def _literal_one(value: object) -> Literal[1]:
     return 1
 
 
+def _literal_version(value: object) -> Literal[1, 2]:
+    if type(value) is not int or value not in (1, 2):
+        raise ValueError
+    return cast(Literal[1, 2], value)
+
+
+def _profile_name(value: object) -> Literal["training_full_v1"]:
+    if value != "training_full_v1":
+        raise ValueError
+    return "training_full_v1"
+
+
 def _integer(value: object) -> int:
     if type(value) is not int:
         raise ValueError
@@ -522,6 +650,26 @@ def _canonical_value(value: object) -> object:
         return str(value)
     if isinstance(value, Enum):
         return value.value
+    if isinstance(value, TrainingExportRequest):
+        result = {
+            "version": value.version,
+            "start": _canonical_value(value.start),
+            "end": _canonical_value(value.end),
+            "selections": _canonical_value(value.selections),
+            "splits": _canonical_value(value.splits),
+        }
+        if value.lifecycle is not None:
+            result["lifecycle"] = _canonical_value(value.lifecycle)
+        return result
+    if isinstance(value, ExportManifest):
+        result = {
+            field.name: _canonical_value(getattr(value, field.name))
+            for field in fields(value)
+            if field.name != "lifecycle"
+        }
+        if value.lifecycle is not None:
+            result["lifecycle"] = _canonical_value(value.lifecycle)
+        return result
     if is_dataclass(value) and not isinstance(value, type):
         return {field.name: _canonical_value(getattr(value, field.name)) for field in fields(value)}
     if isinstance(value, Mapping):

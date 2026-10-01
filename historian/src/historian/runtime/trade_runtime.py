@@ -7,16 +7,18 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import httpx
 from websockets.asyncio.client import connect
 
 from historian.config import Settings
 from historian.db.pool import Database
+from historian.domain.errors import RangeNotFinalizedError
+from historian.domain.export_profiles import training_full_v1_selections
 from historian.domain.market import FeedType, InstrumentSnapshot, MarketType
 from historian.domain.statistics import DurationCode, bucket_for
-from historian.exchanges.binance.adapter import BinanceAdapter, register_binance
+from historian.exchanges.binance.adapter import BinanceAdapter
 from historian.exchanges.binance.archive.catalog import ArchiveObject, BinanceArchiveCatalog
 from historian.exchanges.binance.archive.download import (
     ArchiveDownloader,
@@ -58,10 +60,16 @@ from historian.repositories.funding import FundingBatchWriter, FundingRepository
 from historian.repositories.gaps import GapRepository
 from historian.repositories.instruments import MetadataRepository
 from historian.repositories.open_interest import OpenInterestBatchWriter, OpenInterestRepository
+from historian.repositories.static_cutoffs import StaticCutoffRepository
 from historian.repositories.statistics import StatisticsRepository
 from historian.repositories.trades import TradeBatchWriter, TradeRepository
-from historian.runtime.data_health import safe_code
-from historian.runtime.models import RedactedCredentials
+from historian.runtime.data_health import (
+    default_lifecycle_health,
+    project_lifecycle_health,
+    safe_code,
+)
+from historian.runtime.models import LifecycleHealthSnapshot, RedactedCredentials
+from historian.runtime.policy import RuntimePolicy, project_live_provider_configuration
 from historian.runtime.providers import (
     ProviderConfiguration,
     ProviderRegistry,
@@ -69,6 +77,7 @@ from historian.runtime.providers import (
 )
 from historian.runtime.readiness import ReadinessRegistry
 from historian.services.metadata import MetadataService
+from historian.services.static_cutoffs import StaticCutoffService
 from historian.statistics.retention import StatisticsRetentionPolicy
 
 logger = logging.getLogger(__name__)
@@ -213,11 +222,27 @@ class Phase6TradeRuntime:
         configuration: ProviderConfiguration,
         settings: Settings,
         readiness: ReadinessRegistry,
+        policy: RuntimePolicy | None = None,
+        static_cutoffs: StaticCutoffService | None = None,
     ) -> None:
         self.database = database
         self.configuration = configuration
         self.settings = settings
         self.readiness = readiness
+        self.policy = policy or RuntimePolicy.for_profile(settings.runtime_profile)
+        self.static_cutoffs = static_cutoffs or StaticCutoffService(
+            StaticCutoffRepository(database), settings.static_policy, clock=now
+        )
+        self._training_profile_selections = training_full_v1_selections(settings)
+        raw_trade_collector: Literal["enabled", "intentionally_disabled"] = (
+            "enabled" if self.policy.collect_live_agg_trade else "intentionally_disabled"
+        )
+        self._lifecycle_health = default_lifecycle_health(
+            settings.runtime_profile,
+            raw_trade_collector=raw_trade_collector,
+            policy=settings.static_policy,
+        )
+        self.live_configuration = project_live_provider_configuration(configuration, self.policy)
         self.specs = {
             spec.id: spec
             for spec in configuration.providers
@@ -292,14 +317,16 @@ class Phase6TradeRuntime:
         if any(spec.enabled and spec.adapter != "binance" for spec in self.configuration.providers):
             raise ProviderConfigError("provider_composition_required")
         registry = ProviderRegistry()
-        register_binance(
-            registry,
-            BinanceAdapter(
-                metadata=self.metadata,
-                rest_factory=rest_factory,
-                live_factory=live_factory,
-                pipelines=self.pipelines,
-            ),
+        adapter = BinanceAdapter(
+            metadata=self.metadata,
+            rest_factory=rest_factory,
+            live_factory=live_factory,
+            pipelines=self.pipelines,
+        )
+        live_specs = {spec.id: spec for spec in self.live_configuration.providers}
+        registry.register(
+            adapter.name,
+            lambda spec, credentials: adapter.build_runtime(live_specs[spec.id], credentials),
         )
         return registry
 
@@ -318,6 +345,7 @@ class Phase6TradeRuntime:
             data_type
             for data_type, feed_name in (("aggTrades", "agg_trade"), ("klines", "candle"))
             if feed_name in enabled
+            and (data_type != "aggTrades" or self.policy.process_agg_trade_archive)
         )
 
     @asynccontextmanager
@@ -609,17 +637,36 @@ class Phase6TradeRuntime:
                 "eol_pending_rows": expired,
             }
         )
+        await self.refresh_lifecycle_health()
         await self.readiness.evaluate(now())
+
+    async def refresh_lifecycle_health(self) -> None:
+        raw_trade_collector: Literal["enabled", "intentionally_disabled"] = (
+            "enabled" if self.policy.collect_live_agg_trade else "intentionally_disabled"
+        )
+        try:
+            snapshot = await self.static_cutoffs.resolve(self._training_profile_selections)
+        except RangeNotFinalizedError:
+            self._lifecycle_health = default_lifecycle_health(
+                self.settings.runtime_profile,
+                raw_trade_collector=raw_trade_collector,
+                static_cutoff_status="unavailable",
+                policy=self.settings.static_policy,
+            )
+            return
+        self._lifecycle_health = project_lifecycle_health(
+            self.settings.runtime_profile,
+            snapshot,
+            raw_trade_collector=raw_trade_collector,
+            policy=self.settings.static_policy,
+        )
+
+    def lifecycle_health_snapshot(self) -> LifecycleHealthSnapshot:
+        return self._lifecycle_health
 
     def background_jobs(self) -> tuple[Job, ...]:
         if not self.specs:
             return ()
-        raw = RawTradeRetentionWorker(
-            self.database,
-            self.trades,
-            raw_trade_retention_days=self.settings.raw_trade_retention_days,
-            health=self.readiness,
-        )
         eol = StatisticsEolWorker(
             self.database,
             self.statistics,
@@ -627,19 +674,28 @@ class Phase6TradeRuntime:
             batch_size=self.settings.statistics_retention_batch_rows,
         )
 
-        async def raw_once() -> None:
-            await self.readiness.clear_degradation("raw_retention_blocked")
-            await raw.run_once(now())
-
         async def eol_once() -> None:
             await eol.run_once(now())
 
-        return (
+        jobs: list[Job] = [
             ("archive-plan", self.plan_archives, 60),
             ("archive", self.run_archive, 5),
             ("reconciliation", self.reconcile, 60),
-            ("raw-retention", raw_once, 60),
             ("statistics-eol", eol_once, self.settings.statistics_retention_interval_seconds),
             ("data-health", self.refresh_health, 1),
             ("metadata", self.refresh_metadata, 3600),
-        )
+        ]
+        if self.policy.run_raw_trade_retention:
+            raw = RawTradeRetentionWorker(
+                self.database,
+                self.trades,
+                raw_trade_retention_days=self.settings.raw_trade_retention_days,
+                health=self.readiness,
+            )
+
+            async def raw_once() -> None:
+                await self.readiness.clear_degradation("raw_retention_blocked")
+                await raw.run_once(now())
+
+            jobs.insert(3, ("raw-retention", raw_once, 60))
+        return tuple(jobs)

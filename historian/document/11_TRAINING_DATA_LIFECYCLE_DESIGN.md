@@ -292,6 +292,8 @@ Data health phải hiển thị riêng:
 
 - active runtime profile;
 - latest static cutoff theo required selection và common static cutoff;
+- trạng thái cutoff `pending|current|unavailable`; refresh thất bại phải xóa snapshot cũ và phát
+  aggregate issue `static_cutoff_unavailable`, không quảng bá cutoff stale như còn current;
 - archive grace/finality lag;
 - training export profile expansion/status;
 - raw trade collector intentionally disabled, không báo nó như worker failure;

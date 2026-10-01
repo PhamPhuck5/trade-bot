@@ -156,12 +156,24 @@ async def test_data_health_has_exact_aggregate_schema_and_recursive_privacy() ->
             {"code": "historical_gap_unresolved", "count": 2},
             {"code": "optional_stream_failed", "count": 1},
         ],
-        "storage": {
-            "archive_disk_pressure": False,
-            "export_disk_pressure": False,
-            "abandoned_export_directories": 0,
-        },
-    }
+            "storage": {
+                "archive_disk_pressure": False,
+                "export_disk_pressure": False,
+                "abandoned_export_directories": 0,
+            },
+            "lifecycle": {
+                "runtime_profile": "normal",
+                "training_export_profile": "training_full_v1",
+                "raw_trade_collector": "enabled",
+                "static_cutoff_status": "pending",
+                "evaluation_time": None,
+                "common_static_end": None,
+                "selection_count": 0,
+                "selection_static_cutoffs": [],
+                "daily_archive_grace_seconds": 0,
+                "monthly_archive_grace_seconds": 0,
+            },
+        }
     assert_no_denied_keys(body)
     assert "seed-secret" not in response.text
     assert "private-provider" not in response.text

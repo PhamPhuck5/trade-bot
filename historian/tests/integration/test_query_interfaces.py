@@ -317,6 +317,36 @@ class FakeRepository:
             and (include_open or row.is_closed)
         ][:fetch_limit]
 
+    async def read_derived_candles(
+        self,
+        instrument_id: int,
+        start: datetime,
+        end: datetime,
+        cutoff: datetime,
+        after: datetime | None,
+        fetch_limit: int,
+        *,
+        interval_seconds: int,
+        include_open: bool,
+    ) -> list[CandleRecord]:
+        self.series_read_count += 1
+        self.calls.append(
+            (
+                "derived_candles",
+                (instrument_id, start, end, cutoff, after, fetch_limit),
+                {"interval_seconds": interval_seconds, "include_open": include_open},
+            )
+        )
+        return [
+            row
+            for row in self.candles
+            if row.interval_seconds == interval_seconds
+            and start <= row.open_time < end
+            and row.open_time < cutoff
+            and (after is None or row.open_time > after)
+            and (include_open or row.is_closed)
+        ][:fetch_limit]
+
     async def read_funding(
         self,
         instrument_id: int,
@@ -473,7 +503,7 @@ def _service(
         query_max_limit=5000,
         query_max_symbols=100,
         cursor_max_bytes=2048,
-        query_candle_intervals_seconds=frozenset({60}),
+        query_candle_intervals_seconds=frozenset({60, 300, 900}),
         query_open_interest_resolutions_seconds=frozenset({60, 300}),
         query_statistics_durations=frozenset(DurationCode),
         query_statistics_schema_versions=frozenset({1}),
@@ -1043,7 +1073,7 @@ async def test_capability_validation_happens_before_repository_access() -> None:
     assert repository.calls == []
     assert interval.value.details == {
         "interval_seconds": 90,
-        "supported_interval_seconds": "60",
+        "supported_interval_seconds": "60,300,900",
     }
     assert resolution.value.details["supported_resolution_seconds"] == "60,300"
     assert duration.value.details["supported_duration_codes"] == "PT1M"
@@ -1078,6 +1108,44 @@ async def test_exact_series_methods_pass_requested_capabilities_and_semantics() 
         "duration_code": DurationCode.P1W,
         "feature_schema_version": 1,
     }
+
+
+@pytest.mark.asyncio
+async def test_candle_service_dispatches_derived_intervals_and_isolates_cursor() -> None:
+    repository = FakeRepository()
+    repository.candles = [
+        replace(_candle(0), interval_seconds=300, source="derived_1m"),
+        replace(_candle(5), interval_seconds=300, source="derived_1m"),
+    ]
+    service = _service(repository)
+    base = _series(limit=1)
+    derived_query = CandleQuery(base.key, base.time_range, base.page, 300, True)
+
+    first = await service.get_candles(derived_query)
+    await service.get_candles(CandleQuery(base.key, base.time_range, PageSpec(5), 60, False))
+
+    assert first.data[0].source == "derived_1m"
+    assert first.meta.source_semantics["source"] == "derived_1m"
+    assert first.meta.source_semantics["derived_from_interval_seconds"] == 60
+    calls = {name: kwargs for name, _, kwargs in repository.calls}
+    assert calls["derived_candles"] == {
+        "interval_seconds": 300,
+        "include_open": True,
+    }
+    assert calls["candles"] == {"interval_seconds": 60, "include_open": False}
+
+    reads = repository.series_read_count
+    with pytest.raises(InvalidCursorError, match="invalid_cursor"):
+        await service.get_candles(
+            CandleQuery(
+                base.key,
+                base.time_range,
+                PageSpec(1, first.meta.next_cursor),
+                900,
+                True,
+            )
+        )
+    assert repository.series_read_count == reads
 
 
 @pytest.mark.asyncio
@@ -1736,6 +1804,7 @@ async def test_rest_discovery_exposes_exact_phase_9_routes_and_models() -> None:
         "/v1/data/freshness": ("GET",),
         "/v1/data/gaps": ("GET",),
         "/v1/datasets/exports": ("POST",),
+        "/v1/datasets/exports/profiles/training-full-v1": ("POST",),
         "/v1/datasets/exports/{export_id}": ("GET",),
         "/v1/datasets/exports/{export_id}/artifacts/{artifact_id}": ("GET",),
         "/v1/datasets/exports/{export_id}/manifest": ("GET",),
@@ -1747,7 +1816,8 @@ async def test_rest_discovery_exposes_exact_phase_9_routes_and_models() -> None:
         "/v1/trades": ("GET",),
     }
     assert all(not path.endswith("/") for path in paths)
-    assert sum(path.startswith("/v1/datasets") for path in schema["paths"]) == 4
+    assert sum(path.startswith("/v1/datasets") for path in schema["paths"]) == 5
+    assert app.state.export_service._capabilities.candle_intervals_seconds == frozenset({60})
     assert "PublicQueryMeta" in schema["components"]["schemas"]
 
 
@@ -2823,7 +2893,7 @@ async def test_phase08_representative_asgi_smoke_is_offline_and_contract_complet
                             "get_market_statistics",
                             {**key_params, "duration_code": "PT1M"},
                         )
-                        assert len(tools.tools) == 13
+                        assert len(tools.tools) == 14
                         assert trade_tool.is_error is False
                         assert statistics_tool.is_error is False
                         assert trade_tool.structured_content["data"][0]["price"] == (

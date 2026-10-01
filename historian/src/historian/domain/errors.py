@@ -132,6 +132,9 @@ class RangeNotFinalizedError(ExportError):
     public_message = "Export range is not finalized"
     retryable = True
     http_status = 409
+    allowed_details = ExportError.allowed_details | frozenset(
+        {"selection_key", "requested_end", "common_static_end"}
+    )
 
 
 class ExportNotFoundError(ExportError):

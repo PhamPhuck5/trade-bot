@@ -8,6 +8,8 @@ import pytest
 from historian.app import create_app
 from historian.config import Settings
 from historian.db.migrations import MigrationError, MigrationRunner
+from historian.domain.lifecycle import RuntimeProfile
+from historian.runtime.models import ProviderSpec, RedactedCredentials
 from historian.runtime.providers import (
     ProviderConfigError,
     ProviderConfiguration,
@@ -165,6 +167,44 @@ async def test_provider_composition_runs_with_lifespan_owned_database() -> None:
             await asyncio.sleep(0)
         assert len(composed_databases) == 1
         assert provider.calls[:2] == ["live_enter", "catch_up"]
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_training_profile_projects_live_feeds_for_custom_composition() -> None:
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    await reset_database(dsn)
+    provider = FakeProvider()
+    built_specs: list[ProviderSpec] = []
+
+    def compose(database: object, configuration: ProviderConfiguration) -> ProviderRegistry:
+        del database
+        assert configuration.providers[0].markets[0].feeds["agg_trade"].enabled is True
+        registry = ProviderRegistry()
+
+        def build(spec: ProviderSpec, _credentials: RedactedCredentials) -> FakeProvider:
+            built_specs.append(spec)
+            return provider
+
+        registry.register("fake", build)
+        return registry
+
+    training_settings = settings(dsn).model_copy(
+        update={"runtime_profile": RuntimeProfile.TRAINING_V1}
+    )
+    app = create_app(settings=training_settings, provider_composition=compose)
+
+    async with app.router.lifespan_context(app):
+        for _ in range(30):
+            if built_specs:
+                break
+            await asyncio.sleep(0)
+
+        assert len(built_specs) == 1
+        built_spec = built_specs[0]
+        assert built_spec.markets[0].feeds["agg_trade"].enabled is False
 
 
 @pytest.mark.database

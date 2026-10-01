@@ -294,3 +294,52 @@ async def test_gap_overlap_cutoff_keyset_query_uses_gap_index(
         )
 
     assert "ix_ingestion_gaps_query" in _index_names(raw_plan)
+
+
+@pytest.mark.database
+async def test_derived_candle_query_uses_bounded_series_index(
+    plan_db: tuple[asyncpg.Connection, int],
+) -> None:
+    connection, instrument_id = plan_db
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(hours=2)
+    cutoff = end - timedelta(minutes=1)
+    captured = _CaptureConnection()
+    repository = QueryRepository(_CapturePool(captured))
+
+    await repository.read_derived_candles(
+        instrument_id,
+        start,
+        end,
+        cutoff,
+        start - timedelta(microseconds=1),
+        101,
+        interval_seconds=300,
+        include_open=False,
+    )
+
+    assert len(captured.calls) == 1
+    query, arguments = captured.calls[0]
+    assert all(
+        fragment in query
+        for fragment in (
+            "instrument_id=$1 AND interval_seconds=60",
+            "open_time >= $2 AND open_time < $3 AND open_time < $4",
+            "date_bin",
+            "bucket_start > $7",
+            "ORDER BY bucket_start ASC",
+            "LIMIT $8",
+        )
+    )
+    assert arguments[-1] == 101
+    async with connection.transaction():
+        await connection.execute("SET LOCAL enable_seqscan=off")
+        raw_plan = await connection.fetchval(
+            f"EXPLAIN (FORMAT JSON) {query}",  # noqa: S608 - captured repository SQL
+            *arguments,
+        )
+    used_indexes = _index_names(raw_plan)
+    assert any(
+        name == "ix_candles_series" or name.endswith("_ix_candles_series")
+        for name in used_indexes
+    )

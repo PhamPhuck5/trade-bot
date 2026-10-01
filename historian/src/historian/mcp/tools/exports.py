@@ -10,6 +10,7 @@ from mcp.types import ToolAnnotations
 from historian.api.schemas.exports import (
     PublicExportStatus,
     PublicTrainingExportRequest,
+    PublicTrainingProfileExportRequest,
     serialize_export_status,
 )
 from historian.mcp.context import MCPApplicationContext
@@ -36,6 +37,17 @@ def register_export_tools(server: MCPServer[object], context: MCPApplicationCont
         """Create a finalized DB snapshot export; preserve gaps and exclude raw aggTrade."""
 
         result = await _execute_query(lambda: service.request_export(request.to_domain()))
+        public = serialize_export_status(result)
+        enforce_response_size(public, context.max_response_bytes)
+        return public
+
+    @server.tool(annotations=CREATE_EXPORT_TOOL, structured_output=True)
+    async def request_training_export_profile(
+        request: PublicTrainingProfileExportRequest,
+    ) -> PublicExportStatus:
+        """Create the canonical static-cutoff training export profile."""
+
+        result = await _execute_query(lambda: service.request_profile_export(request.to_domain()))
         public = serialize_export_status(result)
         enforce_response_size(public, context.max_response_bytes)
         return public

@@ -15,14 +15,17 @@ from historian.domain.errors import DataInvariantError, ExportNotCompletedError
 from historian.domain.exports import (
     CandleExportSelection,
     ExportDataType,
+    ExportLifecycleRequest,
     ExportManifest,
     ExportProgress,
     ExportStage,
     ExportStatus,
     SoftwareVersions,
     StagedArtifact,
+    StaticPolicySnapshot,
     TrainingExportRequest,
 )
+from historian.domain.lifecycle import StaticCutoffSnapshot
 from historian.domain.market import MarketType
 from historian.domain.query import MarketKey
 from historian.repositories.exports import ExportRepository
@@ -68,6 +71,31 @@ def request() -> TrainingExportRequest:
                 60,
             ),
         ),
+    )
+
+
+def request_v2() -> TrainingExportRequest:
+    snapshot = StaticCutoffSnapshot(
+        datetime(2026, 9, 30, 12, 35, tzinfo=UTC),
+        datetime(2026, 9, 27, tzinfo=UTC),
+        (),
+    )
+    lifecycle = ExportLifecycleRequest(
+        "training_full_v1",
+        1,
+        snapshot.evaluation_time,
+        snapshot.common_static_end,
+        snapshot.by_selection,
+        StaticPolicySnapshot(0, 0, 0, 0, 259_200, 864_000),
+    )
+    original = request()
+    return TrainingExportRequest(
+        2,
+        original.start,
+        lifecycle.common_static_end,
+        original.selections,
+        (),
+        lifecycle,
     )
 
 
@@ -127,6 +155,20 @@ async def test_create_read_and_concurrent_claim(
     assert claimed.job.status is ExportStatus.RUNNING
     assert claimed.job.attempt_count == 1
     assert claimed.job.progress.stage is ExportStage.SNAPSHOT
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_create_and_read_version_two_lifecycle_request(
+    export_db: tuple[asyncpg.Pool, ExportRepository],
+) -> None:
+    _, repository = export_db
+
+    created = await repository.create(request_v2())
+    stored = await repository.get(created.id)
+
+    assert stored is not None
+    assert stored.request == request_v2()
 
 
 @pytest.mark.database

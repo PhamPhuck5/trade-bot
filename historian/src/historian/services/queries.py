@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Generic, Literal, TypeVar
+from typing import Generic, Literal, TypeVar, cast
 from uuid import UUID
 
 from historian.config import Settings
@@ -402,6 +402,7 @@ class MarketQueryService:
                     "supported_interval_seconds": _csv_int(supported),
                 }
             )
+        derived = query.interval_seconds in (300, 900)
 
         async def read(
             instrument_id: int,
@@ -411,6 +412,17 @@ class MarketQueryService:
             after: datetime | None,
             fetch_limit: int,
         ) -> Sequence[CandleRecord]:
+            if derived:
+                return await self._repository.read_derived_candles(
+                    instrument_id,
+                    start,
+                    end,
+                    cutoff,
+                    after,
+                    fetch_limit,
+                    interval_seconds=cast(Literal[300, 900], query.interval_seconds),
+                    include_open=query.include_open,
+                )
             return await self._repository.read_candles(
                 instrument_id,
                 start,
@@ -438,10 +450,12 @@ class MarketQueryService:
                     "sort": "open_time_asc",
                 },
                 source_semantics={
-                    "kind": "exchange_candle",
+                    "kind": "derived_candle" if derived else "exchange_candle",
                     "membership_timestamp": "open_time",
                     "interval_seconds": query.interval_seconds,
                     "open_rows_included": query.include_open,
+                    "source": "derived_1m" if derived else "stored_1m",
+                    "derived_from_interval_seconds": 60 if derived else None,
                     "fallback": False,
                     "sort": "open_time_asc",
                 },
