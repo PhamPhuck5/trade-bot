@@ -106,7 +106,7 @@ async def live_factory(
     url = (
         "wss://stream.binance.com:9443"
         if market is MarketType.SPOT
-        else "wss://fstream.binance.com"
+        else "wss://fstream.binance.com/market"
     )
 
     async def connector(streams: tuple[str, ...]) -> WebSocketConnection:
