@@ -1,6 +1,6 @@
 services:
   timescaledb:
-    image: timescale/timescaledb-ha:pg17.10-ts2.29.2-all
+    image: timescale/timescaledb:2.29.2-pg17
     environment:
       POSTGRES_DB: historian
       POSTGRES_USER: historian
@@ -13,9 +13,7 @@ services:
     ports:
       - "${HISTORIAN_DB_PORT:-5432}:5432"
     volumes:
-      - type: bind
-        source: ${AI_PROJECT_DATA_ROOT:?set AI_PROJECT_DATA_ROOT}/historian/postgres
-        target: /home/postgres/pgdata/data
+      - historian-db:/var/lib/postgresql/data
 
   historian:
     build: .
@@ -46,3 +44,6 @@ services:
       - type: bind
         source: ${AI_PROJECT_DATA_ROOT:?set AI_PROJECT_DATA_ROOT}/historian/exports
         target: /data/exports
+
+volumes:
+  historian-db:
