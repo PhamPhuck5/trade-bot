@@ -1,0 +1,54 @@
+{
+  "target_instruments": [
+    {
+      "exchange": "binance",
+      "market_type": "usd_m_perpetual",
+      "symbol": "BTCUSDT"
+    }
+  ],
+  "context_instruments": [
+    {
+      "exchange": "binance",
+      "market_type": "usd_m_perpetual",
+      "symbol": "ETHUSDT"
+    },
+    {
+      "exchange": "binance",
+      "market_type": "usd_m_perpetual",
+      "symbol": "SOLUSDT"
+    }
+  ],
+  "decision_start": null,
+  "decision_end": null,
+  "feature_config": {
+    "version": "market_v1",
+    "return_windows_minutes": [1, 5, 15, 60],
+    "volatility_windows_minutes": [5, 15, 60],
+    "imbalance_windows_minutes": [1, 5, 15],
+    "oi_change_windows_minutes": [5, 15, 60],
+    "context_return_windows_minutes": [5, 15, 60],
+    "context_symbols": ["ETHUSDT", "SOLUSDT"],
+    "full_anchor_age_seconds": 120,
+    "maximum_anchor_age_seconds": 300,
+    "full_core_coverage": 0.95,
+    "degraded_core_coverage": 0.6
+  },
+  "labels": {
+    "version": "label_v1",
+    "decision_policy_version": "feature_as_of_v1",
+    "horizons_minutes": [5, 15, 60],
+    "execution_proxy": "next_minute_vwap_v1",
+    "execution_window_minutes": 1,
+    "minimum_outcome_coverage": 1.0
+  },
+  "costs": {
+    "version": "research_cost_v1",
+    "round_trip_cost_bps": "10",
+    "safety_margin_bps": "5"
+  },
+  "scenarios": [],
+  "scenario_set_version": "gap_scenarios_v1",
+  "shard_kind": "calendar_month",
+  "source_batch_rows": 50000,
+  "max_dataset_bytes": 26843545600
+}
