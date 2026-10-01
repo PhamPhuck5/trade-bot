@@ -80,6 +80,7 @@ class Settings(BaseSettings):
         ),
     )
     archive_hard_max_bytes: PositiveInt = 2_147_483_648
+    archive_scratch_max_bytes: PositiveInt | None = None
     archive_min_free_bytes: Annotated[int, Field(ge=0)] = 536_870_912
     archive_min_free_ratio: Annotated[float, Field(ge=0.0, le=0.5)] = 0.05
     archive_max_parallel_downloads: Literal[1] = 1

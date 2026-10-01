@@ -370,6 +370,7 @@ class Phase6TradeRuntime:
                     self.settings.archive_hard_max_bytes,
                     self.settings.archive_min_free_bytes,
                     self.settings.archive_min_free_ratio,
+                    max_scratch_bytes=self.settings.archive_scratch_max_bytes,
                 ),
             )
             planning_state = ArchiveImportPlanningState(self.database, downloader)

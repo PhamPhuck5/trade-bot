@@ -195,6 +195,40 @@ def test_funding_and_open_interest_keep_authoritative_source_semantics(load_json
     assert (oi.source, oi.source_priority) == ("historical_rest", 20)
 
 
+def test_historical_funding_without_mark_price_keeps_real_rate(utc):
+    payload = decode_rest_funding(
+        {
+            "symbol": "BTCUSDT",
+            "fundingTime": 1577836800000,
+            "fundingRate": "-0.00012359",
+            "markPrice": "",
+            "rateType": "Regular",
+        }
+    )
+    funding = normalize_funding(
+        payload,
+        instrument_id=8,
+        source="funding_rate_rest",
+        received_time=utc("2026-10-01T17:25:00Z"),
+    )
+    assert funding.funding_time == utc("2020-01-01T00:00:00Z")
+    assert funding.funding_rate == Decimal("-0.00012359")
+    assert funding.mark_price is None
+
+
+@pytest.mark.parametrize("mark_price", ["garbage", "0", "-1", " "])
+def test_funding_invalid_nonempty_mark_price_remains_rejected(utc, mark_price):
+    with pytest.raises(SourceContractError):
+        normalize_funding(
+            decode_rest_funding(
+                {"fundingTime": 1577836800000, "fundingRate": "0.0001", "markPrice": mark_price}
+            ),
+            instrument_id=8,
+            source="funding_rate_rest",
+            received_time=utc("2026-10-01T17:25:00Z"),
+        )
+
+
 def test_funding_source_has_deterministic_boundary_priority(load_json, utc):
     assert funding_source_priority("funding_rate_rest") == 20
     record = normalize_funding(

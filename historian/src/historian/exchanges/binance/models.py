@@ -161,7 +161,8 @@ def decode_rest_funding(raw: object) -> BinanceFundingPayload:
             {
                 "funding_time": source["fundingTime"],
                 "funding_rate": source["fundingRate"],
-                "mark_price": source.get("markPrice"),
+                # Historical settlements can omit the price as an empty string.
+                "mark_price": None if source.get("markPrice") == "" else source.get("markPrice"),
                 "index_price": source.get("indexPrice"),
                 "funding_interval_minutes": source.get("fundingIntervalMinutes"),
             }

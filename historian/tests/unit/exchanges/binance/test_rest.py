@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -609,3 +609,44 @@ async def test_usdm_server_time_uses_provider_clock_endpoint() -> None:
     client, http_client = rest_client(handler, market_type=MarketType.USD_M_PERPETUAL)
     async with http_client:
         assert await client.fetch_server_time() == utc("2026-01-01T00:00:00.123Z")
+
+
+@pytest.mark.asyncio
+async def test_oi_history_fetches_all_rows_when_api_returns_latest_limit_in_range() -> None:
+    start = utc("2026-01-01T00:00:00Z")
+    start_ms = 1_767_225_600_000
+    native_times = [start_ms + index * 300_000 for index in range(502)]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        selected = [
+            stamp
+            for stamp in native_times
+            if int(params["startTime"]) <= stamp <= int(params["endTime"])
+        ]
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "symbol": "BTCUSDT",
+                    "sumOpenInterest": "123.4",
+                    "sumOpenInterestValue": "1357.4",
+                    "timestamp": stamp,
+                }
+                for stamp in selected[-int(params["limit"]) :]
+            ],
+        )
+
+    client, http_client = rest_client(handler, market_type=MarketType.USD_M_PERPETUAL)
+    async with http_client:
+        rows = [
+            row
+            async for row in client.iter_open_interest_payloads(
+                symbol="BTCUSDT",
+                start=start,
+                end=start + timedelta(minutes=502 * 5),
+                resolution_seconds=300,
+            )
+        ]
+    assert len(rows) == 502
+    assert [row.sample_time for row in rows] == native_times

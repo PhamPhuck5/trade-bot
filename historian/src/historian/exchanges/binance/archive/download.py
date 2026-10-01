@@ -29,6 +29,7 @@ class ScratchBudget:
     hard_archive_bytes: int = 2_147_483_648
     min_free_bytes: int = 512 * 1024 * 1024
     min_free_ratio: float = 0.05
+    max_scratch_bytes: int | None = None
 
     def floor(self, filesystem_total_bytes: int) -> int:
         return max(self.min_free_bytes, int(filesystem_total_bytes * self.min_free_ratio))
@@ -107,6 +108,11 @@ class ArchiveDownloader:
         self._scratch.mkdir(parents=True, exist_ok=True)
         usage = self._disk_usage(self._scratch)
         capacity = self._budget.admitted_bytes(usage.total, usage.free)
+        if self._budget.max_scratch_bytes is not None:
+            used = sum(path.stat().st_size for path in self._scratch.rglob("*") if path.is_file())
+            capacity = min(capacity, self._budget.max_scratch_bytes - used)
+            if capacity <= 0:
+                raise ArchiveDeferred("archive_disk_pressure")
         if archive.content_length is not None and archive.content_length > capacity:
             raise ArchiveDeferred("archive_disk_pressure")
         basename = _basename(archive.source_url)

@@ -75,6 +75,31 @@ def test_scratch_budget_uses_dynamic_floor_and_hard_cap() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("declared_size", [None, 3])
+async def test_aggregate_scratch_budget_preserves_existing_files(
+    tmp_path: Path, declared_size
+) -> None:
+    (tmp_path / "existing.zip").write_bytes(b"1234")
+    payload = b"abc"
+    digest = hashlib.sha256(payload).hexdigest()
+    downloader = ArchiveDownloader(
+        Client(f"{digest}  BTCUSDT-aggTrades-2025-01-02.zip".encode(), payload),
+        tmp_path,
+        disk_usage=lambda _: SimpleNamespace(total=100, free=100),
+        budget=ScratchBudget(
+            min_free_bytes=0, min_free_ratio=0, hard_archive_bytes=100, max_scratch_bytes=6
+        ),
+    )
+    expected = await downloader.fetch_checksum(archive(declared_size))
+    with pytest.raises(ArchiveDeferred):
+        await downloader.fetch(archive(declared_size), expected)
+    remaining = await asyncio.to_thread(
+        lambda: [(path.name, path.read_bytes()) for path in tmp_path.iterdir()]
+    )
+    assert remaining == [("existing.zip", b"1234")]
+
+
+@pytest.mark.asyncio
 async def test_public_checksum_then_fetch_contract(tmp_path: Path) -> None:
     payload = b"archive bytes"
     digest = hashlib.sha256(payload).hexdigest()

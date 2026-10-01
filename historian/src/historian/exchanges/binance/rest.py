@@ -312,20 +312,27 @@ class BinanceRestClient:
         last_page_time_ms: int | None = None
         last_emitted_time_ms: int | None = None
 
-        while True:
+        while cursor_ms <= end_inclusive_ms:
+            # This endpoint returns the latest limit rows in a requested range.
+            # Bound each range to at most one page of native observations.
+            page_end_ms = min(
+                end_inclusive_ms,
+                cursor_ms + OPEN_INTEREST_PAGE_SIZE * resolution_seconds * 1000 - 1,
+            )
             raw_page = await self._request_json(
                 self._path("open_interest_history"),
                 {
                     "symbol": source_symbol,
                     "period": period,
                     "startTime": cursor_ms,
-                    "endTime": end_inclusive_ms,
+                    "endTime": page_end_ms,
                     "limit": OPEN_INTEREST_PAGE_SIZE,
                 },
             )
             page = _source_rows(raw_page)
             if not page:
-                return
+                cursor_ms = page_end_ms + 1
+                continue
             page_max: int | None = None
             for raw in page:
                 payload = decode_rest_open_interest(raw, historical=True)
@@ -345,7 +352,7 @@ class BinanceRestClient:
             ):
                 raise SourceContractError("source_pagination_stalled")
             last_page_time_ms = page_max
-            cursor_ms = page_max + 1
+            cursor_ms = page_end_ms + 1
 
     def _path(self, endpoint: str) -> str:
         path = _ENDPOINTS[self.market_type].get(endpoint)

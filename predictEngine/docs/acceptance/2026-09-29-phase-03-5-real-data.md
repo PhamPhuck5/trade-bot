@@ -2,10 +2,16 @@
 
 ## Kết quả và phạm vi
 
-PASS trên chunk lịch sử thật `[2020-09-15T00:00:00Z, 2020-09-16T00:00:00Z)`.
+**Superseded / chưa được dùng làm gate hoàn tất:** lần chạy dưới đây PASS về cấu trúc artifact
+trên chunk lịch sử thật `[2020-09-15T00:00:00Z, 2020-09-16T00:00:00Z)`, nhưng review độc lập sau đó
+phát hiện lỗi semantics (outcomes chưa candle-only và future-gap/PIT/source-integrity issues).
+Dataset cũ được giữ để audit, không được tuyên bố model-ready. Phải sửa và materialize lại.
 Đây là acceptance end-to-end của Phase 3.5, **không phải** bằng chứng đã backfill toàn bộ
 2020–hiện tại hoặc đủ population cho Phase 4–6. User chọn lịch sử chia đoạn với ngân sách
 aggTrade 20 GiB; lần này chỉ materialize chunk đầu. Không chạy train hay chọn primary/fallback.
+Ngày 2026-10-02, user làm rõ: compact source data phải backfill 2020/onboarding → hiện tại;
+chỉ việc xử lý archive aggTrade chia đoạn, không thu hẹp lịch sử dataset. Công việc hiện ưu tiên
+Historian backfill, chưa chạy lại materialization hay simulated gaps.
 
 - Branch: `feature/predict-engine-phase-3-5-dataset-materialization`.
 - Rebased onto main `5b534412cffd636c62aeb76fb222c0fa2eb77b2d`; artifact code revision `966d793`.
