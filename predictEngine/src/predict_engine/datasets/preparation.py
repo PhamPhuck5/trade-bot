@@ -166,6 +166,21 @@ class DatasetPreparationService:
                 source_snapshot_id=export.source_snapshot_id,
                 code_revision=code_revision,
                 missingness_scenario_set_version=config.scenario_set_version,
+                target_instruments=tuple(
+                    ":".join(
+                        (item.exchange, item.market_type.value, item.symbol)
+                    )
+                    for item in config.target_instruments
+                ),
+                context_instruments=tuple(
+                    ":".join(
+                        (item.exchange, item.market_type.value, item.symbol)
+                    )
+                    for item in config.context_instruments
+                ),
+                source_artifact_checksums={
+                    str(item.artifact_id): item.sha256 for item in export.artifacts
+                },
             ),
             DatasetSizeBudget(max_dataset_bytes=config.max_dataset_bytes),
         )

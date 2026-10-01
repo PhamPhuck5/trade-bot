@@ -94,3 +94,41 @@ không bị overwrite.
 
 `research_cost_v1` giả định 10 bps round-trip cộng 5 bps safety margin chỉ để nghiên cứu.
 Không diễn giải assumption này thành cost hoặc profitability production.
+
+## Phase 3.5 — Historian export dataset materialization
+
+Phase 3.5 nhận một completed Historian manifest-v2 export directory qua local file boundary và tạo
+immutable Phase-3 dataset. Command không có Historian URL, API key, database client hoặc source
+cleanup side effect:
+
+```powershell
+predict-engine-prepare-dataset `
+  --source-export D:\AIproject\historian\exports\<export-id> `
+  --output-root D:\AIproject\predict-engine\datasets `
+  --config config\training_full_v1.json `
+  --code-revision <git-sha>
+```
+
+Canonical preparation dùng BTCUSDT làm target, ETHUSDT/SOLUSDT làm context, cadence 1 phút,
+`market_v1`, horizons 5/15/60 và hard cap 25 GiB (`26_843_545_600` bytes). Candle/PT1M là dense
+core; funding/OI là sparse optional inputs. Candle 5m/15m và PT5M/PT15M không phải input — rolling
+features và strict outcomes được tính từ dữ liệu 1 phút.
+
+Output directory theo content-derived dataset ID gồm đúng:
+
+- `dataset.parquet`
+- `omissions.jsonl`
+- `coverage.json`
+- `source-manifest.json`
+- `manifest.json`
+
+Writer stream monthly shards vào staging cùng volume, kiểm tra projected/actual total directory size,
+disk free space và chỉ publish bằng atomic rename. Disk shortage trả
+`dataset_disk_space_insufficient` cùng `required_bytes`, `available_bytes`, `shortfall_bytes`; pipeline
+không tự cắt history/horizon/variant. Dataset manifest giữ source export/artifact checksums,
+target/context identities và coverage checksum để audit độc lập sau explicit Historian cleanup.
+
+Phase 3.5 chỉ mô tả observed/natural/simulated variants và coverage facts. Nó không chọn
+primary/fallback, không freeze `ModelInputContract`, không tạo folds hoặc locked OOS. Phase 4 dùng
+artifact này để nghiên cứu/freeze contract và áp dụng defaults: locked OOS 180 ngày cuối, minimum
+expanding train 365 ngày, validation 30 ngày, step 90 ngày và purge/gap/embargo tối thiểu 61 phút.

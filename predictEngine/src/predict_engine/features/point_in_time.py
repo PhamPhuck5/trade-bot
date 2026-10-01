@@ -43,9 +43,12 @@ class StoredGap:
 def gap_available_at(
     gap: DataGap,
     batch_source_cutoff: UtcDateTime | None,
+    input_source: InputSource | None = None,
 ) -> datetime:
     if gap.reason.startswith("simulated:"):
         return gap.start
+    if input_source is InputSource.HISTORIAN_EXPORT:
+        return gap.end
     return max(gap.end, batch_source_cutoff or gap.end)
 
 
@@ -113,7 +116,11 @@ class PointInTimeView:
         self._gaps[key].extend(
             StoredGap(
                 gap=gap,
-                available_at=gap_available_at(gap, batch.source_cutoff),
+                available_at=gap_available_at(
+                    gap,
+                    batch.source_cutoff,
+                    batch.input_source,
+                ),
                 input_source=batch.input_source,
             )
             for gap in batch.gaps

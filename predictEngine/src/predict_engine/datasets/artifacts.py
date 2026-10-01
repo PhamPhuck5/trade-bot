@@ -33,6 +33,9 @@ class DatasetLineage(FrozenModel):
         default="gap_scenarios_v1",
         min_length=1,
     )
+    target_instruments: tuple[str, ...] = ()
+    context_instruments: tuple[str, ...] = ()
+    source_artifact_checksums: dict[str, str] = Field(default_factory=dict)
 
 
 class DatasetManifest(FrozenModel):
@@ -72,6 +75,9 @@ class DatasetManifest(FrozenModel):
     max_dataset_bytes: int | None = None
     available_bytes_at_preflight: int | None = None
     available_bytes_after_publish: int | None = None
+    target_instruments: tuple[str, ...] = ()
+    context_instruments: tuple[str, ...] = ()
+    source_artifact_checksums: dict[str, str] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

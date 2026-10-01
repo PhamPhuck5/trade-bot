@@ -287,6 +287,9 @@ class DatasetWriteSession:
                 "missingness_scenario_set_version": (
                     self.lineage.missingness_scenario_set_version
                 ),
+                "target_instruments": self.lineage.target_instruments,
+                "context_instruments": self.lineage.context_instruments,
+                "source_artifact_checksums": self.lineage.source_artifact_checksums,
                 "feature_set_version": self._feature_version,
                 "label_config": self.labels.model_dump(mode="json"),
                 "cost_config": self.costs.model_dump(mode="json"),
@@ -338,6 +341,9 @@ class DatasetWriteSession:
                 max_dataset_bytes=self.budget.max_dataset_bytes,
                 available_bytes_at_preflight=self._available_at_preflight,
                 available_bytes_after_publish=available_after,
+                target_instruments=self.lineage.target_instruments,
+                context_instruments=self.lineage.context_instruments,
+                source_artifact_checksums=self.lineage.source_artifact_checksums,
             )
             manifest = self._write_stable_manifest(manifest)
             if manifest.dataset_byte_size is None:

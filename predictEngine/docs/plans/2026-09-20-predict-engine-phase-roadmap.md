@@ -128,6 +128,31 @@ dữ liệu phụ; `FULL` không bao giờ đi cùng profile khác `none`.
 outcome gap loại mọi variants; variants cùng base không vượt fold; thay đổi horizon/cost/scenario
 set tạo version và artifact mới thay vì ghi đè kết quả cũ.
 
+## Phase 3.5 — Historian export dataset materialization
+
+**Mục tiêu:** Nối completed Historian `training_full_v1` export với Phase-3 dataset artifact thật mà
+không đưa transport, scheduling hoặc model-role selection vào predictEngine.
+
+**Phạm vi:**
+
+- Fail-closed verify manifest v2, artifact path/symlink, byte size, SHA-256 và exact Arrow schema.
+- Stream candle60, PT1M statistics, funding và OI Parquet thành canonical `MarketDataBatch`.
+- Materialize monthly decision shards với 60 phút feature overlap và 61 phút outcome overlap.
+- Sinh observed/natural/simulated variants và strict targets 5/15/60 từ input 1 phút.
+- Publish manifest v4, Parquet, omissions, bounded coverage evidence và copied source manifest bằng
+  atomic rename; hard cap toàn directory là 25 GiB và disk shortfall phải báo exact bytes.
+- Giữ target/context/source artifact lineage đủ để Historian source có thể explicit cleanup sau khi
+  receipt đã verify.
+- Không chọn primary/fallback, không freeze `ModelInputContract`, không tạo temporal folds/locked OOS.
+
+**Trạng thái implementation:** Tasks 1–8 đã có code/unit/integration evidence trên nhánh
+`feature/predict-engine-phase-3-5-dataset-materialization`. Task 9 chỉ hoàn tất khi command chạy trên
+completed Historian export thật và acceptance record ghi exact dataset/checksum/coverage/size.
+
+**Exit gate:** Cùng logical export/config tạo cùng dataset ID dù đổi physical batch size; artifact có
+đủ 5 files, source lineage, coverage/omission evidence, không vượt 25 GiB và không chứa model routing.
+Real-data acceptance là gate cuối trước Phase 4.
+
 ## Phase 4 — Baseline và experiment lineage
 
 **Mục tiêu:** Có mốc so sánh đơn giản, tái tạo được trước khi tối ưu model phức tạp.
