@@ -393,10 +393,12 @@ class ArchiveImportPlanningState:
         daily_completed: set[DurationCode] = set()
         async with self._pool.acquire() as connection:
             row = await connection.fetchrow(
-                "SELECT id,status,actual_sha256 FROM archive_imports "
-                "WHERE instrument_id=$1 AND data_type='aggTrades' AND resolution='' "
-                "AND period_start=$2 AND period_end=$3",
+                "SELECT id,status,actual_sha256,row_count FROM archive_imports "
+                "WHERE instrument_id=$1 AND data_type=$2 AND resolution=$3 "
+                "AND period_start=$4 AND period_end=$5",
                 archive.instrument_id,
+                archive.data_type,
+                archive.resolution,
                 archive.period_start,
                 archive.period_end,
             )
@@ -405,49 +407,80 @@ class ArchiveImportPlanningState:
             )
             daily_count = await connection.fetchval(
                 "SELECT count(*) FROM archive_imports WHERE instrument_id=$1 "
-                "AND data_type='aggTrades' AND resolution='' AND period_kind='daily' "
-                "AND status='completed' AND period_start >= $2 AND period_end <= $3 "
+                "AND data_type=$2 AND resolution=$3 AND period_kind='daily' "
+                "AND status='completed' AND period_start >= $4 AND period_end <= $5 "
                 "AND period_end=period_start + interval '1 day'",
                 archive.instrument_id,
+                archive.data_type,
+                archive.resolution,
                 archive.period_start,
                 archive.period_end,
             )
             daily_covers = daily_count == (archive.period_end - archive.period_start).days
-            for duration in DurationCode:
-                first = bucket_for(duration, archive.period_start)
-                if first.start < archive.period_start:
-                    first = bucket_for(duration, first.end)
-                cursor = first.start
-                expected = 0
-                while cursor < archive.period_end:
-                    bucket = bucket_for(duration, cursor)
-                    if bucket.end > archive.period_end:
-                        break
-                    expected += 1
-                    cursor = bucket.end
-                counts = await connection.fetchrow(
-                    """
-                    SELECT count(*) FILTER (
-                        WHERE coverage->'trades'->>'source_checksum'=$6
-                    ) AS same_checksum,count(*) AS verified
-                    FROM market_statistics
-                    WHERE instrument_id=$1 AND duration_code=$2
-                      AND start_time >= $3 AND end_time <= $4 AND feature_schema_version=$5
-                      AND features ? 'trades' AND coverage->'trades'->>'terminal'='true'
-                      AND coverage->'trades'->>'state'='verified'
-                      AND coverage->'trades'->>'source'='binance_archive'
-                    """,
+            if archive.data_type == "klines":
+                stored = await connection.fetchval(
+                    "SELECT count(*) FROM market_candles WHERE instrument_id=$1 "
+                    "AND interval_seconds=60 AND open_time >= $2 AND open_time < $3 "
+                    "AND is_closed",
                     archive.instrument_id,
-                    duration.value,
-                    first.start,
+                    archive.period_start,
                     archive.period_end,
-                    feature_schema_version,
-                    current,
                 )
-                if completed_checksum == current and counts["same_checksum"] == expected:
-                    completed.add(duration)
-                if daily_covers and counts["verified"] == expected:
-                    daily_completed.add(duration)
+                if (
+                    completed_checksum == current
+                    and row is not None
+                    and row["row_count"] is not None
+                    and stored >= row["row_count"]
+                ):
+                    completed.add(DurationCode.PT1M)
+                if daily_covers:
+                    daily_rows = await connection.fetchval(
+                        "SELECT coalesce(sum(row_count),0) FROM archive_imports "
+                        "WHERE instrument_id=$1 AND data_type='klines' AND resolution='1m' "
+                        "AND period_kind='daily' AND status='completed' "
+                        "AND period_start >= $2 AND period_end <= $3",
+                        archive.instrument_id,
+                        archive.period_start,
+                        archive.period_end,
+                    )
+                    if stored >= daily_rows:
+                        daily_completed.add(DurationCode.PT1M)
+            else:
+                for duration in DurationCode:
+                    first = bucket_for(duration, archive.period_start)
+                    if first.start < archive.period_start:
+                        first = bucket_for(duration, first.end)
+                    cursor = first.start
+                    expected = 0
+                    while cursor < archive.period_end:
+                        bucket = bucket_for(duration, cursor)
+                        if bucket.end > archive.period_end:
+                            break
+                        expected += 1
+                        cursor = bucket.end
+                    counts = await connection.fetchrow(
+                        """
+                        SELECT count(*) FILTER (
+                            WHERE coverage->'trades'->>'source_checksum'=$6
+                        ) AS same_checksum,count(*) AS verified
+                        FROM market_statistics
+                        WHERE instrument_id=$1 AND duration_code=$2
+                          AND start_time >= $3 AND end_time <= $4 AND feature_schema_version=$5
+                          AND features ? 'trades' AND coverage->'trades'->>'terminal'='true'
+                          AND coverage->'trades'->>'state'='verified'
+                          AND coverage->'trades'->>'source'='binance_archive'
+                        """,
+                        archive.instrument_id,
+                        duration.value,
+                        first.start,
+                        archive.period_end,
+                        feature_schema_version,
+                        current,
+                    )
+                    if completed_checksum == current and counts["same_checksum"] == expected:
+                        completed.add(duration)
+                    if daily_covers and counts["verified"] == expected:
+                        daily_completed.add(duration)
         if completed_checksum is not None and completed_checksum != current and row is not None:
             await ArchiveImportRepository(self._pool).mark_stale(row["id"], current)
         return ArchivePlanningSnapshot(

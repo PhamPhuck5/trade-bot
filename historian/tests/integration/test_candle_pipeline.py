@@ -14,12 +14,17 @@ import pytest
 
 from historian.db.migrations import MigrationRunner
 from historian.domain.market import Candle, FeedType, MarketType
-from historian.exchanges.binance.archive.catalog import ArchivePeriodKind
+from historian.domain.statistics import DurationCode
+from historian.exchanges.binance.archive.catalog import ArchiveObject, ArchivePeriodKind
 from historian.exchanges.binance.archive.download import VerifiedArchive
 from historian.ingestion.base import StreamBinding
 from historian.ingestion.tasks.candle_archive import CandleArchiveWorker
 from historian.ingestion.tasks.candles import CandlePipeline
-from historian.repositories.archive_imports import ArchiveImportRepository, ArchiveRegistration
+from historian.repositories.archive_imports import (
+    ArchiveImportPlanningState,
+    ArchiveImportRepository,
+    ArchiveRegistration,
+)
 from historian.repositories.candles import CandleBatchWriter, CandleRepository
 from historian.repositories.checkpoints import CanonicalBatch, CheckpointToken, IngestionUnitOfWork
 from historian.repositories.gaps import GapRepository
@@ -412,6 +417,41 @@ async def test_same_checksum_skips_only_with_complete_closed_raw_count(
         )
         == 2
     )
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_kline_planning_state_reuses_completed_same_checksum_raw(
+    candle_db, tmp_path: Path
+) -> None:
+    connection, instrument_id = candle_db
+    pool = Pool(connection)
+    imports = ArchiveImportRepository(pool)
+    registration = _registration(instrument_id)
+    await imports.register(registration)
+    downloader = ArchiveDownloader(_kline_zip(tmp_path / "candles.zip", ("11", "12")))
+    worker = CandleArchiveWorker(pool, imports, downloader, batch_size=2)
+    assert await worker.run_once(datetime(2026, 2, 1, tzinfo=UTC)) == 1
+
+    snapshot = await ArchiveImportPlanningState(pool, downloader).inspect(
+        ArchiveObject(
+            instrument_id,
+            MarketType.SPOT,
+            "BTCUSDT",
+            registration.period_kind,
+            registration.period_start,
+            registration.period_end,
+            registration.source_url,
+            registration.source_url + ".CHECKSUM",
+            registration.content_length,
+            data_type="klines",
+            resolution="1m",
+        ),
+        feature_schema_version=1,
+    )
+
+    assert snapshot.completed_checksum == "a" * 64
+    assert snapshot.completed_durations == frozenset({DurationCode.PT1M})
 
 
 @pytest.mark.database
