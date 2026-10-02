@@ -76,6 +76,31 @@ class StatisticsRepository:
             required_namespaces=required_namespaces,
         )
 
+    async def replace_trades_namespaces(
+        self,
+        connection: asyncpg.Connection,
+        writes: Sequence[TradeNamespaceWrite],
+        *,
+        required_namespaces: frozenset[str],
+    ) -> None:
+        """Persist a bounded trade batch without losing existing sibling namespaces."""
+
+        rows: list[tuple[object, ...]] = []
+        for write in writes:
+            _validate_write(write, required_namespaces)
+            coverage_item = _dataclass_document(write.coverage)
+            coverage_item["source_cutoff"] = _encode_utc(write.source_cutoff)
+            rows.append(
+                _namespace_batch_row(
+                    write,
+                    namespace="trades",
+                    features_item=_dataclass_document(write.features),
+                    coverage_item=coverage_item,
+                    required_namespaces=required_namespaces,
+                )
+            )
+        await self._replace_namespace_document_batch(connection, rows)
+
     async def replace_namespace(
         self,
         connection: asyncpg.Connection,
@@ -96,6 +121,105 @@ class StatisticsRepository:
             features_item=encode_feature_value(write.features),
             coverage_item=coverage_item,
             required_namespaces=required_namespaces,
+        )
+
+    async def replace_namespaces(
+        self,
+        connection: asyncpg.Connection,
+        writes: Sequence[NamespaceWrite],
+        *,
+        required_namespaces: frozenset[str],
+    ) -> None:
+        """Persist a bounded generic-namespace batch atomically per statistics row."""
+
+        grouped: dict[
+            tuple[int, DurationCode, datetime, int],
+            tuple[NamespaceWrite, dict[str, object], dict[str, object]],
+        ] = {}
+        for write in writes:
+            _validate_namespace_write(write, required_namespaces)
+            coverage_item = encode_coverage(write.coverage)
+            coverage_item["source_cutoff"] = _encode_utc(write.source_cutoff)
+            key = (
+                write.instrument_id,
+                write.bucket.duration,
+                write.bucket.start,
+                write.feature_schema_version,
+            )
+            current = grouped.get(key)
+            if current is None:
+                grouped[key] = (
+                    write,
+                    {write.namespace: encode_feature_value(write.features)},
+                    {write.namespace: coverage_item},
+                )
+                continue
+            representative, features_document, coverage_document = current
+            if representative.bucket.end != write.bucket.end:
+                raise ValueError("statistics_bucket_conflict")
+            features_document[write.namespace] = encode_feature_value(write.features)
+            coverage_document[write.namespace] = coverage_item
+            if write.source_cutoff > representative.source_cutoff:
+                representative = write
+            grouped[key] = representative, features_document, coverage_document
+        required = sorted(required_namespaces)
+        rows = [
+            (
+                representative.instrument_id,
+                representative.bucket.duration.value,
+                representative.bucket.start,
+                representative.bucket.end,
+                representative.feature_schema_version,
+                representative.source_cutoff,
+                _json_document(features_document),
+                _json_document(coverage_document),
+                required,
+            )
+            for representative, features_document, coverage_document in grouped.values()
+        ]
+        await self._replace_namespace_document_batch(connection, rows)
+
+    @staticmethod
+    async def _replace_namespace_document_batch(
+        connection: asyncpg.Connection,
+        rows: Sequence[tuple[object, ...]],
+    ) -> None:
+        if not rows:
+            return
+        await connection.executemany(
+            """
+            INSERT INTO market_statistics(
+                instrument_id,duration_code,start_time,end_time,
+                feature_schema_version,source_cutoff,features,coverage,is_final
+            ) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,
+                (SELECT bool_and(COALESCE(
+                    (($8::jsonb -> required.name) ->> 'terminal')::boolean,
+                    false
+                )) FROM unnest($9::text[]) AS required(name))
+            )
+            ON CONFLICT (instrument_id,duration_code,start_time,feature_schema_version)
+            DO UPDATE SET
+                features=market_statistics.features || EXCLUDED.features,
+                coverage=market_statistics.coverage || EXCLUDED.coverage,
+                source_cutoff=(
+                    SELECT max((item.value ->> 'source_cutoff')::timestamptz)
+                    FROM jsonb_each(market_statistics.coverage || EXCLUDED.coverage) AS item
+                ),
+                computed_at=clock_timestamp(),
+                is_final=(SELECT bool_and(COALESCE(
+                    (((market_statistics.coverage || EXCLUDED.coverage) -> required.name)
+                        ->> 'terminal')::boolean,
+                    false
+                )) FROM unnest($9::text[]) AS required(name))
+            WHERE NOT (
+                EXCLUDED.coverage ? 'trades'
+                AND market_statistics.features ? 'trades'
+                AND market_statistics.coverage->'trades'->>'source_checksum'
+                    = EXCLUDED.coverage->'trades'->>'source_checksum'
+                AND market_statistics.coverage->'trades'->>'terminal' = 'true'
+            )
+            """,
+            rows,
         )
 
     async def _replace_namespace_documents(
@@ -526,6 +650,27 @@ class StatisticsRepository:
         if self._pool is None:
             raise RuntimeError("statistics_repository_pool_required")
         return self._pool
+
+
+def _namespace_batch_row(
+    write: TradeNamespaceWrite | NamespaceWrite,
+    *,
+    namespace: str,
+    features_item: Mapping[str, object],
+    coverage_item: Mapping[str, object],
+    required_namespaces: frozenset[str],
+) -> tuple[object, ...]:
+    return (
+        write.instrument_id,
+        write.bucket.duration.value,
+        write.bucket.start,
+        write.bucket.end,
+        write.feature_schema_version,
+        write.source_cutoff,
+        _json_document({namespace: dict(features_item)}),
+        _json_document({namespace: dict(coverage_item)}),
+        sorted(required_namespaces),
+    )
 
 
 def _validate_write(write: TradeNamespaceWrite, required_namespaces: frozenset[str]) -> None:

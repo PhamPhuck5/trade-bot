@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal, cast
 
 import asyncpg
 import pytest
@@ -239,6 +240,74 @@ async def test_generic_namespace_replacement_preserves_siblings_and_max_cutoff(
         end=bucket.end,
         feature_schema_version=1,
     ) == (candles,)
+
+
+@pytest.mark.database
+async def test_batch_namespace_replacement_preserves_siblings_and_finality(
+    market_statistics_db: tuple[asyncpg.Connection, int],
+) -> None:
+    connection, instrument_id = market_statistics_db
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    buckets = tuple(
+        Bucket(
+            DurationCode.PT1M,
+            start + timedelta(minutes=offset),
+            start + timedelta(minutes=offset + 1),
+        )
+        for offset in range(2)
+    )
+    repository = StatisticsRepository()
+    required = frozenset({"trades", "candles"})
+    trades = tuple(_trade_write(instrument_id, bucket) for bucket in buckets)
+    candles = tuple(
+        NamespaceWrite(
+            instrument_id=instrument_id,
+            namespace="candles",
+            bucket=bucket,
+            feature_schema_version=1,
+            source_cutoff=bucket.end,
+            features=CandleFeatures(
+                open=Decimal("99"),
+                high=Decimal("101"),
+                low=Decimal("98"),
+                close=Decimal("100"),
+                base_volume=Decimal("2"),
+                quote_volume=Decimal("200"),
+                trade_count=2,
+                taker_buy_base_volume=Decimal("1"),
+                taker_buy_quote_volume=Decimal("100"),
+                observed_candles=1,
+                expected_candles=1,
+            ),
+            coverage=_coverage(),
+        )
+        for bucket in buckets
+    )
+
+    async with connection.transaction():
+        await repository.replace_trades_namespaces(
+            connection,
+            trades,
+            required_namespaces=required,
+        )
+        await repository.replace_namespaces(
+            connection,
+            candles,
+            required_namespaces=required,
+        )
+
+    rows = await connection.fetch(
+        "SELECT start_time,features::text,coverage::text,source_cutoff,is_final "
+        "FROM market_statistics ORDER BY start_time"
+    )
+    assert len(rows) == 2
+    assert all(set(json.loads(row["features"])) == required for row in rows)
+    assert all(set(json.loads(row["coverage"])) == required for row in rows)
+    assert all(
+        row["source_cutoff"] == bucket.end
+        for row, bucket in zip(rows, buckets, strict=True)
+    )
+    assert all(row["is_final"] is True for row in rows)
 
 
 @pytest.mark.database
@@ -701,6 +770,7 @@ async def test_coordinator_restart_replays_dirty_and_writes_four_namespaces(
         statistics,
         bootstrap_start=start,
         enabled_feeds={("test", MarketType.SPOT, "BTCUSDT"): frozenset({FeedType.CANDLE})},
+        dirty_replay_duration=DurationCode.PT1M,
     )
     original = coordinator.recompute_exact_range
 
@@ -803,6 +873,54 @@ async def test_coordinator_clears_processed_prefix_and_keeps_concurrent_append(
 
 
 @pytest.mark.database
+async def test_coordinator_replays_only_one_bounded_dirty_window(
+    market_statistics_db: tuple[asyncpg.Connection, int],
+) -> None:
+    connection, instrument_id = market_statistics_db
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(days=10)
+    await connection.execute(
+        "INSERT INTO collector_checkpoints(stream_key,instrument_id,feed_type,"
+        "last_event_time,checkpoint) VALUES('test:bounded',$1,'candle',$2,$3::jsonb)",
+        instrument_id,
+        start,
+        json.dumps(add_dirty_range({"statistics_dirty_generation": 1}, start, end)),
+    )
+    coordinator = MarketStatisticsCoordinator(
+        _SingleConnectionPool(connection),
+        StatisticsRepository(),
+        bootstrap_start=start,
+        enabled_feeds={("test", MarketType.SPOT, "BTCUSDT"): frozenset({FeedType.CANDLE})},
+        dirty_replay_duration=DurationCode.PT1M,
+    )
+    calls: list[tuple[datetime, datetime]] = []
+
+    async def replay(
+        _instrument_id: int,
+        replay_start: datetime,
+        replay_end: datetime,
+        _namespaces: frozenset[str],
+        _version: int,
+        **_kwargs: object,
+    ) -> int:
+        calls.append((replay_start, replay_end))
+        return 1
+
+    coordinator.recompute_exact_range = replay  # type: ignore[method-assign]
+    assert await coordinator.recompute_dirty_stream("test:bounded", end) == 1
+
+    payload = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key='test:bounded'"
+        )
+    )
+    assert calls == [(start, start + timedelta(days=7))]
+    assert read_dirty_ranges(payload) == (
+        StatisticsDirtyRange(start + timedelta(days=7), end),
+    )
+
+
+@pytest.mark.database
 async def test_coordinator_marks_provider_unavailable_old_oi_history_terminal(
     market_statistics_db: tuple[asyncpg.Connection, int],
 ) -> None:
@@ -833,6 +951,135 @@ async def test_coordinator_marks_provider_unavailable_old_oi_history_terminal(
     )
     assert write.coverage.terminal
     assert write.coverage.reason_codes == ("provider_history_unavailable",)
+
+
+@pytest.mark.database
+async def test_batched_pt1m_rebuild_matches_single_bucket_builders(
+    market_statistics_db: tuple[asyncpg.Connection, int],
+) -> None:
+    connection, instrument_id = market_statistics_db
+    pool = _SingleConnectionPool(connection)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(minutes=2)
+    await connection.execute(
+        "UPDATE instruments SET market_type='usd_m_perpetual' WHERE id=$1",
+        instrument_id,
+    )
+    candles = [
+        Candle(
+            instrument_id,
+            60,
+            start + timedelta(minutes=minute),
+            start + timedelta(minutes=minute + 1, microseconds=-1),
+            Decimal("100"),
+            Decimal("101"),
+            Decimal("99"),
+            Decimal("100"),
+            Decimal("1"),
+            Decimal("100"),
+            1,
+            Decimal("1"),
+            Decimal("100"),
+            True,
+            "exchange_archive",
+            20,
+            end,
+        )
+        for minute in range(2)
+    ]
+    await CandleBatchWriter().write(connection, candles)
+    await FundingBatchWriter().write(
+        connection,
+        [
+            FundingSettlement(
+                instrument_id,
+                start,
+                Decimal("0.0001"),
+                None,
+                None,
+                480,
+                "funding_rate_rest",
+                end,
+            )
+        ],
+    )
+    await OpenInterestBatchWriter().write(
+        connection,
+        [
+            OpenInterestSample(
+                instrument_id,
+                300,
+                start,
+                Decimal("10"),
+                Decimal("1000"),
+                "historical_rest",
+                20,
+                end,
+            )
+        ],
+    )
+    frontier = (end + timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
+    for feed in (FeedType.FUNDING, FeedType.OPEN_INTEREST):
+        await connection.execute(
+            "INSERT INTO collector_checkpoints(stream_key,instrument_id,feed_type,checkpoint) "
+            "VALUES($1,$2,$3,$4::jsonb)",
+            f"test:{feed.value}",
+            instrument_id,
+            feed.value,
+            json.dumps({"source_query_frontier_v1": frontier}),
+        )
+    repository = StatisticsRepository(pool, required_namespaces=NAMESPACES)
+    coordinator = MarketStatisticsCoordinator(
+        pool,
+        repository,
+        bootstrap_start=start,
+        enabled_feeds={
+            ("test", MarketType.USD_M_PERPETUAL, "BTCUSDT"): frozenset(
+                {FeedType.CANDLE, FeedType.FUNDING, FeedType.OPEN_INTEREST}
+            )
+        },
+        dirty_replay_duration=DurationCode.PT1M,
+    )
+    expected: dict[str, tuple[NamespaceWrite, ...]] = {}
+    for namespace in ("candles", "funding", "open_interest"):
+        expected[namespace] = tuple(
+            [
+                await coordinator._build(
+                    namespace,
+                    instrument_id,
+                    MarketType.USD_M_PERPETUAL,
+                    bucket_for(DurationCode.PT1M, start + timedelta(minutes=minute)),
+                    1,
+                    start,
+                    None,
+                    "BTCUSDT",
+                )
+                for minute in range(2)
+            ]
+        )
+
+    assert (
+        await coordinator.recompute_exact_range(
+            instrument_id,
+            start,
+            end,
+            frozenset({"candles", "funding", "open_interest"}),
+            1,
+            _rebuild_duration=DurationCode.PT1M,
+        )
+        == 6
+    )
+    for namespace in ("candles", "funding", "open_interest"):
+        actual = await repository.load_namespace_children(
+            connection,
+            namespace=cast(Literal["candles", "funding", "open_interest"], namespace),
+            instrument_id=instrument_id,
+            child_duration=DurationCode.PT1M,
+            start=start,
+            end=end,
+            feature_schema_version=1,
+        )
+        assert actual == expected[namespace]
 
 
 @pytest.mark.database

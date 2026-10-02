@@ -306,8 +306,11 @@ class ArchiveWorker:
         parent_writes, auxiliary_files = await self._cross_source_parents(claim, verified, now)
         try:
             async with self._pool.acquire() as connection, connection.transaction():
-                for write in (*writes, *parent_writes):
-                    await self._replace_missing_or_changed(connection, write)
+                await self._statistics.replace_trades_namespaces(
+                    connection,
+                    (*writes, *parent_writes),
+                    required_namespaces=self._required_namespaces,
+                )
                 await self._imports.mark_completed(connection, claim.id, final)
         finally:
             for path in auxiliary_files:
@@ -465,8 +468,11 @@ class ArchiveWorker:
         result: ArchiveCommitResult,
     ) -> None:
         async with self._pool.acquire() as connection, connection.transaction():
-            for write in writes:
-                await self._replace_missing_or_changed(connection, write)
+            await self._statistics.replace_trades_namespaces(
+                connection,
+                writes,
+                required_namespaces=self._required_namespaces,
+            )
             await self._imports.mark_progress(connection, claim.id, result)
 
     async def _replace_missing_or_changed(

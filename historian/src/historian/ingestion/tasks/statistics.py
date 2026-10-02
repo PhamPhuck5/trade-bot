@@ -6,7 +6,13 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
 
-from historian.domain.market import FeedType, MarketType
+from historian.domain.market import (
+    FeedType,
+    FundingSettlement,
+    InstrumentSnapshot,
+    MarketType,
+    OpenInterestSample,
+)
 from historian.domain.statistics import (
     Bucket,
     CandleFeatures,
@@ -51,6 +57,7 @@ from historian.statistics.sparse import (
 NAMESPACES = frozenset({"trades", "candles", "funding", "open_interest"})
 _MINUTE = timedelta(minutes=1)
 _SLOT = timedelta(minutes=5)
+_DIRTY_REPLAY_WINDOW = timedelta(days=7)
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -62,16 +69,23 @@ class MarketStatisticsCoordinator:
         *,
         bootstrap_start: datetime,
         enabled_feeds: dict[tuple[str, MarketType, str], frozenset[FeedType]],
+        dirty_replay_duration: DurationCode | None = None,
     ) -> None:
+        if dirty_replay_duration is not None and not isinstance(
+            dirty_replay_duration, DurationCode
+        ):
+            raise ValueError("invalid_dirty_replay_duration")
         self._pool = pool
         self._statistics = statistics
         self._bootstrap_start = bootstrap_start
         self._enabled_feeds = enabled_feeds
+        self._dirty_replay_duration = dirty_replay_duration
         self._checkpoints = CheckpointRepository()
         self._candles = CandleRepository(pool)
         self._funding = FundingRepository(pool)
         self._oi = OpenInterestRepository(pool)
-        self._schedule = FundingScheduleResolver(self._funding, MetadataRepository(pool))
+        self._metadata = MetadataRepository(pool)
+        self._schedule = FundingScheduleResolver(self._funding, self._metadata)
 
     def enabled_for_instrument(
         self, market: MarketType, symbol: str, provider_id: str | None = None
@@ -110,19 +124,19 @@ class MarketStatisticsCoordinator:
         feed = FeedType(row["feed_type"])
         if feed not in {FeedType.CANDLE, FeedType.FUNDING, FeedType.OPEN_INTEREST}:
             return 0
-        changed = 0
-        committed_end = dirty[-1].end
-        for item in dirty:
-            start, end = await self._expand_dirty(
-                row["instrument_id"], feed, item.start, item.end, now
-            )
-            changed += await self.recompute_exact_range(
-                row["instrument_id"],
-                start,
-                end,
-                frozenset({"candles", "funding", "open_interest"}),
-                1,
-            )
+        item = dirty[0]
+        committed_end = min(item.end, item.start + _DIRTY_REPLAY_WINDOW)
+        start, end = await self._expand_dirty(
+            row["instrument_id"], feed, item.start, committed_end, now
+        )
+        changed = await self.recompute_exact_range(
+            row["instrument_id"],
+            start,
+            end,
+            frozenset({"candles", "funding", "open_interest"}),
+            1,
+            _rebuild_duration=self._dirty_replay_duration,
+        )
         for _ in range(4):
             async with self._pool.acquire() as connection, connection.transaction():
                 current = await self._checkpoints.load_for_update(connection, stream_key)
@@ -160,6 +174,18 @@ class MarketStatisticsCoordinator:
             self._bootstrap_start, instrument["onboard_time"] or self._bootstrap_start
         )
         active_end = instrument["delivery_time"]
+        if _rebuild_duration is DurationCode.PT1M:
+            return await self._recompute_pt1m_range(
+                instrument_id,
+                market,
+                instrument["exchange_symbol"],
+                start,
+                end,
+                namespaces,
+                feature_schema_version,
+                active_start,
+                active_end,
+            )
         changed = 0
         computed: dict[tuple[str, DurationCode, datetime], NamespaceWrite] = {}
         for duration in (
@@ -208,6 +234,310 @@ class MarketStatisticsCoordinator:
                             changed += 1
                 bucket = bucket_for(duration, bucket.end)
         return changed
+
+    async def _recompute_pt1m_range(
+        self,
+        instrument_id: int,
+        market: MarketType,
+        symbol: str,
+        start: datetime,
+        end: datetime,
+        namespaces: frozenset[str],
+        feature_schema_version: int,
+        active_start: datetime,
+        active_end: datetime | None,
+    ) -> int:
+        """Build bounded PT1M ranges from prefetched raw rows and batch their writes."""
+
+        candle_rows = (
+            await self._candles.read_closed_range(instrument_id, start, end)
+            if "candles" in namespaces
+            else ()
+        )
+        latest_candle = (
+            await self._candles.latest_closed_before(instrument_id, start)
+            if "candles" in namespaces
+            else None
+        )
+        funding_rows = (
+            await self._funding.read_range(instrument_id, start, end)
+            if "funding" in namespaces
+            else ()
+        )
+        funding_prior = (
+            await self._funding.latest_before(instrument_id, start)
+            if "funding" in namespaces
+            else None
+        )
+        slot_start = _EPOCH + ((start - _EPOCH) // _SLOT) * _SLOT
+        slot_end = _EPOCH + ((end - _EPOCH + _SLOT - timedelta(microseconds=1)) // _SLOT) * _SLOT
+        oi_raw = (
+            await self._oi.read_range(instrument_id, slot_start, slot_end)
+            if "open_interest" in namespaces
+            else ()
+        )
+        oi_selected = select_oi_slots(oi_raw, slot_start, slot_end) if oi_raw else ()
+        oi_prior = (
+            await self._latest_selected_oi_before(instrument_id, start)
+            if "open_interest" in namespaces
+            else None
+        )
+
+        async with self._pool.acquire() as connection:
+            gap_rows = await connection.fetch(
+                "SELECT id,feed_type,gap_start,gap_end,reason FROM ingestion_gaps "
+                "WHERE instrument_id=$1 AND status <> 'resolved' "
+                "AND gap_start < $3 AND gap_end > $2 ORDER BY id",
+                instrument_id,
+                start,
+                end,
+            )
+            frontier_rows = await connection.fetch(
+                "SELECT feed_type,max((checkpoint->>'source_query_frontier_v1')::timestamptz) "
+                "AS frontier FROM collector_checkpoints WHERE instrument_id=$1 "
+                "AND checkpoint ? 'source_query_frontier_v1' GROUP BY feed_type",
+                instrument_id,
+            )
+        frontiers = {row["feed_type"]: row["frontier"] for row in frontier_rows}
+        candles_by_minute = {candle.open_time: candle for candle in candle_rows}
+        funding_by_minute: dict[datetime, list[FundingSettlement]] = {}
+        for settlement in funding_rows:
+            minute = bucket_for(DurationCode.PT1M, settlement.funding_time).start
+            funding_by_minute.setdefault(minute, []).append(settlement)
+        oi_by_minute: dict[datetime, list[OpenInterestSample]] = {}
+        for sample in oi_selected:
+            minute = bucket_for(DurationCode.PT1M, sample.sample_time).start
+            oi_by_minute.setdefault(minute, []).append(sample)
+        oi_raw_counts: dict[datetime, int] = {}
+        for raw_sample in oi_raw:
+            minute = bucket_for(DurationCode.PT1M, raw_sample.sample_time).start
+            oi_raw_counts[minute] = oi_raw_counts.get(minute, 0) + 1
+
+        enabled = self.enabled_for_instrument(market, symbol)
+        metadata_cache: dict[datetime, InstrumentSnapshot | None] = {}
+        writes: list[NamespaceWrite] = []
+        changed = 0
+        bucket = bucket_for(DurationCode.PT1M, start)
+        while bucket.start < end:
+            overlaps = {
+                feed: tuple(
+                    row
+                    for row in gap_rows
+                    if row["feed_type"] == feed.value
+                    and row["gap_start"] < bucket.end
+                    and row["gap_end"] > bucket.start
+                )
+                for feed in (FeedType.CANDLE, FeedType.FUNDING, FeedType.OPEN_INTEREST)
+            }
+            if "candles" in namespaces:
+                candle = candles_by_minute.get(bucket.start)
+                if candle is not None:
+                    latest_candle = candle
+                candle_cutoff = (
+                    bucket.start
+                    if latest_candle is None
+                    else min(bucket.end, latest_candle.close_time + timedelta(microseconds=1))
+                )
+                candle_gaps = tuple(str(row["id"]) for row in overlaps[FeedType.CANDLE])
+                if (
+                    FeedType.CANDLE in enabled
+                    and candle is None
+                    and not candle_gaps
+                    and candle_cutoff >= bucket.end
+                    and expected_candle_count(bucket, active_start, active_end, active_start) > 0
+                ):
+                    candle_gaps = ("missing_candle_gap_untracked",)
+                candle_context = NamespaceBuildContext(
+                    instrument_id,
+                    bucket,
+                    feature_schema_version,
+                    candle_cutoff,
+                    active_start,
+                    active_end,
+                    candle_gaps,
+                    False,
+                    True,
+                )
+                if FeedType.CANDLE not in enabled:
+                    candle_context = NamespaceBuildContext(
+                        instrument_id,
+                        bucket,
+                        feature_schema_version,
+                        min(bucket.end, active_start),
+                        active_start,
+                        active_start,
+                        (),
+                        False,
+                        False,
+                    )
+                candle_write = build_candle_namespace(
+                    candle_context, () if candle is None else (candle,)
+                )
+                if FeedType.CANDLE not in enabled:
+                    candle_write = replace(
+                        candle_write,
+                        coverage=replace(candle_write.coverage, reason_codes=("feed_disabled",)),
+                    )
+                writes.append(candle_write)
+
+            current_funding = tuple(funding_by_minute.get(bucket.start, ()))
+            if "funding" in namespaces:
+                funding_active = (
+                    market is MarketType.USD_M_PERPETUAL and FeedType.FUNDING in enabled
+                )
+                funding_cutoff = min(bucket.end, active_start)
+                if funding_active:
+                    frontier = frontiers.get(FeedType.FUNDING.value)
+                    funding_latest = (
+                        current_funding[-1] if current_funding else funding_prior
+                    )
+                    if frontier is None:
+                        frontier = (
+                            funding_latest.funding_time
+                            if funding_latest is not None
+                            else bucket.start
+                        )
+                    funding_cutoff = min(bucket.end, frontier)
+                funding_context = NamespaceBuildContext(
+                    instrument_id,
+                    bucket,
+                    feature_schema_version,
+                    funding_cutoff,
+                    active_start,
+                    active_end,
+                    tuple(str(row["id"]) for row in overlaps[FeedType.FUNDING]),
+                    False,
+                    market is MarketType.USD_M_PERPETUAL,
+                )
+                schedule = FundingSchedule((), False, "feed_disabled")
+                if funding_active:
+                    anchor = funding_prior or (current_funding[0] if current_funding else None)
+                    schedule = await self._pt1m_funding_schedule(
+                        instrument_id,
+                        bucket.start,
+                        bucket.end,
+                        anchor,
+                        metadata_cache,
+                    )
+                writes.append(
+                    build_funding_namespace(
+                        funding_context,
+                        current_funding,
+                        funding_prior,
+                        schedule,
+                    )
+                )
+            if current_funding:
+                funding_prior = current_funding[-1]
+
+            current_oi = tuple(oi_by_minute.get(bucket.start, ()))
+            if "open_interest" in namespaces:
+                oi_gap_rows = overlaps[FeedType.OPEN_INTEREST]
+                history_unavailable = max(
+                    (
+                        row["gap_end"]
+                        for row in oi_gap_rows
+                        if row["reason"] == "provider_history_unavailable"
+                    ),
+                    default=None,
+                )
+                oi_active = (
+                    market is MarketType.USD_M_PERPETUAL
+                    and FeedType.OPEN_INTEREST in enabled
+                )
+                oi_cutoff = min(bucket.end, active_start)
+                if oi_active:
+                    frontier = frontiers.get(FeedType.OPEN_INTEREST.value)
+                    oi_latest = current_oi[-1] if current_oi else oi_prior
+                    if frontier is None:
+                        frontier = (
+                            oi_latest.sample_time if oi_latest is not None else bucket.start
+                        )
+                    containing_slot_end = (
+                        _EPOCH + ((bucket.start - _EPOCH) // _SLOT + 1) * _SLOT
+                    )
+                    oi_cutoff = min(containing_slot_end, frontier)
+                oi_context = NamespaceBuildContext(
+                    instrument_id,
+                    bucket,
+                    feature_schema_version,
+                    oi_cutoff,
+                    max(active_start, history_unavailable)
+                    if history_unavailable is not None
+                    else active_start,
+                    active_end,
+                    tuple(str(row["id"]) for row in oi_gap_rows),
+                    history_unavailable is not None,
+                    market is MarketType.USD_M_PERPETUAL,
+                )
+                if not oi_active and market is MarketType.USD_M_PERPETUAL:
+                    oi_context = replace(oi_context, active_end=oi_context.active_start)
+                oi_write = build_open_interest_namespace(
+                    oi_context,
+                    current_oi,
+                    oi_prior,
+                    raw_input_count=oi_raw_counts.get(bucket.start, 0),
+                )
+                if not oi_active and market is MarketType.USD_M_PERPETUAL:
+                    oi_write = replace(
+                        oi_write,
+                        coverage=replace(oi_write.coverage, reason_codes=("feed_disabled",)),
+                    )
+                writes.append(oi_write)
+            if current_oi:
+                oi_prior = current_oi[-1]
+
+            if len(writes) >= 1_500:
+                changed += await self._commit_namespace_batch(writes)
+                writes = []
+            bucket = bucket_for(DurationCode.PT1M, bucket.end)
+        changed += await self._commit_namespace_batch(writes)
+        return changed
+
+    async def _commit_namespace_batch(self, writes: list[NamespaceWrite]) -> int:
+        if not writes:
+            return 0
+        async with self._pool.acquire() as connection, connection.transaction():
+            await self._statistics.replace_namespaces(
+                connection,
+                writes,
+                required_namespaces=NAMESPACES,
+            )
+        return len(writes)
+
+    async def _pt1m_funding_schedule(
+        self,
+        instrument_id: int,
+        start: datetime,
+        end: datetime,
+        anchor: FundingSettlement | None,
+        metadata_cache: dict[datetime, InstrumentSnapshot | None],
+    ) -> FundingSchedule:
+        if anchor is None:
+            return FundingSchedule((), False, "schedule_unknown")
+        anchor_time = anchor.funding_time
+        if anchor_time not in metadata_cache:
+            metadata_cache[anchor_time] = await self._metadata.as_known_at(
+                instrument_id, anchor_time
+            )
+        snapshot = metadata_cache[anchor_time]
+        interval = None if snapshot is None else snapshot.funding_interval_minutes
+        if isinstance(interval, bool) or not isinstance(interval, int) or interval <= 0:
+            return FundingSchedule((), False, "schedule_unknown")
+        return await self._schedule.resolve(instrument_id, start, end)
+
+    async def _latest_selected_oi_before(
+        self, instrument_id: int, before: datetime
+    ) -> OpenInterestSample | None:
+        latest = await self._oi.latest_before(instrument_id, before)
+        while latest is not None:
+            prior_slot = _EPOCH + ((latest.sample_time - _EPOCH) // _SLOT) * _SLOT
+            raw = await self._oi.read_range(instrument_id, prior_slot, prior_slot + _SLOT)
+            selected = select_oi_slots(raw, prior_slot, prior_slot + _SLOT)
+            if selected and selected[0].sample_time < before:
+                return selected[0]
+            latest = await self._oi.latest_before(instrument_id, prior_slot)
+        return None
 
     async def _fold_parent(
         self,
