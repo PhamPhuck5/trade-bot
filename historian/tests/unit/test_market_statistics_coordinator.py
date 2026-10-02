@@ -1,6 +1,4 @@
-import weakref
 from contextlib import asynccontextmanager
-from dataclasses import fields
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -17,10 +15,7 @@ START = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 @pytest.mark.asyncio
-async def test_historical_recompute_releases_committed_minute_writes() -> None:
-    class TracedWrite(NamespaceWrite):
-        pass
-
+async def test_historical_recompute_batches_pt1m_writes() -> None:
     class Connection:
         @asynccontextmanager
         async def transaction(self):
@@ -37,6 +32,9 @@ async def test_historical_recompute_releases_committed_minute_writes() -> None:
         async def fetchval(self, *args):
             return None
 
+        async def fetch(self, *args):
+            return ()
+
     class Pool:
         @asynccontextmanager
         async def acquire(self):
@@ -49,39 +47,31 @@ async def test_historical_recompute_releases_committed_minute_writes() -> None:
         bootstrap_start=START,
         enabled_feeds={},
     )
-    references = []
-    peak = 0
-    persisted = 0
+    async def read_closed_range(*args):
+        return ()
 
-    async def build(namespace, instrument_id, market, bucket, version, *args):
-        nonlocal peak
-        value = build_candle_namespace(
-            NamespaceBuildContext(
-                1, bucket, 1, bucket.end, START, None, ("source-gap",), False, True
-            ),
-            (),
-        )
-        traced = TracedWrite(*(getattr(value, field.name) for field in fields(value)))
-        references.append(weakref.ref(traced))
-        peak = max(peak, sum(ref() is not None for ref in references))
-        return traced
+    async def latest_closed_before(*args):
+        return None
 
-    async def persist(connection, write, **kwargs):
-        nonlocal persisted
-        persisted += 1
+    batch_sizes: list[int] = []
 
-    coordinator._build = build
-    statistics.replace_namespace = persist
+    async def commit_batch(writes: list[NamespaceWrite]) -> int:
+        batch_sizes.append(len(writes))
+        return len(writes)
+
+    coordinator._candles.read_closed_range = read_closed_range
+    coordinator._candles.latest_closed_before = latest_closed_before
+    coordinator._commit_namespace_batch = commit_batch
     changed = await coordinator.recompute_exact_range(
         1,
         START,
-        START + timedelta(days=1),
+        START + timedelta(days=2),
         frozenset({"candles"}),
         1,
         _rebuild_duration=DurationCode.PT1M,
     )
-    assert changed == persisted == 1440
-    assert peak <= 2
+    assert changed == 2880
+    assert batch_sizes == [1500, 1380]
 
 
 class _Connection:

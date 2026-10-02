@@ -22,6 +22,7 @@ _DATABASE_URL = re.compile(
 )
 _HTTP_QUERY = re.compile(r"(https?://[^\s?\"']+)\?[^\s\"']+", re.IGNORECASE)
 _BEARER = re.compile(r"\bBearer\s+[^\s\"']+", re.IGNORECASE)
+_WINDOWS_PATH = re.compile(r"\b[A-Za-z]:\\+(?:[^\s\"']+\\+)*[^\s\"']+")
 _DIAGNOSTIC_LIMIT = 32_000
 
 
@@ -349,7 +350,8 @@ class ComposeProject:
             sanitized = sanitized.replace(secret, "[REDACTED]")
         sanitized = _DATABASE_URL.sub("[REDACTED_DSN]", sanitized)
         sanitized = _HTTP_QUERY.sub(r"\1?[REDACTED]", sanitized)
-        return _BEARER.sub("[REDACTED]", sanitized)
+        sanitized = _BEARER.sub("[REDACTED]", sanitized)
+        return _WINDOWS_PATH.sub("[REDACTED_PATH]", sanitized)
 
 
 def _require_safe_project(name: str) -> None:

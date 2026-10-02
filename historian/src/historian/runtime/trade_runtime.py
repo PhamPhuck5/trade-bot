@@ -16,8 +16,8 @@ from historian.config import Settings
 from historian.db.pool import Database
 from historian.domain.errors import RangeNotFinalizedError
 from historian.domain.export_profiles import training_full_v1_selections
-from historian.domain.market import FeedType, InstrumentSnapshot, MarketType
 from historian.domain.lifecycle import RuntimeProfile
+from historian.domain.market import FeedType, InstrumentSnapshot, MarketType
 from historian.domain.statistics import DurationCode, bucket_for
 from historian.exchanges.binance.adapter import BinanceAdapter
 from historian.exchanges.binance.archive.catalog import ArchiveObject, BinanceArchiveCatalog
