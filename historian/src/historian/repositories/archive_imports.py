@@ -123,6 +123,7 @@ class ArchiveImportRepository:
         *,
         data_type: str = "aggTrades",
         resolution: str = "",
+        instrument_ids: tuple[int, ...] | None = None,
     ) -> tuple[ArchiveClaim, ...]:
         _require_utc(now, "invalid_archive_claim_time")
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
@@ -139,6 +140,7 @@ class ArchiveImportRepository:
                         WHERE status IN ('pending','failed','stale')
                           AND (next_attempt_at IS NULL OR next_attempt_at <= $1)
                           AND data_type=$3 AND resolution=$4
+                          AND ($5::bigint[] IS NULL OR instrument_id=ANY($5::bigint[]))
                         ORDER BY period_start,created_at,id
                         FOR UPDATE SKIP LOCKED
                         LIMIT $2
@@ -159,6 +161,7 @@ class ArchiveImportRepository:
                     limit,
                     data_type,
                     resolution,
+                    instrument_ids,
                 )
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError) as error:
             raise ArchiveImportError("archive_persistence_error") from error

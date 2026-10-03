@@ -46,6 +46,7 @@ class CandleArchiveWorker:
         downloader: ArchiveDownloader,
         *,
         batch_size: int = 1000,
+        instrument_ids: tuple[int, ...] | None = None,
         candle_writer: CandleBatchWriter | None = None,
         download_semaphore: asyncio.Semaphore | None = None,
     ) -> None:
@@ -59,11 +60,14 @@ class CandleArchiveWorker:
         self._imports = imports
         self._downloader = downloader
         self._batch_size = batch_size
+        self._instrument_ids = instrument_ids
         self._writer = candle_writer or CandleBatchWriter()
         self._downloads = download_semaphore or asyncio.Semaphore(1)
 
     async def run_once(self, now: datetime) -> int:
-        claims = await self._imports.claim_due(now, data_type="klines", resolution="1m")
+        claims = await self._imports.claim_due(
+            now, data_type="klines", resolution="1m", instrument_ids=self._instrument_ids
+        )
         completed = 0
         for claim in claims:
             if await self._run_claim(claim, now):

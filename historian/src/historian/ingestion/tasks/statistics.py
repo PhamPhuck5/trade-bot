@@ -125,10 +125,14 @@ class MarketStatisticsCoordinator:
         if feed not in {FeedType.CANDLE, FeedType.FUNDING, FeedType.OPEN_INTEREST}:
             return 0
         item = dirty[0]
-        committed_end = min(item.end, item.start + _DIRTY_REPLAY_WINDOW)
+        closed_end = bucket_for(DurationCode.PT1M, now).start
+        committed_end = min(item.end, item.start + _DIRTY_REPLAY_WINDOW, closed_end)
+        if committed_end <= item.start:
+            return 0
         start, end = await self._expand_dirty(
             row["instrument_id"], feed, item.start, committed_end, now
         )
+        end = min(end, closed_end)
         changed = await self.recompute_exact_range(
             row["instrument_id"],
             start,
@@ -388,9 +392,7 @@ class MarketStatisticsCoordinator:
                 funding_cutoff = min(bucket.end, active_start)
                 if funding_active:
                     frontier = frontiers.get(FeedType.FUNDING.value)
-                    funding_latest = (
-                        current_funding[-1] if current_funding else funding_prior
-                    )
+                    funding_latest = current_funding[-1] if current_funding else funding_prior
                     if frontier is None:
                         frontier = (
                             funding_latest.funding_time
@@ -442,20 +444,15 @@ class MarketStatisticsCoordinator:
                     default=None,
                 )
                 oi_active = (
-                    market is MarketType.USD_M_PERPETUAL
-                    and FeedType.OPEN_INTEREST in enabled
+                    market is MarketType.USD_M_PERPETUAL and FeedType.OPEN_INTEREST in enabled
                 )
                 oi_cutoff = min(bucket.end, active_start)
                 if oi_active:
                     frontier = frontiers.get(FeedType.OPEN_INTEREST.value)
                     oi_latest = current_oi[-1] if current_oi else oi_prior
                     if frontier is None:
-                        frontier = (
-                            oi_latest.sample_time if oi_latest is not None else bucket.start
-                        )
-                    containing_slot_end = (
-                        _EPOCH + ((bucket.start - _EPOCH) // _SLOT + 1) * _SLOT
-                    )
+                        frontier = oi_latest.sample_time if oi_latest is not None else bucket.start
+                    containing_slot_end = _EPOCH + ((bucket.start - _EPOCH) // _SLOT + 1) * _SLOT
                     oi_cutoff = min(containing_slot_end, frontier)
                 oi_context = NamespaceBuildContext(
                     instrument_id,

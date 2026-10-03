@@ -380,6 +380,7 @@ class Phase6TradeRuntime:
                 ),
             )
             planning_state = ArchiveImportPlanningState(self.database, downloader)
+            instrument_ids = tuple(instrument["id"] for instrument in await self._instruments())
             planners = {
                 "aggTrades": ArchivePlanner(
                     catalog,
@@ -414,8 +415,11 @@ class Phase6TradeRuntime:
                     required_namespaces=self._required_namespaces(),
                     batch_size=min(500, self.settings.archive_statistics_batch_rows),
                     minute_only=self.settings.runtime_profile is RuntimeProfile.TRAINING_V1,
+                    instrument_ids=instrument_ids,
                 ),
-                CandleArchiveWorker(self.database, self.imports, downloader),
+                CandleArchiveWorker(
+                    self.database, self.imports, downloader, instrument_ids=instrument_ids
+                ),
             )
 
     async def _instruments(self) -> tuple[Any, ...]:
@@ -527,24 +531,33 @@ class Phase6TradeRuntime:
 
     async def reconcile(self) -> None:
         instant = now()
-        await TradeMinuteFinalizer(
-            trade_repository=self.trades, statistics_repository=self.statistics
-        ).run_once(instant)
-        reconciler = StatisticsReconciler(
-            self.database,
-            self.statistics,
-            retention=self.retention,
-            required_namespaces=self._required_namespaces(),
-        )
-        for instrument in await self._instruments():
-            await reconciler.recompute_range(
-                instrument["id"], instant - timedelta(days=7), instant, 1, now=instant, routine=True
+        instruments = await self._instruments()
+        if self.settings.runtime_profile is not RuntimeProfile.TRAINING_V1:
+            await TradeMinuteFinalizer(
+                trade_repository=self.trades, statistics_repository=self.statistics
+            ).run_once(instant)
+            reconciler = StatisticsReconciler(
+                self.database,
+                self.statistics,
+                retention=self.retention,
+                required_namespaces=self._required_namespaces(),
             )
+            for instrument in instruments:
+                await reconciler.recompute_range(
+                    instrument["id"],
+                    instant - timedelta(days=7),
+                    instant,
+                    1,
+                    now=instant,
+                    routine=True,
+                )
         async with self.database.acquire() as connection:
             streams = await connection.fetch(
                 "SELECT stream_key FROM collector_checkpoints WHERE feed_type IN "
                 "('candle','funding','open_interest') "
-                "AND checkpoint ? 'statistics_dirty_v1' ORDER BY stream_key"
+                "AND checkpoint ? 'statistics_dirty_v1' "
+                "AND instrument_id=ANY($1::bigint[]) ORDER BY stream_key",
+                [instrument["id"] for instrument in instruments],
             )
         for stream in streams:
             await self.coordinator.recompute_dirty_stream(stream["stream_key"], instant)

@@ -224,6 +224,12 @@ class BinanceRestClient:
             page_max: int | None = None
             for raw in page:
                 payload = decode_rest_kline(raw)
+                payload = payload.model_copy(
+                    update={
+                        "is_closed": utc_from_epoch(payload.close_time, unit="milliseconds")
+                        < require_utc(self._clock()),
+                    }
+                )
                 if page_max is not None and payload.open_time < page_max:
                     raise SourceContractError("source_pagination_order")
                 page_max = payload.open_time

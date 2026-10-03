@@ -65,6 +65,7 @@ class ArchiveWorker:
         required_namespaces: frozenset[str],
         batch_size: int = 500,
         minute_only: bool = False,
+        instrument_ids: tuple[int, ...] | None = None,
         observe_reducer_buckets: Callable[[int], None] | None = None,
     ) -> None:
         retention.validate()
@@ -81,6 +82,7 @@ class ArchiveWorker:
         self._required_namespaces = required_namespaces
         self._batch_size = batch_size
         self._minute_only = minute_only
+        self._instrument_ids = instrument_ids
         self._observe_reducer_buckets = observe_reducer_buckets
         self.peak_reducer_bucket_count = 0
         self._reconciler = StatisticsReconciler(
@@ -92,7 +94,9 @@ class ArchiveWorker:
         )
 
     async def run_once(self, now: datetime) -> int:
-        claims = await self._imports.claim_due(now, data_type="aggTrades", resolution="")
+        claims = await self._imports.claim_due(
+            now, data_type="aggTrades", resolution="", instrument_ids=self._instrument_ids
+        )
         completed = 0
         for claim in claims:
             if await self._run_claim(claim, now):

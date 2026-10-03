@@ -573,6 +573,92 @@ async def test_archive_registration_is_idempotent_and_only_one_worker_claims(
 
 
 @pytest.mark.database
+async def test_archive_claim_scope_keeps_other_instrument_pending(archive_db):
+    pool, btc_id = archive_db
+    async with pool.acquire() as connection:
+        eth_id = await connection.fetchval(
+            "INSERT INTO instruments(exchange,market_type,symbol,exchange_symbol,base_asset,"
+            "quote_asset,status) VALUES('binance','usd_m_perpetual','ETH/USDT','ETHUSDT',"
+            "'ETH','USDT','TRADING') RETURNING id"
+        )
+    repository = ArchiveImportRepository(pool)
+    await repository.register(_registration(eth_id))
+    await repository.register(_registration(btc_id))
+    instant = datetime(2026, 9, 9, tzinfo=UTC)
+    assert await repository.claim_due(instant, instrument_ids=()) == ()
+    claims = await repository.claim_due(instant, instrument_ids=(btc_id,))
+    assert len(claims) == 1
+    assert claims[0].instrument_id == btc_id
+    async with pool.acquire() as connection:
+        assert (
+            await connection.fetchval(
+                "SELECT status FROM archive_imports WHERE instrument_id=$1", eth_id
+            )
+            == "pending"
+        )
+
+
+@pytest.mark.database
+@pytest.mark.asyncio
+async def test_training_reconciliation_scopes_dirty_replay_and_omits_parents(
+    archive_db, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from historian.config import Settings
+    from historian.domain.lifecycle import RuntimeProfile
+    from historian.runtime.providers import load_provider_configuration
+    from historian.runtime.readiness import ReadinessRegistry
+    from historian.runtime.trade_runtime import Phase6TradeRuntime
+
+    pool, btc_id = archive_db
+    async with pool.acquire() as connection:
+        eth_id = await connection.fetchval(
+            "INSERT INTO instruments(exchange,market_type,symbol,exchange_symbol,base_asset,"
+            "quote_asset,status) VALUES('binance','usd_m_perpetual','ETH/USDT','ETHUSDT',"
+            "'ETH','USDT','TRADING') RETURNING id"
+        )
+        for key, instrument_id in (("btc:dirty", btc_id), ("eth:dirty", eth_id)):
+            await connection.execute(
+                "INSERT INTO collector_checkpoints(stream_key,instrument_id,feed_type,checkpoint) "
+                "VALUES($1,$2,'candle',$3::jsonb)",
+                key,
+                instrument_id,
+                json.dumps({"statistics_dirty_v1": []}),
+            )
+    configuration = load_provider_configuration(
+        Path(__file__).parents[2] / "providers.example.json"
+    )
+    actual = Phase6TradeRuntime(
+        pool,
+        configuration,
+        Settings(
+            database_url="postgresql://unused",
+            api_key="unused",
+            provider_config_path=Path("unused"),
+            mcp_allowed_hosts=("localhost",),
+            runtime_profile=RuntimeProfile.TRAINING_V1,
+        ),
+        ReadinessRegistry(recovery_stable_seconds=0),
+    )
+    actual._instruments = AsyncMock(return_value=({"id": btc_id},))
+    replay = AsyncMock(return_value=0)
+    actual.coordinator.recompute_dirty_stream = replay
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("training source preparation must not finalize raw trades or rebuild parents")
+
+    monkeypatch.setattr("historian.runtime.trade_runtime.TradeMinuteFinalizer", forbidden)
+    monkeypatch.setattr("historian.runtime.trade_runtime.StatisticsReconciler", forbidden)
+    await actual.reconcile()
+    assert [call.args[0] for call in replay.await_args_list] == ["btc:dirty"]
+    async with pool.acquire() as connection:
+        assert await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key='eth:dirty'"
+        ) == json.dumps({"statistics_dirty_v1": []})
+
+
+@pytest.mark.database
 @pytest.mark.asyncio
 async def test_archive_ledger_enforces_sequence_progress_and_completion(
     archive_db: tuple[asyncpg.Pool, int],

@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
+import httpx
+
 from historian.exchanges.binance.archive.catalog import ArchiveObject
 from historian.exchanges.errors import SourceContractError, SourceUnavailable
 
@@ -89,13 +91,16 @@ class ArchiveDownloader:
         return await self.fetch(archive, expected)
 
     async def fetch_checksum(self, archive: ArchiveObject) -> str:
-        checksum_response = await self._client.get(archive.checksum_url)
         try:
-            if checksum_response.status_code != 200:
-                raise SourceUnavailable("archive_checksum_http_error")
-            raw = await _read_body(checksum_response)
-        finally:
-            await checksum_response.aclose()
+            checksum_response = await self._client.get(archive.checksum_url)
+            try:
+                if checksum_response.status_code != 200:
+                    raise SourceUnavailable("archive_checksum_http_error")
+                raw = await _read_body(checksum_response)
+            finally:
+                await checksum_response.aclose()
+        except httpx.RequestError as error:
+            raise SourceUnavailable("archive_transport_unavailable") from error
         return _parse_checksum(raw, _basename(archive.source_url))
 
     async def fetch(self, archive: ArchiveObject, expected_sha256: str) -> VerifiedArchive:
@@ -155,6 +160,9 @@ class ArchiveDownloader:
                 raise SourceContractError("archive_checksum_mismatch")
             part.replace(final)
             return VerifiedArchive(final, actual, size)
+        except httpx.RequestError as error:
+            part.unlink(missing_ok=True)
+            raise SourceUnavailable("archive_transport_unavailable") from error
         except BaseException:
             part.unlink(missing_ok=True)
             raise

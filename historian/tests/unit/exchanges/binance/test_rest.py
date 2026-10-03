@@ -61,6 +61,51 @@ def rest_client(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("elapsed_seconds,closed", [(11, False), (61, True)])
+async def test_rest_kline_finality_uses_injected_clock(elapsed_seconds, closed):
+    start = utc("2026-01-01T00:00:00Z")
+    timestamp = int(start.timestamp() * 1000)
+
+    def handler(request):
+        if int(request.url.params["startTime"]) > timestamp:
+            return httpx.Response(200, json=[])
+        return httpx.Response(
+            200,
+            json=[
+                [
+                    timestamp,
+                    "100",
+                    "100",
+                    "100",
+                    "100",
+                    "1",
+                    timestamp + 59999,
+                    "100",
+                    1,
+                    "1",
+                    "100",
+                    "0",
+                ]
+            ],
+        )
+
+    client, http_client = rest_client(handler)
+    client._clock = lambda: start + timedelta(seconds=elapsed_seconds)
+    async with http_client:
+        rows = [
+            row
+            async for row in client.iter_kline_payloads(
+                symbol="BTCUSDT",
+                start=start,
+                end=start + timedelta(minutes=1),
+                interval_seconds=60,
+            )
+        ]
+    assert len(rows) == 1
+    assert rows[0].is_closed is closed
+
+
+@pytest.mark.asyncio
 async def test_agg_trade_pages_are_half_open_deduplicated_and_cursor_driven() -> None:
     requests: list[httpx.Request] = []
     start_ms = 1_767_225_600_000

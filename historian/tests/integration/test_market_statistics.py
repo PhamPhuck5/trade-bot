@@ -304,8 +304,7 @@ async def test_batch_namespace_replacement_preserves_siblings_and_finality(
     assert all(set(json.loads(row["features"])) == required for row in rows)
     assert all(set(json.loads(row["coverage"])) == required for row in rows)
     assert all(
-        row["source_cutoff"] == bucket.end
-        for row, bucket in zip(rows, buckets, strict=True)
+        row["source_cutoff"] == bucket.end for row, bucket in zip(rows, buckets, strict=True)
     )
     assert all(row["is_final"] is True for row in rows)
 
@@ -915,9 +914,45 @@ async def test_coordinator_replays_only_one_bounded_dirty_window(
         )
     )
     assert calls == [(start, start + timedelta(days=7))]
-    assert read_dirty_ranges(payload) == (
-        StatisticsDirtyRange(start + timedelta(days=7), end),
+    assert read_dirty_ranges(payload) == (StatisticsDirtyRange(start + timedelta(days=7), end),)
+
+
+@pytest.mark.database
+async def test_dirty_replay_defers_current_minute_without_losing_checkpoint(market_statistics_db):
+    connection, instrument_id = market_statistics_db
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(minutes=1)
+    await connection.execute(
+        "INSERT INTO collector_checkpoints(stream_key,instrument_id,feed_type,"
+        "last_event_time,checkpoint) VALUES('test:open',$1,'candle',$2,$3::jsonb)",
+        instrument_id,
+        start,
+        json.dumps(add_dirty_range({"statistics_dirty_generation": 1}, start, end)),
     )
+    coordinator = MarketStatisticsCoordinator(
+        _SingleConnectionPool(connection),
+        StatisticsRepository(),
+        bootstrap_start=start,
+        enabled_feeds={("test", MarketType.SPOT, "BTCUSDT"): frozenset({FeedType.CANDLE})},
+        dirty_replay_duration=DurationCode.PT1M,
+    )
+    calls = []
+
+    async def replay(_instrument_id, replay_start, replay_end, *_args, **_kwargs):
+        calls.append((replay_start, replay_end))
+        return 1
+
+    coordinator.recompute_exact_range = replay
+    assert await coordinator.recompute_dirty_stream("test:open", start + timedelta(seconds=11)) == 0
+    assert calls == []
+    payload = json.loads(
+        await connection.fetchval(
+            "SELECT checkpoint::text FROM collector_checkpoints WHERE stream_key='test:open'"
+        )
+    )
+    assert read_dirty_ranges(payload) == (StatisticsDirtyRange(start, end),)
+    assert await coordinator.recompute_dirty_stream("test:open", end) == 1
+    assert calls == [(start, end)]
 
 
 @pytest.mark.database

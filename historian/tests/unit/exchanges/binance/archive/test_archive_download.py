@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from historian.domain.market import MarketType
@@ -16,7 +17,8 @@ from historian.exchanges.binance.archive.download import (
     ArchiveDownloader,
     ScratchBudget,
 )
-from historian.exchanges.errors import SourceContractError
+from historian.exchanges.errors import SourceContractError, SourceUnavailable
+from historian.runtime.trade_runtime import _ArchiveHTTP
 
 
 class Response:
@@ -97,6 +99,32 @@ async def test_aggregate_scratch_budget_preserves_existing_files(
         lambda: [(path.name, path.read_bytes()) for path in tmp_path.iterdir()]
     )
     assert remaining == [("existing.zip", b"1234")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["checksum", "download", "stream"])
+async def test_archive_network_timeout_is_retryable_and_cleans_partial(tmp_path, stage):
+    class BrokenStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"partial"
+            raise httpx.ReadTimeout("stream stalled")
+
+    def handler(request):
+        if request.url.path.endswith(".CHECKSUM"):
+            if stage == "checksum":
+                raise httpx.ReadTimeout("checksum stalled")
+            return httpx.Response(
+                200, content=("a" * 64 + "  BTCUSDT-aggTrades-2025-01-02.zip").encode()
+            )
+        if stage == "download":
+            raise httpx.ConnectTimeout("connection stalled")
+        return httpx.Response(200, stream=BrokenStream())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        downloader = ArchiveDownloader(_ArchiveHTTP(client), tmp_path)
+        with pytest.raises(SourceUnavailable):
+            await downloader.download(archive(None))
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.asyncio

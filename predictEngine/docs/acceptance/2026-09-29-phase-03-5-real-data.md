@@ -1,5 +1,61 @@
 # Phase 3.5 — real-data acceptance (2026-10-01)
 
+## 2026-10-03 — chẩn đoán worker đứng và tạm ưu tiên BTC
+
+Theo yêu cầu operator, chỉ **xử lý BTC tạm thời**. Đây không phải thay đổi
+population của dataset: canonical export/config và acceptance guard vẫn cần
+BTC/ETH/SOL cho toàn bộ frozen range `[2020-01-01,2026-09-28)` UTC.
+Không xóa dữ liệu, archive ledger hay checkpoint ETH/SOL. Muốn hoàn thành
+full-history acceptance phải bật lại ETH/SOL sau lượt ưu tiên BTC.
+
+Đã đối chiếu lại yêu cầu Phase 0–3.5 và các contract input/feature/label/dataset/
+Historian export: PT1M schema 1 và candle 60s là nguồn chuẩn, 5m/15m được suy ra
+downstream; không thêm model selection, training hay gap simulation.
+
+Hai lỗi mới gây đứng, không phải thiếu storage:
+
+- Archive worker gặp `httpx.ReadTimeout`, lỗi chưa được chuyển sang lỗi nguồn
+  retryable nên worker chết. Claim BTC ngày 2021-01-05 mắc ở `downloading`.
+- REST đánh nến 10:21 là closed ngay lúc 10:21:11 dù close_time là
+  10:21:59.999. Dirty replay xử lý phút chưa đóng và vi phạm
+  `source_cutoff <= computed_at`, làm reconciliation worker chết.
+
+Container/API liveness không chứng minh các worker còn tiến triển.
+Khi dừng app để sửa, BTC đã xử lý 200,248,836 aggregate rows đến hết 2021-01-04;
+ETH 107,807,497 rows đến cùng ngày, SOL 12,158,804 rows đến hết 2021-01-31.
+Export không chứa raw aggTrades nhưng vẫn phải đọc archive để tính trade
+statistics; không thể suy ra trade namespace từ candle để bỏ bước này.
+
+Bản sửa giới hạn cả archive claims và dirty replay theo configured instrument IDs,
+chuyển lỗi network checksum/download/body sang retryable và dọn partial,
+giữ nến chưa đóng là provisional, hoãn replay phút hiện tại nhưng giữ dirty tail.
+Training source preparation không chạy raw-trade finalizer hoặc coarse-parent
+reconciliation; normal profile giữ nguyên. Mở lại ETH/SOL bằng danh sách symbols
+trong `historian/providers.training-v1.json`, không reset ledger.
+
+Verification: Historian suite **1046 passed / 8 e2e deselected** trong 399.00s
+trên `historian_test` riêng; Ruff pass, mypy 110 source files pass.
+Không gọi e2e deselected là đã verify. Không thay PredictEngine production code.
+Docker deploy image
+`sha256:0d21def531d173be8fee7718fa35988c2bca53e821ae0bded31dd8d18030b13c`;
+config trong container chỉ `BTCUSDT`. Recover đúng một abandoned claim BTC
+Jan5 khi app dừng, không reset dữ liệu.
+
+Live snapshot `2026-10-03T11:16:58Z`:
+
+- BTC đã hoàn tất archive 2021-01-05, chuyển sang 2021-01-06.
+- Final PT1M BTC tăng từ 413,477 (11:13:59Z, trước deploy) lên 423,557.
+- Readiness ready, workers running=9 / retrying=0 / failed=0.
+  Data health vẫn degraded vì archive bootstrap/gaps/optional OI chưa current;
+  không gọi đây là full data coverage.
+- ETH/SOL archive job counts/attempts/last-update và toàn bộ checkpoint
+  hashes/updated_at giống snapshot trước deploy: không xử lý hai symbol này.
+
+**Chưa nhận full export/dataset mới**, Task 9/full acceptance vẫn pending.
+Guard vẫn 30,000,000,000 bytes tổng PGDATA + scoped D data; snapshot trước deploy
+9,738,860,735 bytes, raw `market_trades=0`, guardian `waiting_for_full_sources`.
+Không đặt reserve 8 GiB và không thu hẹp lịch sử để vượt acceptance.
+
 ## 2026-10-03 — tiếp tục backfill sau khi dọn ổ C
 
 Trạng thái: **in progress / chưa đạt full-history acceptance**. Phạm vi vẫn
