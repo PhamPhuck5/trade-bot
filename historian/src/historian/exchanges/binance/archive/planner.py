@@ -93,12 +93,14 @@ class ArchivePlanner:
         *,
         monthly_archive_max_bytes: int = 536_870_912,
         planning_state: ArchivePlanningState | None = None,
+        minute_only: bool = False,
     ) -> None:
         self._catalog = catalog
         self._selector = AdaptiveArchiveSelector(
             monthly_archive_max_bytes=monthly_archive_max_bytes
         )
         self._planning_state = planning_state
+        self._minute_only = minute_only
 
     async def plan(self, request: ArchivePlanRequest) -> tuple[ArchivePlanItem, ...]:
         start = _aligned_day(request.start)
@@ -136,7 +138,7 @@ class ArchivePlanner:
             request.now,
             request.retention,
         )
-        if archive.data_type == "klines":
+        if archive.data_type == "klines" or self._minute_only:
             desired = tuple(duration for duration in desired if duration is DurationCode.PT1M)
         purpose = request.purpose
         if self._planning_state is not None:

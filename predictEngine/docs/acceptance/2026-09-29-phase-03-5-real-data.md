@@ -1,5 +1,54 @@
 # Phase 3.5 — real-data acceptance (2026-10-01)
 
+## 2026-10-03 — tiếp tục backfill sau khi dọn ổ C
+
+Trạng thái: **in progress / chưa đạt full-history acceptance**. Phạm vi vẫn
+2020/onboarding đến `2026-09-28T00:00:00Z`; không thu hẹp lịch sử, không chạy train
+hoặc mô phỏng gap. Các receipt smoke phía dưới đã superseded.
+
+Nguyên nhân mới đã xác nhận bằng stack Python: archive worker đọc lại aggTrades
+để tính parent tuần/tháng trong vòng lặp đồng bộ, không nhường event loop.
+API unhealthy và candle/statistics finalization đứng hơn 4 giờ dù CPU cao.
+Không phải lỗi permission Docker hay thiếu storage ở snapshot này.
+
+Bản sửa đã triển khai:
+
+- Nhường event loop mỗi 1.000 trade ở primary scan và parent scan.
+- `training_v1` chỉ chuẩn bị statistics PT1M ở archive planner/worker, không
+  đọc lại archive để dựng coarse parents. Normal runtime giữ hành vi cũ.
+  Đây là cùng phạm vi với dirty replay PT1M của training; 5m/15m tính downstream.
+  Consumer training khác cần coarse statistics phải rebuild riêng.
+- Không xóa/reset PostgreSQL volume, source rows hoặc checkpoints.
+- Image: `sha256:c7ea20af487b1a8e2bf0b7493ed33b574b3d0dba5ec38d7232ae424ae7b850b9`.
+- TDD RED→GREEN: real ZIP/event-loop heartbeat; isolated PostgreSQL test
+  chứng minh training 1.440 PT1M, normal thêm 24 PT1H + 1 P1D, raw trades bằng 0;
+  planner bỏ qua archive đủ PT1M thay vì re-register vì thiếu coarse output.
+- Historian suite: **1.036 passed / 8 e2e deselected**, Ruff pass, mypy 110 files pass.
+  Database test chỉ là `historian_test`, không reset schema của source `historian`.
+
+Snapshot `2026-10-03T07:24:08Z` (14:24 giờ Việt Nam/Thái Lan):
+
+| Evidence | Giá trị |
+| --- | --- |
+| App / PostgreSQL | healthy / healthy |
+| API live dưới tải archive | HTTP 200, khoảng 0,405 giây |
+| ETH May 2020 archive progress | 431.194 → 2.543.950 rows trong khoảng 108 giây |
+| BTC PT1M candle / final | 139.680 / 100.997 |
+| ETH PT1M candle / final | 129.600 / 90.720 |
+| SOL PT1M candle / final | 127.520 / 0 (trade archives chưa tới SOL) |
+| Raw `market_trades` | 0 |
+| Scoped storage PGDATA + D archive/export/dataset | 6.140.549.681 / 30.000.000.000 bytes |
+
+Guardian đã được resume, PID ghi nhận lúc khởi động: `20332`; state vẫn
+`waiting_for_full_sources` và cập nhật mỗi phút trong workspace plan.
+Job sẽ đợi đủ full source, request real export, dừng ingestion sau export,
+materialize dataset, verify receipt rồi dọn đúng aggTrade scratch.
+Chưa có full export/dataset mới; máy và Docker phải tiếp tục chạy.
+Dataset giữ cap 25 GiB và cap operator theo ngân sách tổng còn lại, không yêu cầu
+reserve 8 GiB. Nếu thiếu dung lượng, giữ dữ liệu và báo shortfall thay vì tự rút scope.
+
+
+
 ## Kết quả và phạm vi
 
 **Superseded / chưa được dùng làm gate hoàn tất:** lần chạy dưới đây PASS về cấu trúc artifact

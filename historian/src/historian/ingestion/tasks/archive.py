@@ -64,6 +64,7 @@ class ArchiveWorker:
         feature_schema_version: int,
         required_namespaces: frozenset[str],
         batch_size: int = 500,
+        minute_only: bool = False,
         observe_reducer_buckets: Callable[[int], None] | None = None,
     ) -> None:
         retention.validate()
@@ -79,6 +80,7 @@ class ArchiveWorker:
         self._feature_schema_version = feature_schema_version
         self._required_namespaces = required_namespaces
         self._batch_size = batch_size
+        self._minute_only = minute_only
         self._observe_reducer_buckets = observe_reducer_buckets
         self.peak_reducer_bucket_count = 0
         self._reconciler = StatisticsReconciler(
@@ -118,13 +120,14 @@ class ArchiveWorker:
                 await self._imports.mark_stale(claim.id, expected_sha256)
                 return False
             if await self._complete_unchanged_if_present(claim, expected_sha256):
-                await self._reconciler.recompute_range(
-                    claim.instrument_id,
-                    claim.period_start,
-                    claim.period_end,
-                    self._feature_schema_version,
-                    now=now,
-                )
+                if not self._minute_only:
+                    await self._reconciler.recompute_range(
+                        claim.instrument_id,
+                        claim.period_start,
+                        claim.period_end,
+                        self._feature_schema_version,
+                        now=now,
+                    )
                 logger.info(
                     "archive replay skipped",
                     extra={
@@ -142,13 +145,14 @@ class ArchiveWorker:
             )
             await self._imports.mark_processing(claim.id)
             await self._process_verified(claim, archive, verified, now)
-            await self._reconciler.recompute_range(
-                claim.instrument_id,
-                claim.period_start,
-                claim.period_end,
-                self._feature_schema_version,
-                now=now,
-            )
+            if not self._minute_only:
+                await self._reconciler.recompute_range(
+                    claim.instrument_id,
+                    claim.period_start,
+                    claim.period_end,
+                    self._feature_schema_version,
+                    now=now,
+                )
         except asyncio.CancelledError:
             await asyncio.shield(
                 self._imports.mark_retry(claim.id, now, "archive_processing_interrupted")
@@ -222,7 +226,7 @@ class ArchiveWorker:
     ) -> None:
         durations = tuple(
             duration
-            for duration in DurationCode
+            for duration in ((DurationCode.PT1M,) if self._minute_only else DurationCode)
             if _desired_at_source_end(self._retention, duration, archive.period_end, now)
         )
         reducers = {
@@ -269,6 +273,8 @@ class ArchiveWorker:
 
         for trade in iter_archive_agg_trades(verified, archive, received_time=now):
             row_count += 1
+            if row_count % 1000 == 0:
+                await asyncio.sleep(0)
             min_event_time = (
                 trade.event_time
                 if min_event_time is None
@@ -319,6 +325,8 @@ class ArchiveWorker:
     async def _cross_source_parents(
         self, claim: ArchiveClaim, verified: VerifiedArchive, now: datetime
     ) -> tuple[list[TradeNamespaceWrite], list[Path]]:
+        if self._minute_only:
+            return [], []
         writes: list[TradeNamespaceWrite] = []
         paths: list[Path] = []
         try:
@@ -431,7 +439,11 @@ class ArchiveWorker:
                     paths.append(source_file.path)
             checksums.append(source_file.actual_sha256.lower())
             segment_end = min(parent.end, component.period_end)
-            for trade in iter_archive_agg_trades(source_file, archive, received_time=now):
+            for row_count, trade in enumerate(
+                iter_archive_agg_trades(source_file, archive, received_time=now), start=1
+            ):
+                if row_count % 1000 == 0:
+                    await asyncio.sleep(0)
                 if cursor <= trade.event_time < segment_end:
                     accumulator.add(trade)
                     first_event = trade.event_time if first_event is None else first_event

@@ -158,6 +158,32 @@ async def test_rolling_finalization_uses_only_closed_utc_days() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("completed", [False, True])
+async def test_training_planner_only_requests_missing_minute_statistics(completed):
+    state = FakePlanningState(
+        ArchivePlanningSnapshot(
+            current_checksum="a" * 64,
+            completed_checksum="a" * 64 if completed else None,
+            completed_durations=frozenset({DurationCode.PT1M}) if completed else frozenset(),
+            daily_coverage_durations=frozenset(),
+        )
+    )
+    plan = await ArchivePlanner(FakeCatalog(), planning_state=state, minute_only=True).plan(
+        request(
+            start="2025-01-01T00:00:00Z",
+            end="2025-02-01T00:00:00Z",
+            now="2026-01-01T00:00:00Z",
+            purpose=ArchivePurpose.COLD_BOOTSTRAP,
+        )
+    )
+    if completed:
+        assert plan == (), "completed training minutes must not be re-registered for coarse data"
+    else:
+        assert len(plan) == 1
+        assert plan[0].desired_durations == (DurationCode.PT1M,)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("monthly_size", [1, 536_870_912])
 async def test_complete_cold_month_uses_monthly_at_or_below_size_limit(
     monthly_size: int,

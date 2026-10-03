@@ -663,6 +663,58 @@ class _FixtureDownloader:
 
 
 @pytest.mark.database
+@pytest.mark.parametrize("minute_only", [False, True])
+async def test_archive_training_prepares_minutes_without_coarse_replay(
+    archive_db, tmp_path, minute_only
+):
+    pool, instrument_id = archive_db
+    start = datetime(2020, 1, 1, tzinfo=UTC)
+    path = tmp_path / "BTCUSDT-aggTrades-2020-01-01.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("BTCUSDT-aggTrades-2020-01-01.csv", "1,100,2,1,2,1577836800000,false\n")
+    checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+    downloader = _FixtureDownloader(VerifiedArchive(path, checksum, path.stat().st_size))
+    imports = ArchiveImportRepository(pool)
+    await imports.register(
+        replace(
+            _registration(instrument_id),
+            period_kind=ArchivePeriodKind.DAILY,
+            period_end=start + timedelta(days=1),
+            source_url="https://data.binance.vision/BTCUSDT-aggTrades-2020-01-01.zip",
+        )
+    )
+    worker = ArchiveWorker(
+        pool,
+        imports,
+        StatisticsRepository(),
+        downloader,
+        retention=StatisticsRetentionPolicy(),
+        feature_schema_version=1,
+        required_namespaces=frozenset({"trades"}),
+        minute_only=minute_only,
+    )
+    assert await worker.run_once(start + timedelta(days=2)) == 1
+    async with pool.acquire() as connection:
+        counts = dict(
+            await connection.fetch(
+                "SELECT duration_code,count(*)::int FROM market_statistics GROUP BY duration_code"
+            )
+        )
+        assert counts == ({"PT1M": 1440} if minute_only else {"PT1M": 1440, "PT1H": 24, "P1D": 1})
+        assert await connection.fetchval("SELECT count(*) FROM market_trades") == 0
+        assert await connection.fetchval("SELECT status FROM archive_imports") == "completed"
+        features = json.loads(
+            await connection.fetchval(
+                "SELECT features->'trades' FROM market_statistics "
+                "WHERE duration_code='PT1M' AND start_time=$1",
+                start,
+            )
+        )
+        assert features["aggregate_event_count"] == 1
+        assert features["underlying_trade_count"] == 2
+
+
+@pytest.mark.database
 async def test_eol_children_rebuild_from_aligned_archive_without_raw(
     archive_db: tuple[asyncpg.Pool, int],
     tmp_path: Path,

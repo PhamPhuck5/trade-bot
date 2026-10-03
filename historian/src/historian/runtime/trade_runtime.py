@@ -385,6 +385,7 @@ class Phase6TradeRuntime:
                     catalog,
                     monthly_archive_max_bytes=self.settings.monthly_archive_max_bytes,
                     planning_state=planning_state,
+                    minute_only=self.settings.runtime_profile is RuntimeProfile.TRAINING_V1,
                 ),
                 "klines": ArchivePlanner(
                     _KlineArchiveCatalog(
@@ -412,6 +413,7 @@ class Phase6TradeRuntime:
                     feature_schema_version=1,
                     required_namespaces=self._required_namespaces(),
                     batch_size=min(500, self.settings.archive_statistics_batch_rows),
+                    minute_only=self.settings.runtime_profile is RuntimeProfile.TRAINING_V1,
                 ),
                 CandleArchiveWorker(self.database, self.imports, downloader),
             )
