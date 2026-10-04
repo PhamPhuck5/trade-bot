@@ -154,3 +154,44 @@ def test_parser_preserves_stable_source_contract_error_codes(
         )
 
     assert caught.value.code == expected_code
+
+
+def test_parser_skips_identical_adjacent_exchange_rows(tmp_path: Path) -> None:
+    zip_path = tmp_path / "BTCUSDT-aggTrades-2025-01-02.zip"
+    duplicate = "1,100,2,1,2,1735776000000000,True\n"
+    with ZipFile(zip_path, "w") as container:
+        container.writestr(
+            "BTCUSDT-aggTrades-2025-01-02.csv",
+            duplicate + duplicate + "2,101,3,3,3,1735776000001000,False\n",
+        )
+
+    rows = list(
+        iter_archive_agg_trades(
+            VerifiedArchive(zip_path, "0" * 64, zip_path.stat().st_size),
+            _archive(path=zip_path),
+            received_time=datetime.now(UTC),
+        )
+    )
+
+    assert [row.native_aggregate_id for row in rows] == [1, 2]
+
+
+def test_parser_rejects_conflicting_duplicate_identity(tmp_path: Path) -> None:
+    zip_path = tmp_path / "BTCUSDT-aggTrades-2025-01-02.zip"
+    with ZipFile(zip_path, "w") as container:
+        container.writestr(
+            "BTCUSDT-aggTrades-2025-01-02.csv",
+            "1,100,2,1,2,1735776000000000,True\n"
+            "1,100,3,1,2,1735776000000000,True\n",
+        )
+
+    with pytest.raises(SourceContractError) as caught:
+        list(
+            iter_archive_agg_trades(
+                VerifiedArchive(zip_path, "0" * 64, zip_path.stat().st_size),
+                _archive(path=zip_path),
+                received_time=datetime.now(UTC),
+            )
+        )
+
+    assert caught.value.code == "archive_rows_not_strictly_ordered"

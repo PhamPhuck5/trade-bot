@@ -36,13 +36,17 @@ def iter_archive_agg_trades(
             header = {value.strip().lower() for value in first}
             has_header = "price" in header and ("quantity" in header or "qty" in header)
             rows = reader if has_header else chain((first,), reader)
-            previous: tuple[datetime, int] | None = None
+            previous: AggTrade | None = None
             for row in rows:
                 trade = _row(row, archive, received_time)
                 key = (trade.event_time, trade.native_aggregate_id)
-                if previous is not None and key <= previous:
-                    raise SourceContractError("archive_rows_not_strictly_ordered")
-                previous = key
+                if previous is not None:
+                    previous_key = (previous.event_time, previous.native_aggregate_id)
+                    if key == previous_key and trade == previous:
+                        continue
+                    if key <= previous_key:
+                        raise SourceContractError("archive_rows_not_strictly_ordered")
+                previous = trade
                 yield trade
     except (csv.Error, UnicodeError, ValueError, IndexError, KeyError):
         raise SourceContractError("archive_row_invalid") from None
