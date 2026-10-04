@@ -12,7 +12,7 @@
       "markets": [
         {
           "type": "usd_m_perpetual",
-          "symbols": ["BTCUSDT"],
+          "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
           "feeds": {
             "agg_trade": {"enabled": true, "required_for_ready": true, "max_lag_seconds": 30, "poll_seconds": null},
             "candle": {"enabled": true, "required_for_ready": true, "max_lag_seconds": 150, "poll_seconds": null},
