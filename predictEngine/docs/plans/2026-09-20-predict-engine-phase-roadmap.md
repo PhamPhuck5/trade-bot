@@ -146,8 +146,10 @@ không đưa transport, scheduling hoặc model-role selection vào predictEngin
 - Không chọn primary/fallback, không freeze `ModelInputContract`, không tạo temporal folds/locked OOS.
 
 **Trạng thái implementation:** Tasks 1–8 đã có code/unit/integration evidence trên nhánh
-`feature/predict-engine-phase-3-5-dataset-materialization`. Task 9 chỉ hoàn tất khi command chạy trên
-completed Historian export thật và acceptance record ghi exact dataset/checksum/coverage/size.
+`feature/predict-engine-phase-3-5-dataset-materialization`. Task 9 real-data acceptance đã PASS
+với dataset `0aa3e6db161885506c93509b`, 1,065,336 rows, 151,396,242 bytes.
+[Acceptance record](../acceptance/2026-09-29-phase-03-5-real-data.md) giữ exact lineage/checksums,
+verification và coverage limitations. Gate materialization không chứng minh model/fold readiness.
 
 **Exit gate:** Cùng logical export/config tạo cùng dataset ID dù đổi physical batch size; artifact có
 đủ 5 files, source lineage, coverage/omission evidence, không vượt 25 GiB và không chứa model routing.

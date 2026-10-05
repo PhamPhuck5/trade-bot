@@ -70,7 +70,9 @@ không phải zero. `market_v1` đọc trực tiếp trade statistics chuẩn h�
 Quality tier gồm `FULL`, `DEGRADED`, `MINIMAL`, `UNAVAILABLE`; `FULL` chỉ đi với
 `gap_profile=none`. Thiếu trade activity, funding, OI hoặc context cap row ở `DEGRADED` nhưng
 không chặn việc tạo feature row; thiếu/stale price anchor mới tạo `UNAVAILABLE`. `gap_profile`
-được derive deterministic từ coverage/gap metadata và là contract đầu vào cho fallback routing.
+được derive deterministic từ coverage/gap metadata và là diagnostics của feature-set version.
+Phase 4–7 đánh giá lại eligibility theo input contract của từng model: missing feature mà model
+không dùng không tự kích hoạt fallback.
 
 ## Multi-horizon labels và dataset
 
@@ -127,6 +129,12 @@ disk free space và chỉ publish bằng atomic rename. Disk shortage trả
 `dataset_disk_space_insufficient` cùng `required_bytes`, `available_bytes`, `shortfall_bytes`; pipeline
 không tự cắt history/horizon/variant. Dataset manifest giữ source export/artifact checksums,
 target/context identities và coverage checksum để audit độc lập sau explicit Historian cleanup.
+
+Canonical `scenarios=[]`; gap simulation chỉ dành cho config/artifact riêng.
+[Real-data acceptance](docs/acceptance/2026-09-29-phase-03-5-real-data.md) ghi receipt và giới hạn
+nguồn. Snapshot hiện hành dài 246.69 ngày, không đủ cho default multi-year folds của Phase 4.
+Đọc [output contract](docs/reports/phase-03-5-report.md) và coverage trước khi chọn input:
+funding/OI features đều missing, global PT1M cutoff khiến nhiều return features missing.
 
 Phase 3.5 chỉ mô tả observed/natural/simulated variants và coverage facts. Nó không chọn
 primary/fallback, không freeze `ModelInputContract`, không tạo folds hoặc locked OOS. Phase 4 dùng

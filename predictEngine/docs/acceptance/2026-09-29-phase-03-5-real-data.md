@@ -1,4 +1,111 @@
-# Phase 3.5 — real-data acceptance (2026-10-01)
+# Phase 3.5 — real-data acceptance (2026-10-05)
+
+## 2026-10-05 — current acceptance run (2026 three-coin restart)
+
+This section supersedes the older 2020/full-history and smoke operational snapshots below.
+The operator subsequently backed up/deleted the old volume and selected BTC/ETH/SOL
+history beginning **2026-01-01**. It does not claim six years of source data.
+
+Current frozen source: `[2026-01-01T00:00:00Z, 2026-09-04T16:33:00Z)` UTC,
+the common static end captured at run start; no finality policy was bypassed.
+
+- Completed source export: `198d7990-de7b-4866-b472-a33c206e8b01`, manifest v2,
+  15 selections, 81 Parquet artifacts, 2,133,621 rows.
+- Each BTC/ETH/SOL selection has 355,233 closed 1m candles and 355,233 final PT1M
+  statistics. Native funding was backfilled through the frozen range: 741 settlements
+  per coin. Native OI 60s/300s has zero rows in this range; expired historical OI
+  cannot be recovered by changing configuration and is not synthesized.
+- Superseded export `f09f47cb-9b12-418a-b6c5-57c258973d46` had only four funding
+  settlements per coin. Its materialization was stopped; it is not the acceptance source.
+- Preparation revision: `07587ec0526fa1a7dc096be86529ba89a4c450c9`.
+  Target BTC; ETH/SOL context; 1m decisions; horizons 5/15/60; `scenarios=[]`.
+- Ingestion stopped after export. Dataset published at `2026-10-05T06:25:54Z`:
+  `D:\AIproject\predict-engine\datasets\0aa3e6db161885506c93509b`.
+  Independent artifact verification passed: **Task 9 real-data acceptance PASS**
+  for this exact immutable snapshot; not a model/fold/training-readiness claim.
+- 355,112 candidate decisions / observed variants, 1,065,336 base examples / rows,
+  zero omissions. Decision bounds are `2026-01-01T01:00:00Z` through
+  `2026-09-04T15:31:00Z` inclusive, with 355,112 rows per horizon.
+- Actual package total: 151,396,242 bytes (about 144.4 MiB), exactly five files:
+
+  | Component | Bytes |
+  |---|---:|
+  | `dataset.parquet` | 151,280,970 |
+  | `manifest.json` | 15,764 |
+  | `coverage.json` | 20,050 |
+  | `source-manifest.json` | 79,458 |
+  | `omissions.jsonl` | 0 |
+
+  Source manifest SHA-256: `b5700d8652845c007a029b79d5d180ddb56cc966ecac4302674370b15fe2d8d2`.
+  Dataset Parquet SHA-256: `8057d3d1fce26662484faed1206f5391a779165c55ea7bf0161f619d9000b978`.
+  Coverage SHA-256: `f0e763a072864a72be1f2ccb33e9f0229d2c7c03e2d73be0b29ec45e296ba0ba`.
+  Logical rows SHA-256: `b973b1aba436860d97d8a5701ec418d5495ae3d8c4864fe2a5b67c6127215b5f`.
+  Both omission digests are SHA-256 of empty bytes:
+  `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
+- Canonical dataset upper bound remains 25 GiB. This run uses the smaller runtime cap
+  24,181,820,781 bytes, keeping existing scoped DB/source files plus dataset within
+  the operator's 30,000,000,000-byte budget. No fixed 8-GiB reserve or time-range
+  reduction is imposed.
+- Current verification: 212 PredictEngine tests passed, Ruff passed, mypy passed
+  for 39 source files. Independent verification passed all physical source/output
+  hashes, exact five files/self-inclusive sizes, canonical logical digests, every
+  row's key/order/base identity, strict candle entry/exit/return/direction and label
+  chronology, mask/age consistency and actual funding availability. Realized risk
+  was independently recomputed on 533 deterministically dispersed rows.
+- Fresh operational audit before evidence archival: PGDATA 5,202,304,746 bytes;
+  scoped D scratch/source/export/dataset files 767,270,715 bytes; combined
+  5,969,575,461 bytes, below 30 GB. D free 19,427,229,696 bytes. No staging sibling,
+  no raw aggTrade scratch, no raw trade DB rows. Ingestion stays stopped; DB is healthy.
+
+Verification commands (run from the feature worktree, no training):
+
+```powershell
+.\predictEngine\.venv\Scripts\python.exe -m pytest predictEngine/tests -q -p no:cacheprovider --basetemp .tmp-phase35-final-20261005
+.\predictEngine\.venv\Scripts\python.exe -m ruff check predictEngine/src predictEngine/tests
+.\predictEngine\.venv\Scripts\python.exe -m mypy predictEngine/src
+.\predictEngine\.venv\Scripts\predict-engine-prepare-dataset.exe --help
+```
+
+Operational evidence is archived outside Git at
+`D:\AIproject\historian\exports\.operations\phase35-acceptance-20261005`:
+exact CLI receipt, effective config, independent verifier/result, run logs and ledger.
+Recheck the artifact with the worktree's Python and the archived
+`verify-real-20261005.py`; it imports no production dataset/feature helper.
+The archived operator materializer is an audit record tied to its original worktree
+location; normal regeneration uses the public CLI and the saved effective config.
+
+Real-run prerequisites preserve semantics: bounded PIT lookups, checksum-verified
+dense row-group pruning, exact UTC-microsecond decoding, bounded immutable bar
+reuse, and native gap scope. In particular an OI gap does not mark verified trade
+price bars incomplete; auxiliary gap metadata is retained, not erased.
+
+Funding backfill retains actual `received_time`; source availability and feature
+availability are different. Historical funding rows are not retroactively declared
+available at older decision times. OI/funding missingness must remain visible to
+Phase 3.6/4 rather than becoming model routing inside Phase 3.5.
+
+Important coverage evidence, not a model-ready claim:
+
+- All 1,065,336 rows are observed `natural_gap`, with `multi_family_gap` diagnostics;
+  no simulated variants, no model routing. Quality counts: 852,294 `minimal`,
+  213,042 `degraded`, zero `full`.
+- Funding source has 741 settlements per coin, but every BTC funding row was
+  received after this historical decision range. Funding/OI features are missing
+  on all 355,112 decisions; they are not backdated or fabricated.
+- Historian row-level statistics `source_cutoff` is the maximum namespace cutoff.
+  A sampled PT1M row ending 00:01 has trades cutoff 00:01 but native OI cutoff 00:05.
+  The existing Phase-2 PIT contract waits for the global cutoff, so price/context
+  anchors often lag by 1–4 minutes; BTC `return_1m` is missing on 284,089 decisions.
+  Missing return features are therefore not evidence of absent candles/archive rows.
+  This materialization does not silently switch to namespace-specific availability.
+  Such a contract/producer change needs a separate explicit review.
+- No raw aggTrade rows are persisted (`market_trades=0`). The stopped worker's
+  single zero-byte aggTrade partial was removed; candle scratch and both source
+  exports are preserved. Dataset preparation does not delete source Parquet.
+
+The 246.69-day source population (nine calendar-month shards) does **not** satisfy Phase 4's multi-year
+default fold protocol (365-day minimum training span, 180-day locked OOS, eight folds).
+
 
 ## 2026-10-03 — chẩn đoán worker đứng và tạm ưu tiên BTC
 
