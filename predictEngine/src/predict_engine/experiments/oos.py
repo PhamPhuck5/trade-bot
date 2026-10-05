@@ -63,7 +63,14 @@ def seal_oos(ref: DatasetRef, start: datetime, end: datetime, output: Path) -> L
         stream.flush()
         os.fsync(stream.fileno())
     try:
-        os.link(temporary, output)
+        try:
+            os.link(temporary, output)
+        except OSError as error:
+            if os.name != "nt" or getattr(error, "winerror", None) not in (1, 50):
+                raise
+            # exFAT has no hard links. Windows rename always refuses an existing
+            # destination, unlike POSIX rename; both paths publish the same staged bytes.
+            os.rename(temporary, output)
     except FileExistsError:
         return seal_oos(ref, start, end, output)
     finally:
