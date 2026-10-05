@@ -158,6 +158,7 @@ class FoldSpec(FrozenModel):
     validation_end: UtcDateTime
     effective_lookahead_minutes: int = Field(gt=0)
     embargo_end: UtcDateTime
+    prior_embargo_windows: tuple[tuple[UtcDateTime, UtcDateTime], ...] = ()
 
     @model_validator(mode="after")
     def validate_boundaries(self) -> FoldSpec:
