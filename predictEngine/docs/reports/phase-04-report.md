@@ -1,6 +1,6 @@
 # Phase 4 report — Baseline experiment / Phase-5 handoff
 
-Ngày đối chiếu: 2026-10-06. **Real-run gate: PASS; whole-branch final review: pending.**
+Ngày đối chiếu: 2026-10-06. **Real-run gate: PASS; whole-branch review + one verified TDD fix pass: complete.**
 Code ở branch `feature/predict-engine-phase-04-baselines`, worktree
 `C:/Users/ADMIN/Documents/code/py/bot/.worktrees/predict-phase-04-baselines`; chưa merge main.
 Tài liệu này có bản visible trong main, không có nghĩa main đã chứa implementation.
@@ -13,13 +13,13 @@ Tài liệu này có bản visible trong main, không có nghĩa main đã chứ
   Snapshot này được chấp nhận, không chờ dữ liệu sát hôm nay; không gọi Historian/download data.
 - Parquet SHA: `8057d3d1fce26662484faed1206f5391a779165c55ea7bf0161f619d9000b978`.
 - Dataset generation revision: `07587ec0526fa1a7dc096be86529ba89a4c450c9`.
-- Experiment: `46cc3c78b66d98fb354369d6`; producer/fitting revision:
-  `fd99c32916be0da2ea3a9e6a7119833aa69d427e`, clean code, Python 3.13.15.
-- Config ID: `389f49f8fe81a5b83c922c9d90263058daa944f23ceffc3b2efa682563583ce9`.
-- Accepted review ID: `2f410c0b68d8989d3b3b5ba78285e42d31d18c6b37034d6321f5b4e2d7c1b542`.
-- Artifact root: `D:/AIproject/predict-engine/experiments/46cc3c78b66d98fb354369d6`.
+- Experiment: `62cc731ed40ac53f86d513ea`; producer/fitting revision:
+  `06b47787515d96e1e3e28b034a449824bb32eaf1`, clean code, Python 3.13.15.
+- Config ID: `c6cc14588125d5f78d0b9d64e8d4d78f80466d683f83939358249a60398ff14a`.
+- Accepted review ID: `3f24a48eede5dfd36b05624de29aadfa41797867f85ef77a0d9be74afae06b0b`.
+- Artifact root: `D:/AIproject/predict-engine/experiments/62cc731ed40ac53f86d513ea`.
 - MLflow root: `D:/AIproject/predict-engine/mlruns`;
-  parent run `8eb12fb9bbb9422ea7f887d0412cb8ed`.
+  parent run `f9d8fdd83928478da5e0ce21c212b74f`.
 
 Manifest/checksums trong artifact là source of truth; không suy identity từ tên folder.
 Source-time policy giữ nguyên `phase2_global_statistics_cutoff_received_time_v1`.
@@ -71,7 +71,7 @@ Phase 5 phải công bố contract cho candidate mới, không mặc định reu
 | dataset-manifest.json, config.json | Copy metadata immutable và numeric protocol/cost/anomaly settings |
 | contracts.json, processing.json, frozen-review.json, input-review.json | Exact selected rules/order, proposal IDs, accepted health-only disposition, preprocessing declarations |
 | fold-manifest.json, oos-seal.json | Shared UTC half-open windows, purge/embargo; sealed OOS state |
-| support.json, condition-support.json | Mọi baseline/fold status, row/weight/class support; riêng mandatory-class evaluable folds |
+| support.json, baseline-support.json, condition-support.json | Mọi baseline/fold status; aggregate evaluable folds từng canonical baseline; riêng mandatory-class support |
 | units/<unit>/<fold>/oof.parquet | Development validation predictions; không phải dataset input hoặc OOS predictions |
 | units/<unit>/<fold>/pipeline.joblib | Native fitted preprocessing + estimator cho supervised baseline |
 | metrics.json, coefficients.json, report.md, *.png | Fold/slice metrics, references, reliability/confusion/weights/timeline; không fit calibrator |
@@ -96,7 +96,7 @@ Processing state là fold-local, không copy fitted PRIMARY state sang FALLBACK.
 
 ## 4. Real evidence và reference baselines
 
-594 supervised fits và 18 deduplicated anomaly fits PASS. Tất cả 18 reference groups có
+594 supervised fits và 18 deduplicated anomaly fits PASS; 60 canonical baseline units đều có 9 evaluable folds. Tất cả 18 reference groups có
 9 evaluable folds. Balanced Logistic là diagnostic-only, không vào selection.
 Direction metric dưới đây là log-loss; return/risk là MAE theo decimal-return unit.
 Chọn theo median → worst-fold → dispersion; đây không phải production champion.
@@ -126,23 +126,31 @@ Không so superiority giữa hai roles có populations khác nhau.
 Independent replay: 36 representative naive/linear units, đủ task/horizon/role, first fold;
 native predictions và independently recomputed weighted log-loss/MAE khớp (tolerance 1e-12).
 Không tuyên bố replay toàn bộ 594 pipelines. Receipt:
-`D:/AIproject/predict-engine/experiments/verifications/46cc3c78b66d98fb354369d6-replay.json`.
+`D:/AIproject/predict-engine/experiments/verifications/62cc731ed40ac53f86d513ea-replay.json`.
 Dataset five-file checksums giữ nguyên trước/sau run/replay.
 
 IF dùng 200 trees, max_samples=min(4096,n), max_features=1, bootstrap=false,
 contamination=auto, seed=42, n_jobs=1; weighted deterministic resampling được lưu digest/multiplicity.
 Training-only weighted score quantiles .99/.999 và robust-z warning/unsafe 6/12;
 hard rule → UNSAFE precedes statistic states. Corruption benchmark không phải real-market
-precision/recall hoặc canonical augmentation.
+precision/recall hoặc canonical augmentation. `corruption_v2` tách scale jump / additive single-family /
+>=2 finite-family extreme; coverage loss vẫn trong [0,1]. Detection rate chỉ tính actual affected
+rows; `unsupported_rows` và `INSUFFICIENT_INJECTION_SUPPORT` được giữ riêng. Bad-tick-like
+scale jump dùng range proxy, không phải bằng chứng phát hiện raw OHLC/tick corruption.
 
 ## 5. Resource và giới hạn
 
-Runtime 1750.297s (~29.2 phút); sampled peak working set 4,544 MiB.
-Logical experiment 580,730,853 bytes (~554 MiB);
-local tracking 14,009,031 bytes (~13.4 MiB).
+Runtime 2792.830s (~46.5 phút); sampled peak working set 3,377 MiB (không phải hard RAM bound).
+Logical experiment 580,761,207 bytes (~554 MiB);
+new local tracking 14,009,596 bytes; cả hai historical/current runs cộng 28,018,627 logical bytes.
 D là exFAT, allocation unit 131,072 bytes: nhiều MLflow files nhỏ gây overhead vật lý.
 Observed free-space delta ~3.02 GB, không được gọi 554 MiB là toàn bộ disk footprint.
-Sau run/replay còn ~16.39 GB free; vẫn trong operator scope 30 GB; không áp reserve 8 GiB.
+Sau run/replay còn 13,369,081,856 bytes free (~13.37 GB).
+Post-publication guard: conservative allocated operator usage 11,681,398,784 / 30,000,000,000 bytes;
+generated experiment + tracker/metadata 4,962,779,136 / 6,000,000,000 bytes.
+Giữ cap 2-GB logical experiment; reserve tối đa 6 GB cho generated allocation trước khi chạy,
+không giữ 8 GiB trống sau ghi. Cluster-rounded files + metadata-per-entry là conservative estimate,
+không phải đo chính xác allocated blocks; có thể báo cleanup sớm. Không cắt dataset/history.
 
 Deferred: RiskPersistence (không có native-unit mapping), CORE21, augmentation,
 market regime buckets, calibration fitting, GBDT, serving bundle và strategy/backtest PnL.
@@ -150,3 +158,17 @@ Không giữ/thu thập aggTrade ở Phase 4. PASS ở đây chỉ là baseline/
 full-V1 paired validation, Risk/OMS/broker và production promotion thuộc các phase sau.
 
 Xem [acceptance receipt](../acceptance/2026-10-06-phase-04-baseline-experiment.md).
+
+## 6. Final review và historical evidence
+
+Một fresh whole-branch reviewer: không Critical, ba Important và một Minor.
+Ba Important (per-baseline acceptance, physical storage, corruption semantics) đã sửa trong
+một TDD pass; 303 tests PASS, Ruff/mypy clean. Không dispatch re-review.
+Old immutable experiment `46cc3c78b66d98fb354369d6` vẫn giữ nguyên: 594 fits của nó hợp lệ,
+nhưng gate generic chưa xét từng baseline và corruption benchmark cũ có duplicate scenarios /
+invalid coverage / unchanged-row denominator. Không dùng old benchmark làm current acceptance.
+Run mới refit trên revision `06b4778`; cả 594 OOF files và metrics.json khớp byte với old run.
+Native pickle bytes không được tuyên bố giống giữa runs; 36 representative native/metric
+replays của current checksummed package PASS ở tolerance 1e-12.
+Deferred Minor: frozen-review ghi trực tiếp vào final exclusive path; interrupted write có thể
+để truncated file chặn retry. Fail-closed; staged recovery là follow-up, không phải false acceptance.

@@ -2,7 +2,8 @@
 
 ## Phase 4 offline baseline experiments
 
-Real snapshot run/replay passed on 2026-10-06; final whole-branch review is pending.
+Real snapshot run/replay, fresh whole-branch review and one TDD fix pass complete on 2026-10-06.
+303 tests PASS; current acceptance experiment is 62cc731ed40ac53f86d513ea. No merge/push yet.
 See [acceptance](docs/acceptance/2026-10-06-phase-04-baseline-experiment.md) and
 [Phase-5 artifact handoff](docs/reports/phase-04-report.md). No production promotion or OOS evaluation.
 
@@ -29,8 +30,12 @@ support is retained in machine-readable output and yields partial acceptance, ne
 
 Completed outputs are immutable and checksummed; exact replay verifies them without refitting.
 Native joblib artifacts are trusted local outputs only: do not load untrusted joblib files.
-The experiment output cap is 2 GB, inside the existing 30 GB operator scope; low disk space
-requires operator cleanup, not silent data truncation. There is no mandatory 8-GiB reserve.
+The logical experiment cap is 2 GB. Generated experiment + tracking/metadata allocation has a
+configurable 6-GB ceiling, reserved before work; the operator allocation scope stays 30 GB.
+Cluster-rounded file sizes plus entry metadata conservatively bound usage, including tracker
+growth. Low space/budget requires cleanup, not silent data truncation; no residual 8-GiB reserve.
+baseline-support.json requires >=8 evaluable folds for every required non-diagnostic baseline,
+not only the selected reference. corruption_v2 reports distinct mutations and affected support.
 
 `predictEngine` là subsystem input-driven. Caller bên ngoài chọn một trong hai nguồn dữ liệu
 và truyền input vào adapter; engine không tự tải archive, không polling Historian và không đọc

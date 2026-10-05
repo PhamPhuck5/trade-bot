@@ -159,7 +159,8 @@ Real-data acceptance là gate cuối trước Phase 4.
 
 2026-10-06: implementation tasks và real snapshot run/replay đã có evidence;
 [receipt](../acceptance/2026-10-06-phase-04-baseline-experiment.md) /
-[Phase-5 handoff](../reports/phase-04-report.md). Whole-branch final review còn pending.
+[Phase-5 handoff](../reports/phase-04-report.md). Fresh review + one TDD fix pass complete;
+303 tests PASS; fixed real run 62cc731ed40ac53f86d513ea + independent replay PASS, OOS sealed.
 Code nằm ở branch `feature/predict-engine-phase-04-baselines`, chưa merge main.
 Protocol 2026 đã duyệt dùng 90/14/14 ngày + last-30-day sealed OOS; minimum 8 folds không giảm.
 

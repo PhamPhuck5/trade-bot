@@ -2,7 +2,7 @@
 
 Ngày chạy/đối chiếu: 2026-10-06. User đã duyệt inline execution và dùng nguyên dataset hiện có.
 **Implementation tasks 1–9: verified. Real run + independent replay: PASS.
-Final whole-branch review: pending; chưa merge/push.**
+Fresh whole-branch review + one TDD fix pass: complete; chưa merge/push.**
 
 ## Authorities và branch
 
@@ -24,27 +24,32 @@ Main user changes và conflict `historian/Taget.md` được giữ nguyên.
   PRIMARY 62,375; FALLBACK 249,537; UNAVAILABLE 0.
 - Shared expanding protocol 90/14/14 days, 61-minute lookahead purge/gap/embargo;
   last 30 days OOS sealed. Có 9 calendar và evaluable folds, minimum vẫn 8.
-- 594 supervised / 18 anomaly fold units PASS, 18 reference groups ×9 folds;
+- 594 supervised / 18 anomaly fold units PASS, 60 required canonical baseline units ×9 evaluable folds;
+  18 reference groups ×9 folds;
   partial-window và bounded-delay support đạt riêng trên 9 folds.
-- Experiment `46cc3c78b66d98fb354369d6`, fitting producer `fd99c32916be0da2ea3a9e6a7119833aa69d427e`,
-  clean code; config `389f49f8fe81a5b83c922c9d90263058daa944f23ceffc3b2efa682563583ce9`,
-  accepted review `2f410c0b68d8989d3b3b5ba78285e42d31d18c6b37034d6321f5b4e2d7c1b542`.
-- MLflow parent `8eb12fb9bbb9422ea7f887d0412cb8ed`;
-  local artifacts `D:/AIproject/predict-engine/experiments/46cc3c78b66d98fb354369d6`.
+- Experiment `62cc731ed40ac53f86d513ea`, fitting producer `06b47787515d96e1e3e28b034a449824bb32eaf1`,
+  clean code; config `c6cc14588125d5f78d0b9d64e8d4d78f80466d683f83939358249a60398ff14a`,
+  accepted review `3f24a48eede5dfd36b05624de29aadfa41797867f85ef77a0d9be74afae06b0b`.
+- MLflow parent `f9d8fdd83928478da5e0ce21c212b74f`;
+  local artifacts `D:/AIproject/predict-engine/experiments/62cc731ed40ac53f86d513ea`.
 - Independent replay 36 representative units đủ cả roles/tasks/horizons:
   native predictions và weighted primary metrics khớp 1e-12; package/checksums unchanged.
   OOS vẫn **SEALED/NOT_EVALUATED**; không có calibrator/GBDT/production promotion.
-- Full suite sau exFAT fix: **297 passed in 64.99s**, Ruff clean, mypy clean (54 source files).
-  Fresh Task-10 gate: **297 passed in 65.47s**, Ruff clean (including replay script),
-  mypy clean (54 source files); không dùng count 226 của Phase 3.5.
+- Final-review fix suite: **303 passed in 84.99s**, Ruff clean including replay script,
+  mypy clean (54 source files). Count 297 là pre-review gate, không phải final fix gate.
+  Finishing verification được ghi dưới đây sau khi chạy trên completed branch.
 - Python 3.13.15; NumPy 2.5.3; sklearn 1.7.2;
   SciPy 1.18.1; Arrow 21.0.0;
   joblib 1.6.0; MLflow 3.4.0;
   Matplotlib 3.11.2; Pydantic 2.13.5.
 - Lock SHA `dcb77b6a65a47c77ecbc20312d1627dcb61788a135a93cfb830753e1515ccc8a`.
-- Runtime 1750.297s; sampled peak 4,544 MiB.
-  Logical output 580730853 bytes, tracking 14009031 bytes.
-  D free ~19.41 →16.39 GB; exFAT 128-KiB allocation makes physical usage larger than file lengths.
+- Runtime 2792.830s; sampled peak 3,377 MiB (not a hard RAM bound).
+  Logical output 580761207 bytes; new tracking 14009596 bytes (total tracking 28018627).
+  D free 16389767168 →13369081856 bytes (~3.02-GB decrease); exFAT 128-KiB allocation
+  makes physical usage larger than file lengths. Post-publication conservative allocated scope
+  11681398784 / 30000000000 bytes; generated experiment + tracking/metadata
+  4962779136 / 6000000000 bytes. Logical experiment cap remains 2000000000 bytes.
+  Reserve generated-output allowance before work; no residual 8-GiB reserve.
   Không áp 8-GiB reserve; data không bị cắt và không acquire/retain raw aggTrade.
 
 ## Repeatable commands
@@ -65,7 +70,7 @@ $peArgs = @(
 & $pePython -m predict_engine.experiments.cli --stage freeze-inputs @peArgs --review-note '<exact ACCEPT disposition from frozen-review.json>'
 & $pePython -m predict_engine.experiments.cli --stage run @peArgs
 
-& $pePython predictEngine/scripts/verify_phase04_acceptance.py --experiment 'D:/AIproject/predict-engine/experiments/46cc3c78b66d98fb354369d6' --dataset 'D:/AIproject/predict-engine/datasets/0aa3e6db161885506c93509b' --receipt 'D:/AIproject/predict-engine/experiments/verifications/46cc3c78b66d98fb354369d6-replay.json'
+& $pePython predictEngine/scripts/verify_phase04_acceptance.py --experiment 'D:/AIproject/predict-engine/experiments/62cc731ed40ac53f86d513ea' --dataset 'D:/AIproject/predict-engine/datasets/0aa3e6db161885506c93509b' --receipt 'D:/AIproject/predict-engine/experiments/verifications/62cc731ed40ac53f86d513ea-replay.json'
 & $pePython -m pytest predictEngine/tests -q --basetemp .tmp-phase04-verification
 & $pePython -m ruff check predictEngine/src predictEngine/tests predictEngine/scripts/verify_phase04_acceptance.py
 & $pePython -m mypy predictEngine/src
@@ -103,6 +108,33 @@ note and expect overwrite. Native joblib loading is restricted to trusted checks
 
 ## Final review and handoff
 
-Pending one fresh whole-branch reviewer under executing-plans, then one TDD fix pass for
-Critical/Important and ledgered deferred Minors. Do not interpret the real-run gate as reviewer approval.
+Fresh gpt-6-astra reviewer checked 65dac82..bb63cbf and passed 71 scoped tests; no real OOS
+rows read. No Critical; three Important fixed by one TDD pass (six new regressions plus caller
+integration regression watched RED→GREEN; 303-suite GREEN). No second reviewer dispatched.
+
+1. Aggregate fitted AND primary-metric-evaluable folds by canonical contract/baseline;
+   persist baseline-support.json; a naive reference cannot mask insufficient linear support.
+2. Cluster + directory-entry metadata estimates include tracker growth; reserve 6 GB before
+   running and enforce generated/scoped physical bounds at checkpoints/publication.
+3. corruption_v2 defines distinct scale/additive/multi-family mutations, valid coverage loss,
+   shifted anchors and actual changed-row denominators, including explicit unsupported status.
+
+Historical experiment `46cc3c78b66d98fb354369d6` is untouched. Its supervised fits remain valid,
+but its old corruption benchmark duplicates single-family/scale mutation, tests invalid coverage
+and counts unchanged examples; its generic acceptance gate is superseded. Current run refit all
+units on clean 06b4778. All 594 OOF files plus metrics.json match old hashes; native pickle bytes
+are not claimed identical across runs. Current 36-unit native/independent metric replay PASS.
+
+Deferred Minor: frozen-review exclusive final-path write can leave a truncated file on interruption
+and block retry. It fails closed; staged non-overwriting recovery remains a follow-up.
+
+### Final review rulings (continuing execution order)
+
+11. Accepted Sep-4 freshness boundary stands; no source reacquisition. Cost: no evidence for later markets.
+12. RiskPersistence/CORE21/augmentation/calibration fitting/GBDT/trading/promotion remain deferred. Cost: those capabilities are not established here.
+13. Shared profile origin is not serving estimator identity; independent fitted comparator pipelines stand. Cost: consumers must use actual baseline/native lineage.
+14. Locked OOS contents/outcomes stay sealed and unevaluated. Cost: no locked-period generalization result in Phase 4.
+15. Reviewer did not replay/refit every real artifact; executor supplies real fitting and 36 representative independent replays. Cost: replay coverage is representative, not exhaustive.
+16. Add 6-GB generated-allocation ceiling/reservation for experiment plus tracker/metadata; retain 2-GB logical experiment and 30-GB scoped allocation ceiling, no 8-GiB residual reserve. Cost: conservative cluster/entry estimates may stop early and require cleanup.
+17. Rerun real acceptance on clean fixed code, preserve historical experiment. Cost: extra runtime/storage within approved scope; never overwrite historical checksums.
 [Phase-4 report](../reports/phase-04-report.md) defines exact artifact/OOF/processing boundary for Phase 5.
