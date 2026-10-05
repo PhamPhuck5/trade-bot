@@ -37,7 +37,9 @@ Main user changes và conflict `historian/Taget.md` được giữ nguyên.
   OOS vẫn **SEALED/NOT_EVALUATED**; không có calibrator/GBDT/production promotion.
 - Final-review fix suite: **303 passed in 84.99s**, Ruff clean including replay script,
   mypy clean (54 source files). Count 297 là pre-review gate, không phải final fix gate.
-  Finishing verification được ghi dưới đây sau khi chạy trên completed branch.
+  Fresh finishing gate: **303 passed in 85.53s**, Ruff clean, mypy clean (54 source files).
+  Command: `predictEngine/.venv/Scripts/python.exe -m pytest predictEngine/tests -q
+  --basetemp .tmp-phase04-finishing-final`; Ruff includes the committed replay script.
 - Python 3.13.15; NumPy 2.5.3; sklearn 1.7.2;
   SciPy 1.18.1; Arrow 21.0.0;
   joblib 1.6.0; MLflow 3.4.0;
