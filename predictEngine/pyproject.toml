@@ -21,6 +21,7 @@ dependencies = [
 
 [project.scripts]
 predict-engine-prepare-dataset = "predict_engine.cli:main"
+predict-engine-baselines = "predict_engine.experiments.cli:main"
 
 [dependency-groups]
 dev = [

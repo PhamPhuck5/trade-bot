@@ -4,6 +4,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pyarrow as pa  # type: ignore[import-untyped]
 import pyarrow.compute as pc  # type: ignore[import-untyped]
 
@@ -52,7 +53,7 @@ def contract_pairs(
         ):
             raise ExperimentError("MODEL_INPUT_CONTRACT_INVALID")
         pairs.append((primary, fallback))
-    if len(pairs) != len(primaries):
+    if len(pairs) != len(primaries) or {canonical_id(p) for p, _ in pairs} != set(primaries):
         raise ExperimentError("MODEL_INPUT_CONTRACT_INVALID")
     return tuple(pairs)
 
@@ -61,6 +62,7 @@ def select_population(rows: Any, assessment: Any, role: str) -> Any:
     if (
         rows.num_rows != assessment.num_rows
         or rows["base_example_id"] != assessment["base_example_id"]
+        or rows["feature_variant_id"] != assessment["feature_variant_id"]
     ):
         raise ExperimentError("MODEL_INPUT_CONTRACT_VIOLATION")
     mask = pc.equal(assessment["role"], role)
@@ -102,6 +104,27 @@ def review_inputs(reader: DevelopmentReader, config: ExperimentConfig) -> InputR
                 "primary_id": canonical_id(primary),
                 "fallback_id": canonical_id(fallback),
                 **{role: roles.count(role) for role in ("PRIMARY", "FALLBACK", "UNAVAILABLE")},
+                "feature_health": [
+                    {
+                        "name": r.name,
+                        "missing_rows": int(pc.sum(subset[f"m__{r.name}"]).as_py() or 0),
+                        "coverage_quantiles": np.quantile(
+                            np.asarray(
+                                subset[f"c__{r.name}"].to_numpy(zero_copy_only=False), dtype=float
+                            ),
+                            [0.01, 0.5, 0.99],
+                        ).tolist(),
+                        "known_age_quantiles": np.quantile(
+                            np.asarray(subset[f"a__{r.name}"].drop_null().to_numpy(), dtype=float),
+                            [0.01, 0.5, 0.99],
+                        ).tolist()
+                        if len(subset[f"a__{r.name}"].drop_null())
+                        else None,
+                    }
+                    for r in primary.rules
+                ]
+                if subset.num_rows
+                else [],
             }
         )
         for fold in folds:
@@ -117,6 +140,15 @@ def review_inputs(reader: DevelopmentReader, config: ExperimentConfig) -> InputR
                     pc.greater_equal(subset["decision_time"], start),
                     pc.less_equal(subset["decision_time"], end),
                 )
+                if population == "train":
+                    for embargo_start, embargo_end in fold.prior_embargo_windows:
+                        time_mask = pc.and_(
+                            time_mask,
+                            pc.or_(
+                                pc.less(subset["decision_time"], embargo_start),
+                                pc.greater_equal(subset["decision_time"], embargo_end),
+                            ),
+                        )
                 selected = assessment.filter(time_mask)
                 selected_roles = selected["role"].to_pylist()
                 for role in ("PRIMARY", "FALLBACK"):

@@ -166,7 +166,9 @@ def score_anomaly(artifact: AnomalyArtifact, validation: Any) -> Any:
             except ExperimentError:
                 hard[i] = True
     for name in validation.column_names:
-        if name.startswith("sq__"):
+        if name.startswith("sq__") and name.split("__", 1)[1] in {
+            r.name for r in artifact.contract.rules
+        }:
             invalid = np.asarray(
                 [
                     v in ("invalid", "unavailable", "contradiction")

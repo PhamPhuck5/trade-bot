@@ -1,5 +1,33 @@
 # predictEngine
 
+## Phase 4 offline baseline experiments
+
+Run from the project environment, not the main checkout's older environment:
+
+```powershell
+python -m predict_engine.experiments.cli --stage review-inputs `
+  --dataset D:/AIproject/predict-engine/datasets/0aa3e6db161885506c93509b `
+  --config config/phase04_2026_short_history_v1.json `
+  --output-root D:/AIproject/predict-engine/experiments `
+  --tracking-root D:/AIproject/predict-engine/mlruns
+```
+
+Inspect the health-only input review before using `--stage freeze-inputs` with an explicit
+`--review-note "ACCEPT ..."`. Then use `--stage run` with the same four paths. No source fetch,
+Historian mutation, dataset extension or OOS evaluation occurs. The existing snapshot ends
+2026-09-04, which is accepted for this experiment; it is not presented as current-to-today data.
+
+The approved short-history protocol explicitly overrides the generic defaults described below:
+90-day initial expanding train, 14-day validation/step, last 30 days sealed OOS; **eight evaluable
+folds are still required**. Primary CORE14 and fallback ROBUST8 have independently fitted pipelines.
+Missing unused OI/funding does not force fallback. Insufficient model or mandatory-condition
+support is retained in machine-readable output and yields partial acceptance, never a promotion.
+
+Completed outputs are immutable and checksummed; exact replay verifies them without refitting.
+Native joblib artifacts are trusted local outputs only: do not load untrusted joblib files.
+The experiment output cap is 2 GB, inside the existing 30 GB operator scope; low disk space
+requires operator cleanup, not silent data truncation. There is no mandatory 8-GiB reserve.
+
 `predictEngine` là subsystem input-driven. Caller bên ngoài chọn một trong hai nguồn dữ liệu
 và truyền input vào adapter; engine không tự tải archive, không polling Historian và không đọc
 database của Historian.
