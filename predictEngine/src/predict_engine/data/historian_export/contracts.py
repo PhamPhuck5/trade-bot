@@ -161,6 +161,14 @@ class GapDocument(FrozenModel):
     end: UtcDateTime
     reason: str
     gap_id: str | None = None
+    feed_type: (
+        Literal["agg_trade", "candle", "funding", "open_interest", "market_statistics"] | None
+    ) = None
+    first_sequence: int | None = None
+    last_sequence: int | None = None
+    status: Literal["detected", "queued", "repairing", "resolved", "failed", "synthetic"] | None = (
+        None
+    )
 
 
 class SelectionSummaryDocument(FrozenModel):

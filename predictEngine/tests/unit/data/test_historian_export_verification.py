@@ -41,6 +41,49 @@ def test_verifier_rejects_artifact_checksum_mismatch(tmp_path: Path) -> None:
         HistorianExportVerifier().verify(HistorianExportSpec(root=tmp_path))
 
 
+@pytest.mark.parametrize(
+    "feed_type", ["agg_trade", "candle", "funding", "open_interest", "market_statistics"]
+)
+def test_verifier_accepts_historian_public_gap_metadata(tmp_path: Path, feed_type: str) -> None:
+    manifest = write_historian_export(tmp_path)
+    manifest["selections"][2]["gaps"] = [
+        {
+            "start": manifest["request"]["start"],
+            "end": manifest["request"]["end"],
+            "reason": "provider_history_unavailable",
+            "gap_id": "249171d3-dffe-471e-b334-e43d73f8c56e",
+            "feed_type": feed_type,
+            "first_sequence": None,
+            "last_sequence": None,
+            "status": "detected",
+        }
+    ]
+    write_manifest(tmp_path, manifest)
+
+    verified = HistorianExportVerifier().verify(HistorianExportSpec(root=tmp_path))
+
+    gap = verified.manifest.selections[2].gaps[0]
+    assert gap.reason == "provider_history_unavailable"
+    assert gap.feed_type == feed_type
+    assert gap.status == "detected"
+
+
+def test_verifier_still_rejects_unknown_gap_metadata(tmp_path: Path) -> None:
+    manifest = write_historian_export(tmp_path)
+    manifest["selections"][2]["gaps"] = [
+        {
+            "start": manifest["request"]["start"],
+            "end": manifest["request"]["end"],
+            "reason": "provider_history_unavailable",
+            "unknown_metadata": True,
+        }
+    ]
+    write_manifest(tmp_path, manifest)
+
+    with pytest.raises(SourceContractError, match="historian_manifest_invalid"):
+        HistorianExportVerifier().verify(HistorianExportSpec(root=tmp_path))
+
+
 def test_verifier_rejects_unsupported_and_noncanonical_manifest(tmp_path: Path) -> None:
     manifest = write_historian_export(tmp_path / "version")
     manifest["version"] = 3
@@ -87,9 +130,7 @@ def test_verifier_rejects_path_escape_before_opening_artifact(tmp_path: Path) ->
 
 def test_verifier_rejects_absolute_artifact_path(tmp_path: Path) -> None:
     manifest = write_historian_export(tmp_path)
-    manifest["artifacts"][0]["relative_path"] = str(
-        (tmp_path / "outside.parquet").resolve()
-    )
+    manifest["artifacts"][0]["relative_path"] = str((tmp_path / "outside.parquet").resolve())
     write_manifest(tmp_path, manifest)
 
     with pytest.raises(SourceContractError, match="historian_artifact_path_invalid"):
