@@ -209,7 +209,9 @@ class DatasetPreparationService:
                     projection = self.estimator.project(
                         sampled_decisions=materialized.candidate_decision_count,
                         total_decisions=total_decisions,
-                        bytes_written=session.bytes_written,
+                        # The estimator expects fixed bytes included in its sample.
+                        # The pinned source manifest is written only at finalize.
+                        bytes_written=session.bytes_written + len(export.manifest_bytes),
                         fixed_bytes=len(export.manifest_bytes),
                     )
                     session.preflight(projection.projected_total_bytes)

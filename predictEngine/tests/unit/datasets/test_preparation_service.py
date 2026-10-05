@@ -8,12 +8,14 @@ from uuid import UUID
 import pytest
 
 from predict_engine.data.historian_export import HistorianExportSpec, HistorianExportVerifier
+from predict_engine.datasets.artifacts import DatasetArtifactError
 from predict_engine.datasets.builder import DatasetBuilder, instrument_key
 from predict_engine.datasets.coverage import CoverageReport
 from predict_engine.datasets.materialization import MaterializedShard
 from predict_engine.datasets.preparation import DatasetPreparationService
 from predict_engine.datasets.preparation_contracts import DatasetPreparationConfig
 from predict_engine.datasets.shards import DecisionShard
+from predict_engine.datasets.streaming_artifacts import DatasetSizeEstimator
 from predict_engine.labels.contracts import CostModelConfig, LabelConfig
 from predict_engine.labels.outcomes import OutcomeSeries
 from tests.support.historian_export import write_historian_export
@@ -29,7 +31,11 @@ def _result(decision: datetime):  # type: ignore[no-untyped-def]
     )
 
 
-def test_service_runs_first_shard_projection_before_remaining_shards(tmp_path: Path) -> None:
+@pytest.mark.parametrize("reject_projection", [False, True])
+def test_service_runs_first_shard_projection_before_remaining_shards(
+    tmp_path: Path,
+    reject_projection: bool,
+) -> None:
     source_root = tmp_path / "source"
     write_historian_export(source_root)
     export = HistorianExportVerifier().verify(HistorianExportSpec(root=source_root))
@@ -74,6 +80,9 @@ def test_service_runs_first_shard_projection_before_remaining_shards(tmp_path: P
 
         def preflight(self, projected_bytes):  # type: ignore[no-untyped-def]
             events.append("preflight")
+            assert projected_bytes == len(export.manifest_bytes) + 2_000
+            if reject_projection and projected_bytes > len(export.manifest_bytes) + 1_500:
+                raise DatasetArtifactError("dataset_size_limit_exceeded")
 
         def finalize(self, *, coverage, source_manifest_path, source_manifest_bytes):  # type: ignore[no-untyped-def]
             events.append("finalize")
@@ -98,7 +107,7 @@ def test_service_runs_first_shard_projection_before_remaining_shards(tmp_path: P
     class Estimator:
         def project(self, **kwargs):  # type: ignore[no-untyped-def]
             events.append("project")
-            return SimpleNamespace(projected_total_bytes=2_000)
+            return DatasetSizeEstimator().project(**kwargs)
 
     class Coverage:
         def observe_verified_export(self, value):  # type: ignore[no-untyped-def]
@@ -126,14 +135,25 @@ def test_service_runs_first_shard_projection_before_remaining_shards(tmp_path: P
         shard_planner=lambda *_: shards,
     )
 
-    receipt = service.prepare(
-        source_root,
-        tmp_path / "output",
-        DatasetPreparationConfig.canonical().model_copy(
-            update={"labels": LabelConfig(horizons_minutes=(5,))}
-        ),
-        code_revision="abc123",
-    )
+    def prepare():  # type: ignore[no-untyped-def]
+        return service.prepare(
+            source_root,
+            tmp_path / "output",
+            DatasetPreparationConfig.canonical().model_copy(
+                update={"labels": LabelConfig(horizons_minutes=(5,))}
+            ),
+            code_revision="abc123",
+        )
+
+    if reject_projection:
+        with pytest.raises(DatasetArtifactError, match="dataset_size_limit_exceeded"):
+            prepare()
+        assert events[-1] == "abort"
+        assert events.count("read") == 1
+        assert "finalize" not in events
+        return
+
+    receipt = prepare()
 
     assert events.index("verify") < events.index("read")
     assert events.index("append") < events.index("project") < events.index("preflight")

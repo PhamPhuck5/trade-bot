@@ -9,6 +9,14 @@ Phase 4–6, cùng receipt real-data acceptance của snapshot hiện hành. Con
 Không giả định main đã merge implementation này. Không thêm schema máy, API hay
 thay đổi hành vi pipeline bằng tài liệu này.
 
+Review cuối đã chốt và sửa một lượt ba finding Important: bind coin/series của
+source, chặn replay sparse vượt bảy ngày và sửa accounting projection dung lượng.
+226 tests PredictEngine pass; Historian 871 pass / 193 skip / 8 e2e deselect;
+Ruff/mypy pass. Kiểm tra lại identity/series toàn bộ 2,133,621 source rows pass.
+Dataset thật không đổi bytes/labels hay generation revision `07587ec`.
+Chi tiết, giới hạn coverage và Minor đã defer nằm trong
+[real-data acceptance](../acceptance/2026-09-29-phase-03-5-real-data.md).
+
 ## 1. Hai output boundary khác nhau
 
 Historian xuất market data; predictEngine Phase 3.5 xuất training dataset:

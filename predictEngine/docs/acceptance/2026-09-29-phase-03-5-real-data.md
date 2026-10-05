@@ -46,7 +46,7 @@ the common static end captured at run start; no finality policy was bypassed.
   24,181,820,781 bytes, keeping existing scoped DB/source files plus dataset within
   the operator's 30,000,000,000-byte budget. No fixed 8-GiB reserve or time-range
   reduction is imposed.
-- Current verification: 212 PredictEngine tests passed, Ruff passed, mypy passed
+- Current verification: 226 PredictEngine tests passed, Ruff passed, mypy passed
   for 39 source files. Independent verification passed all physical source/output
   hashes, exact five files/self-inclusive sizes, canonical logical digests, every
   row's key/order/base identity, strict candle entry/exit/return/direction and label
@@ -105,6 +105,34 @@ Important coverage evidence, not a model-ready claim:
 
 The 246.69-day source population (nine calendar-month shards) does **not** satisfy Phase 4's multi-year
 default fold protocol (365-day minimum training span, 180-day locked OOS, eight folds).
+
+### Final whole-branch review and fix pass
+
+The fresh reviewer inspected all 33 commits through `0584649`; no Critical finding.
+The three Important findings were reproduced RED and fixed in one pass:
+
+- Bind requested selections to unique summary identities; check every consumed
+  Parquet row's exchange/market/symbol and native series parameters before mapping.
+- Bound **actual expanded** funding/OI dirty replay to seven days, not just the
+  input checkpoint prefix; persist the propagation tail and retain concurrent appends.
+- Include the not-yet-written pinned source manifest in the estimator's inclusive
+  sample accounting, so a small first shard cannot zero the variable size estimate.
+
+Fifteen PredictEngine regressions and sixteen sparse replay cases failed before
+the fixes. The resulting gates passed: 226 PredictEngine tests; Historian
+871 passed / 193 skipped / 8 e2e deselected without a configured test database;
+Ruff and mypy passed (39 / 110 source files). Skipped tests are not passing claims.
+
+The strengthened verifier also passed on the immutable real source. A separate
+read-only column audit checked identity and series parameters for **all 2,133,621
+source rows / 81 files**; dataset hashes and 151,396,242-byte package are unchanged.
+These changes do not regenerate features or labels, and the dataset's actual
+generation revision remains `07587ec`, not the later hardening revision.
+
+Deferred Minor findings: the writer's decision timestamp list grows with rows;
+whole-source checksum rescans remain per shard despite dense decode pruning;
+`available_bytes_after_publish` is observed before the final manifest write and
+is not an exact final-free-space guarantee. No second review was dispatched.
 
 
 ## 2026-10-03 — chẩn đoán worker đứng và tạm ưu tiên BTC

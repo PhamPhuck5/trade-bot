@@ -137,6 +137,10 @@ def _schema_matches(actual: pa.Schema, expected: SchemaDocument) -> bool:
 def _artifact_selection_map(
     manifest: HistorianExportManifest,
 ) -> dict[object, HistorianSelection]:
+    requested = {selection_key(selection) for selection in manifest.request.selections}
+    summarized = [selection_key(summary.selection) for summary in manifest.selections]
+    if len(summarized) != len(requested) or set(summarized) != requested:
+        raise SourceContractError("historian_selection_summary_mismatch")
     linked: dict[object, HistorianSelection] = {}
     for summary in manifest.selections:
         for artifact_id in summary.artifact_ids:

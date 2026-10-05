@@ -15,7 +15,26 @@ from predict_engine.data.historian_export import (
     HistorianExportVerifier,
 )
 
-from ...support.historian_export import write_historian_export, write_manifest
+from ...support.historian_export import read_manifest, write_historian_export, write_manifest
+
+
+@pytest.mark.parametrize("change", ["wrong_coin", "duplicate_summary", "missing_summary"])
+def test_verifier_binds_summary_identities_to_requested_selections(
+    tmp_path: Path,
+    change: str,
+) -> None:
+    write_historian_export(tmp_path)
+    manifest = read_manifest(tmp_path)
+    if change == "wrong_coin":
+        manifest["selections"][0]["selection"]["instrument"]["symbol"] = "ETHUSDT"
+    elif change == "duplicate_summary":
+        manifest["selections"].append(manifest["selections"][0])
+    else:
+        manifest["selections"].pop()
+    write_manifest(tmp_path, manifest)
+
+    with pytest.raises(SourceContractError, match="historian_selection_summary_mismatch"):
+        HistorianExportVerifier().verify(HistorianExportSpec(root=tmp_path))
 
 
 def test_verifier_accepts_complete_v2_export_and_derives_content_identity(tmp_path: Path) -> None:

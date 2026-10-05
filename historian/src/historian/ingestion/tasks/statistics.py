@@ -41,7 +41,7 @@ from historian.statistics.candles import (
 from historian.statistics.candles import (
     _field_availability as candle_field_availability,
 )
-from historian.statistics.dirty import clear_processed_snapshot, read_dirty_ranges
+from historian.statistics.dirty import add_dirty_range, clear_processed_snapshot, read_dirty_ranges
 from historian.statistics.sparse import (
     FundingAccumulator,
     FundingSchedule,
@@ -132,7 +132,11 @@ class MarketStatisticsCoordinator:
         start, end = await self._expand_dirty(
             row["instrument_id"], feed, item.start, committed_end, now
         )
-        end = min(end, closed_end)
+        propagated_end = min(end, closed_end)
+        # Sparse carry-forward expansion can span months. Bound the work, not
+        # merely the input checkpoint prefix, and persist what remains below.
+        end = min(propagated_end, start + _DIRTY_REPLAY_WINDOW)
+        committed_end = min(committed_end, end)
         changed = await self.recompute_exact_range(
             row["instrument_id"],
             start,
@@ -147,6 +151,8 @@ class MarketStatisticsCoordinator:
                 updated = clear_processed_snapshot(
                     current.token.checkpoint, generation, committed_end
                 )
+                if end < propagated_end:
+                    updated = add_dirty_range(updated, end, propagated_end)
                 if await self._checkpoints.replace_payload_if_position_unchanged(
                     connection, stream_key, current.token, updated
                 ):

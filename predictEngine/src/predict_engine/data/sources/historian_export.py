@@ -191,6 +191,8 @@ class HistorianExportSource:
         batch_rows: int,
     ) -> Iterator[MarketDataBatch]:
         selection = summary.selection
+        expected_identity = selection.model_dump(mode="json", exclude={"data_type", "instrument"})
+        expected_identity.update(selection.instrument.model_dump(mode="json"))
         sparse = selection.data_type in {"funding", "open_interest"}
         mapper = _MAPPERS[selection.data_type]
         gaps = _clipped_gaps(summary, window)
@@ -237,6 +239,10 @@ class HistorianExportSource:
                         batch_size=batch_rows, row_groups=row_groups
                     ):
                         for row in _arrow_rows(arrow_batch):
+                            if any(
+                                row.get(key) != value for key, value in expected_identity.items()
+                            ):
+                                raise SourceContractError("historian_artifact_selection_mismatch")
                             record = mapper(row)
                             if previous is not None:
                                 ensure_strict_order((previous, record))

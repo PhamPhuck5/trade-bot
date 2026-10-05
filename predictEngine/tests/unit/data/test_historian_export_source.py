@@ -26,6 +26,45 @@ from predict_engine.data.sources import HistorianExportSource, SourceWindow
 from ...support.historian_export import END, NOW, write_historian_export, write_manifest
 
 
+@pytest.mark.parametrize(
+    "artifact_index,field,value",
+    [
+        (0, "symbol", "ETHUSDT"),
+        (1, "symbol", "ETHUSDT"),
+        (2, "symbol", "ETHUSDT"),
+        (3, "symbol", "ETHUSDT"),
+        (0, "exchange", "other_exchange"),
+        (0, "market_type", "spot"),
+        (0, "interval_seconds", 300),
+        (2, "resolution_seconds", 300),
+        (3, "duration_code", "PT5M"),
+        (3, "feature_schema_version", 2),
+    ],
+)
+def test_source_rejects_physical_row_identity_or_series_mismatch(
+    tmp_path: Path,
+    artifact_index: int,
+    field: str,
+    value: object,
+) -> None:
+    manifest = write_historian_export(tmp_path)
+    artifact = manifest["artifacts"][artifact_index]
+    path = tmp_path / artifact["relative_path"]
+    table = pq.ParquetFile(path).read()
+    index = table.schema.get_field_index(field)
+    table = table.set_column(
+        index, table.schema.field(index), pa.array([value], type=table.schema.field(index).type)
+    )
+    pq.write_table(table, path)
+    artifact["sha256"] = sha256(path.read_bytes()).hexdigest()
+    artifact["byte_size"] = path.stat().st_size
+    write_manifest(tmp_path, manifest)
+    export = _verified(tmp_path)
+
+    with pytest.raises(SourceContractError, match="historian_artifact_selection_mismatch"):
+        tuple(HistorianExportSource().iter_batches(export, SourceWindow(start=NOW, end=END)))
+
+
 @pytest.mark.parametrize("write_statistics", [True, False])
 def test_dense_source_prunes_disjoint_verified_row_groups_but_checks_all_bytes(
     tmp_path: Path,

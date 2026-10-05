@@ -1,6 +1,8 @@
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,9 +11,121 @@ from historian.domain.statistics import CoverageState, DurationCode, NamespaceWr
 from historian.ingestion.tasks.statistics import MarketStatisticsCoordinator
 from historian.repositories.statistics import StatisticsRepository
 from historian.statistics.candles import NamespaceBuildContext, build_candle_namespace
+from historian.statistics.dirty import (
+    StatisticsDirtyRange,
+    add_dirty_range,
+    append_dirty_range,
+    read_dirty_ranges,
+)
 from historian.statistics.sparse import build_open_interest_namespace
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("feed", [FeedType.FUNDING, FeedType.OPEN_INTEREST])
+@pytest.mark.parametrize("has_later_observation", [False, True])
+@pytest.mark.parametrize("concurrent_append", [False, True])
+@pytest.mark.parametrize("offset_minutes", [0, 2])
+@pytest.mark.asyncio
+async def test_sparse_dirty_replay_bounds_actual_work_and_preserves_propagation_tail(
+    feed,
+    has_later_observation,
+    concurrent_append,
+    offset_minutes,
+) -> None:
+    start = START + timedelta(minutes=offset_minutes)
+    original_end = start + timedelta(minutes=1)
+    now = START + timedelta(days=277)
+    later = START + timedelta(days=90)
+    propagated_end = (
+        later + (timedelta(minutes=5) if feed is FeedType.OPEN_INTEREST else timedelta())
+        if has_later_observation
+        else now
+    )
+    payload = add_dirty_range(
+        {"statistics_dirty_generation": 1, "unrelated": "keep"}, start, original_end
+    )
+
+    class Connection:
+        @asynccontextmanager
+        async def transaction(self):
+            yield
+
+        async def fetchrow(self, *args):
+            return {"instrument_id": 1, "feed_type": feed.value, "checkpoint": json.dumps(payload)}
+
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield Connection()
+
+    coordinator = MarketStatisticsCoordinator(
+        Pool(),
+        StatisticsRepository(),
+        bootstrap_start=START,
+        enabled_feeds={},
+        dirty_replay_duration=DurationCode.PT1M,
+    )
+    calls = []
+    appended = False
+
+    async def replay(instrument_id, replay_start, replay_end, namespaces, version, **kwargs):
+        nonlocal payload, appended
+        calls.append((replay_start, replay_end))
+        assert kwargs["_rebuild_duration"] is DurationCode.PT1M
+        if concurrent_append and not appended:
+            payload = append_dirty_range(payload, start, original_end)
+            appended = True
+        return 1
+
+    async def read_later(instrument_id, read_start, read_end):
+        if has_later_observation and read_start <= later < read_end:
+            return (SimpleNamespace(funding_time=later, sample_time=later),)
+        return ()
+
+    async def load_for_update(*args):
+        return SimpleNamespace(token=SimpleNamespace(checkpoint=payload))
+
+    async def replace_payload(connection, stream_key, token, updated):
+        nonlocal payload
+        payload = updated
+        return True
+
+    coordinator.recompute_exact_range = replay
+    coordinator._funding.read_range = read_later
+    coordinator._oi.read_range = read_later
+    coordinator._checkpoints.load_for_update = load_for_update
+    coordinator._checkpoints.replace_payload_if_position_unchanged = replace_payload
+
+    assert await coordinator.recompute_dirty_stream("test:sparse", now) == 1
+    assert calls == [
+        (
+            START if feed is FeedType.OPEN_INTEREST else start,
+            (START if feed is FeedType.OPEN_INTEREST else start) + timedelta(days=7),
+        )
+    ]
+    expected = [StatisticsDirtyRange(calls[0][1], propagated_end)]
+    if concurrent_append:
+        expected.insert(0, StatisticsDirtyRange(start, original_end))
+    assert read_dirty_ranges(payload) == tuple(expected)
+    assert payload["unrelated"] == "keep"
+    if concurrent_append:
+        assert payload["statistics_dirty_generation"] == 2
+
+    # Drain the durable tail: every actual call is bounded, starts advance, and
+    # propagation through the distant observation (or closed frontier) is not lost.
+    for _ in range(50):
+        if not read_dirty_ranges(payload):
+            break
+        await coordinator.recompute_dirty_stream("test:sparse", now)
+    assert not read_dirty_ranges(payload)
+    assert all(end - begin <= timedelta(days=7) for begin, end in calls)
+    assert calls[-1][1] >= propagated_end
+    assert all(
+        right[0] > left[0]
+        for left, right in zip(calls, calls[1:], strict=False)
+        if left != calls[0] or not concurrent_append
+    )
 
 
 @pytest.mark.asyncio
@@ -47,6 +161,7 @@ async def test_historical_recompute_batches_pt1m_writes() -> None:
         bootstrap_start=START,
         enabled_feeds={},
     )
+
     async def read_closed_range(*args):
         return ()
 
