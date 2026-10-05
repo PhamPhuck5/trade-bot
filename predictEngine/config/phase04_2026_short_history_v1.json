@@ -1,0 +1,2047 @@
+{
+  "protocol_id": "phase04_2026_short_history_v1",
+  "dataset_id": "0aa3e6db161885506c93509b",
+  "folds": {
+    "minimum_train_days": 90,
+    "validation_days": 14,
+    "step_days": 14,
+    "minimum_evaluable_folds": 8,
+    "locked_oos_start": "2026-08-05T15:32:00Z",
+    "locked_oos_end": "2026-09-04T15:32:00Z",
+    "minimum_train_rows": 5000,
+    "minimum_eval_rows": 1000,
+    "minimum_slice_rows": 100,
+    "minimum_condition_train_rows": 500,
+    "minimum_condition_eval_rows": 100
+  },
+  "anomaly": {
+    "robust_warning": 6,
+    "robust_unsafe": 12,
+    "warning_quantile": 0.99,
+    "unsafe_quantile": 0.999,
+    "seed": 42
+  },
+  "costs": {
+    "version": "research_cost_v1",
+    "round_trip_cost_bps": "10",
+    "safety_margin_bps": "5"
+  },
+  "contracts": [
+    {
+      "task": "direction",
+      "horizon_minutes": 5,
+      "model_family": "LR",
+      "role": "PRIMARY",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-DIR-LR-H05-P-C14",
+      "predictor_columns": [
+        "f__return_1m",
+        "f__return_5m",
+        "f__return_15m",
+        "f__return_60m",
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__vwap_distance_1m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "f__imbalance_15m"
+      ],
+      "rules": [
+        {
+          "name": "return_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vwap_distance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        }
+      ],
+      "maximum_anchor_age_seconds": 120,
+      "paired_primary_id": null,
+      "supported_conditions": [],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "direction",
+      "horizon_minutes": 5,
+      "model_family": "LR",
+      "role": "FALLBACK",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-DIR-LR-H05-F-C14-R08",
+      "predictor_columns": [
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "m__vol_5m",
+        "m__vol_15m",
+        "m__vol_60m",
+        "m__range_1m",
+        "m__log_quote_volume_1m",
+        "m__volume_ratio_5m",
+        "m__imbalance_1m",
+        "m__imbalance_5m",
+        "a__vol_5m",
+        "a__vol_15m",
+        "a__vol_60m",
+        "a__range_1m",
+        "a__log_quote_volume_1m",
+        "a__volume_ratio_5m",
+        "a__imbalance_1m",
+        "a__imbalance_5m",
+        "c__vol_5m",
+        "c__vol_15m",
+        "c__vol_60m",
+        "c__range_1m",
+        "c__log_quote_volume_1m",
+        "c__volume_ratio_5m",
+        "c__imbalance_1m",
+        "c__imbalance_5m"
+      ],
+      "rules": [
+        {
+          "name": "vol_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        }
+      ],
+      "maximum_anchor_age_seconds": 300,
+      "paired_primary_id": "8bc39d7ed3de3e72bce4db3e28039af666ca650e1312f000d9b0ba547084698f",
+      "supported_conditions": [
+        "partial_core_window",
+        "bounded_delay"
+      ],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "direction",
+      "horizon_minutes": 15,
+      "model_family": "LR",
+      "role": "PRIMARY",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-DIR-LR-H15-P-C14",
+      "predictor_columns": [
+        "f__return_1m",
+        "f__return_5m",
+        "f__return_15m",
+        "f__return_60m",
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__vwap_distance_1m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "f__imbalance_15m"
+      ],
+      "rules": [
+        {
+          "name": "return_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vwap_distance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        }
+      ],
+      "maximum_anchor_age_seconds": 120,
+      "paired_primary_id": null,
+      "supported_conditions": [],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "direction",
+      "horizon_minutes": 15,
+      "model_family": "LR",
+      "role": "FALLBACK",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-DIR-LR-H15-F-C14-R08",
+      "predictor_columns": [
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "m__vol_5m",
+        "m__vol_15m",
+        "m__vol_60m",
+        "m__range_1m",
+        "m__log_quote_volume_1m",
+        "m__volume_ratio_5m",
+        "m__imbalance_1m",
+        "m__imbalance_5m",
+        "a__vol_5m",
+        "a__vol_15m",
+        "a__vol_60m",
+        "a__range_1m",
+        "a__log_quote_volume_1m",
+        "a__volume_ratio_5m",
+        "a__imbalance_1m",
+        "a__imbalance_5m",
+        "c__vol_5m",
+        "c__vol_15m",
+        "c__vol_60m",
+        "c__range_1m",
+        "c__log_quote_volume_1m",
+        "c__volume_ratio_5m",
+        "c__imbalance_1m",
+        "c__imbalance_5m"
+      ],
+      "rules": [
+        {
+          "name": "vol_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        }
+      ],
+      "maximum_anchor_age_seconds": 300,
+      "paired_primary_id": "b7e8964f5844d5358336e5739f9f11be1db540cc5a0c8a99209bc08781196d0c",
+      "supported_conditions": [
+        "partial_core_window",
+        "bounded_delay"
+      ],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "direction",
+      "horizon_minutes": 60,
+      "model_family": "LR",
+      "role": "PRIMARY",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-DIR-LR-H60-P-C14",
+      "predictor_columns": [
+        "f__return_1m",
+        "f__return_5m",
+        "f__return_15m",
+        "f__return_60m",
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__vwap_distance_1m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "f__imbalance_15m"
+      ],
+      "rules": [
+        {
+          "name": "return_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vwap_distance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        }
+      ],
+      "maximum_anchor_age_seconds": 120,
+      "paired_primary_id": null,
+      "supported_conditions": [],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "direction",
+      "horizon_minutes": 60,
+      "model_family": "LR",
+      "role": "FALLBACK",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-DIR-LR-H60-F-C14-R08",
+      "predictor_columns": [
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "m__vol_5m",
+        "m__vol_15m",
+        "m__vol_60m",
+        "m__range_1m",
+        "m__log_quote_volume_1m",
+        "m__volume_ratio_5m",
+        "m__imbalance_1m",
+        "m__imbalance_5m",
+        "a__vol_5m",
+        "a__vol_15m",
+        "a__vol_60m",
+        "a__range_1m",
+        "a__log_quote_volume_1m",
+        "a__volume_ratio_5m",
+        "a__imbalance_1m",
+        "a__imbalance_5m",
+        "c__vol_5m",
+        "c__vol_15m",
+        "c__vol_60m",
+        "c__range_1m",
+        "c__log_quote_volume_1m",
+        "c__volume_ratio_5m",
+        "c__imbalance_1m",
+        "c__imbalance_5m"
+      ],
+      "rules": [
+        {
+          "name": "vol_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        }
+      ],
+      "maximum_anchor_age_seconds": 300,
+      "paired_primary_id": "3d2c63cd691a2404835e187da9696d88d12e1948f7bef0cc9ef5f8197928c5b7",
+      "supported_conditions": [
+        "partial_core_window",
+        "bounded_delay"
+      ],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "forward_return",
+      "horizon_minutes": 5,
+      "model_family": "Ridge",
+      "role": "PRIMARY",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-RET-RIDGE-H05-P-C14",
+      "predictor_columns": [
+        "f__return_1m",
+        "f__return_5m",
+        "f__return_15m",
+        "f__return_60m",
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__vwap_distance_1m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "f__imbalance_15m"
+      ],
+      "rules": [
+        {
+          "name": "return_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vwap_distance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        }
+      ],
+      "maximum_anchor_age_seconds": 120,
+      "paired_primary_id": null,
+      "supported_conditions": [],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "forward_return",
+      "horizon_minutes": 5,
+      "model_family": "Ridge",
+      "role": "FALLBACK",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-RET-RIDGE-H05-F-C14-R08",
+      "predictor_columns": [
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "m__vol_5m",
+        "m__vol_15m",
+        "m__vol_60m",
+        "m__range_1m",
+        "m__log_quote_volume_1m",
+        "m__volume_ratio_5m",
+        "m__imbalance_1m",
+        "m__imbalance_5m",
+        "a__vol_5m",
+        "a__vol_15m",
+        "a__vol_60m",
+        "a__range_1m",
+        "a__log_quote_volume_1m",
+        "a__volume_ratio_5m",
+        "a__imbalance_1m",
+        "a__imbalance_5m",
+        "c__vol_5m",
+        "c__vol_15m",
+        "c__vol_60m",
+        "c__range_1m",
+        "c__log_quote_volume_1m",
+        "c__volume_ratio_5m",
+        "c__imbalance_1m",
+        "c__imbalance_5m"
+      ],
+      "rules": [
+        {
+          "name": "vol_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        }
+      ],
+      "maximum_anchor_age_seconds": 300,
+      "paired_primary_id": "61ab1566d0e929a30e62e45a2d23bc4fdcdfd2731858974abf7e99d5efb95af1",
+      "supported_conditions": [
+        "partial_core_window",
+        "bounded_delay"
+      ],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "forward_return",
+      "horizon_minutes": 15,
+      "model_family": "Ridge",
+      "role": "PRIMARY",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-RET-RIDGE-H15-P-C14",
+      "predictor_columns": [
+        "f__return_1m",
+        "f__return_5m",
+        "f__return_15m",
+        "f__return_60m",
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__vwap_distance_1m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "f__imbalance_15m"
+      ],
+      "rules": [
+        {
+          "name": "return_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vwap_distance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        }
+      ],
+      "maximum_anchor_age_seconds": 120,
+      "paired_primary_id": null,
+      "supported_conditions": [],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "forward_return",
+      "horizon_minutes": 15,
+      "model_family": "Ridge",
+      "role": "FALLBACK",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-RET-RIDGE-H15-F-C14-R08",
+      "predictor_columns": [
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "m__vol_5m",
+        "m__vol_15m",
+        "m__vol_60m",
+        "m__range_1m",
+        "m__log_quote_volume_1m",
+        "m__volume_ratio_5m",
+        "m__imbalance_1m",
+        "m__imbalance_5m",
+        "a__vol_5m",
+        "a__vol_15m",
+        "a__vol_60m",
+        "a__range_1m",
+        "a__log_quote_volume_1m",
+        "a__volume_ratio_5m",
+        "a__imbalance_1m",
+        "a__imbalance_5m",
+        "c__vol_5m",
+        "c__vol_15m",
+        "c__vol_60m",
+        "c__range_1m",
+        "c__log_quote_volume_1m",
+        "c__volume_ratio_5m",
+        "c__imbalance_1m",
+        "c__imbalance_5m"
+      ],
+      "rules": [
+        {
+          "name": "vol_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        }
+      ],
+      "maximum_anchor_age_seconds": 300,
+      "paired_primary_id": "55a9c16a941d0721dab5fce5a64b20da2f5efae891e636d75d05c883a6355365",
+      "supported_conditions": [
+        "partial_core_window",
+        "bounded_delay"
+      ],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "forward_return",
+      "horizon_minutes": 60,
+      "model_family": "Ridge",
+      "role": "PRIMARY",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-RET-RIDGE-H60-P-C14",
+      "predictor_columns": [
+        "f__return_1m",
+        "f__return_5m",
+        "f__return_15m",
+        "f__return_60m",
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__vwap_distance_1m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "f__imbalance_15m"
+      ],
+      "rules": [
+        {
+          "name": "return_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vwap_distance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        }
+      ],
+      "maximum_anchor_age_seconds": 120,
+      "paired_primary_id": null,
+      "supported_conditions": [],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "forward_return",
+      "horizon_minutes": 60,
+      "model_family": "Ridge",
+      "role": "FALLBACK",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-RET-RIDGE-H60-F-C14-R08",
+      "predictor_columns": [
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "m__vol_5m",
+        "m__vol_15m",
+        "m__vol_60m",
+        "m__range_1m",
+        "m__log_quote_volume_1m",
+        "m__volume_ratio_5m",
+        "m__imbalance_1m",
+        "m__imbalance_5m",
+        "a__vol_5m",
+        "a__vol_15m",
+        "a__vol_60m",
+        "a__range_1m",
+        "a__log_quote_volume_1m",
+        "a__volume_ratio_5m",
+        "a__imbalance_1m",
+        "a__imbalance_5m",
+        "c__vol_5m",
+        "c__vol_15m",
+        "c__vol_60m",
+        "c__range_1m",
+        "c__log_quote_volume_1m",
+        "c__volume_ratio_5m",
+        "c__imbalance_1m",
+        "c__imbalance_5m"
+      ],
+      "rules": [
+        {
+          "name": "vol_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        }
+      ],
+      "maximum_anchor_age_seconds": 300,
+      "paired_primary_id": "a5c15f5add13a93d7a48639c23b8c45eaa9362f8eb07041a5aaff117da69bfc8",
+      "supported_conditions": [
+        "partial_core_window",
+        "bounded_delay"
+      ],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "realized_risk",
+      "horizon_minutes": 5,
+      "model_family": "Ridge",
+      "role": "PRIMARY",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-RISK-RIDGE-H05-P-C14",
+      "predictor_columns": [
+        "f__return_1m",
+        "f__return_5m",
+        "f__return_15m",
+        "f__return_60m",
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__vwap_distance_1m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "f__imbalance_15m"
+      ],
+      "rules": [
+        {
+          "name": "return_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vwap_distance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        }
+      ],
+      "maximum_anchor_age_seconds": 120,
+      "paired_primary_id": null,
+      "supported_conditions": [],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "realized_risk",
+      "horizon_minutes": 5,
+      "model_family": "Ridge",
+      "role": "FALLBACK",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-RISK-RIDGE-H05-F-C14-R08",
+      "predictor_columns": [
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "m__vol_5m",
+        "m__vol_15m",
+        "m__vol_60m",
+        "m__range_1m",
+        "m__log_quote_volume_1m",
+        "m__volume_ratio_5m",
+        "m__imbalance_1m",
+        "m__imbalance_5m",
+        "a__vol_5m",
+        "a__vol_15m",
+        "a__vol_60m",
+        "a__range_1m",
+        "a__log_quote_volume_1m",
+        "a__volume_ratio_5m",
+        "a__imbalance_1m",
+        "a__imbalance_5m",
+        "c__vol_5m",
+        "c__vol_15m",
+        "c__vol_60m",
+        "c__range_1m",
+        "c__log_quote_volume_1m",
+        "c__volume_ratio_5m",
+        "c__imbalance_1m",
+        "c__imbalance_5m"
+      ],
+      "rules": [
+        {
+          "name": "vol_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        }
+      ],
+      "maximum_anchor_age_seconds": 300,
+      "paired_primary_id": "bbb657f1b0ebaaa398b98c88c6f8d85d5a3a5c07eb577d4d4578be5371854674",
+      "supported_conditions": [
+        "partial_core_window",
+        "bounded_delay"
+      ],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "realized_risk",
+      "horizon_minutes": 15,
+      "model_family": "Ridge",
+      "role": "PRIMARY",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-RISK-RIDGE-H15-P-C14",
+      "predictor_columns": [
+        "f__return_1m",
+        "f__return_5m",
+        "f__return_15m",
+        "f__return_60m",
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__vwap_distance_1m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "f__imbalance_15m"
+      ],
+      "rules": [
+        {
+          "name": "return_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vwap_distance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        }
+      ],
+      "maximum_anchor_age_seconds": 120,
+      "paired_primary_id": null,
+      "supported_conditions": [],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "realized_risk",
+      "horizon_minutes": 15,
+      "model_family": "Ridge",
+      "role": "FALLBACK",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-RISK-RIDGE-H15-F-C14-R08",
+      "predictor_columns": [
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "m__vol_5m",
+        "m__vol_15m",
+        "m__vol_60m",
+        "m__range_1m",
+        "m__log_quote_volume_1m",
+        "m__volume_ratio_5m",
+        "m__imbalance_1m",
+        "m__imbalance_5m",
+        "a__vol_5m",
+        "a__vol_15m",
+        "a__vol_60m",
+        "a__range_1m",
+        "a__log_quote_volume_1m",
+        "a__volume_ratio_5m",
+        "a__imbalance_1m",
+        "a__imbalance_5m",
+        "c__vol_5m",
+        "c__vol_15m",
+        "c__vol_60m",
+        "c__range_1m",
+        "c__log_quote_volume_1m",
+        "c__volume_ratio_5m",
+        "c__imbalance_1m",
+        "c__imbalance_5m"
+      ],
+      "rules": [
+        {
+          "name": "vol_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        }
+      ],
+      "maximum_anchor_age_seconds": 300,
+      "paired_primary_id": "4ade6cb61da7498304e6d756f6506d0c5d5b67a305c3ff5cf2128115fe0fdffc",
+      "supported_conditions": [
+        "partial_core_window",
+        "bounded_delay"
+      ],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "realized_risk",
+      "horizon_minutes": 60,
+      "model_family": "Ridge",
+      "role": "PRIMARY",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-RISK-RIDGE-H60-P-C14",
+      "predictor_columns": [
+        "f__return_1m",
+        "f__return_5m",
+        "f__return_15m",
+        "f__return_60m",
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__vwap_distance_1m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "f__imbalance_15m"
+      ],
+      "rules": [
+        {
+          "name": "return_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "return_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "vwap_distance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        },
+        {
+          "name": "imbalance_15m",
+          "allow_missing": false,
+          "minimum_coverage": 0.95,
+          "maximum_age_seconds": 120
+        }
+      ],
+      "maximum_anchor_age_seconds": 120,
+      "paired_primary_id": null,
+      "supported_conditions": [],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    },
+    {
+      "task": "realized_risk",
+      "horizon_minutes": 60,
+      "model_family": "Ridge",
+      "role": "FALLBACK",
+      "feature_version": "market_v1",
+      "implementation_revision": "07587ec0526fa1a7dc096be86529ba89a4c450c9",
+      "source_time_policy": "phase2_global_statistics_cutoff_received_time_v1",
+      "proposal_id": "P36r2-RISK-RIDGE-H60-F-C14-R08",
+      "predictor_columns": [
+        "f__vol_5m",
+        "f__vol_15m",
+        "f__vol_60m",
+        "f__range_1m",
+        "f__log_quote_volume_1m",
+        "f__volume_ratio_5m",
+        "f__imbalance_1m",
+        "f__imbalance_5m",
+        "m__vol_5m",
+        "m__vol_15m",
+        "m__vol_60m",
+        "m__range_1m",
+        "m__log_quote_volume_1m",
+        "m__volume_ratio_5m",
+        "m__imbalance_1m",
+        "m__imbalance_5m",
+        "a__vol_5m",
+        "a__vol_15m",
+        "a__vol_60m",
+        "a__range_1m",
+        "a__log_quote_volume_1m",
+        "a__volume_ratio_5m",
+        "a__imbalance_1m",
+        "a__imbalance_5m",
+        "c__vol_5m",
+        "c__vol_15m",
+        "c__vol_60m",
+        "c__range_1m",
+        "c__log_quote_volume_1m",
+        "c__volume_ratio_5m",
+        "c__imbalance_1m",
+        "c__imbalance_5m"
+      ],
+      "rules": [
+        {
+          "name": "vol_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_15m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "vol_60m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "range_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "log_quote_volume_1m",
+          "allow_missing": false,
+          "minimum_coverage": 0.6,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "volume_ratio_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_1m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        },
+        {
+          "name": "imbalance_5m",
+          "allow_missing": true,
+          "minimum_coverage": 0,
+          "maximum_age_seconds": 300
+        }
+      ],
+      "maximum_anchor_age_seconds": 300,
+      "paired_primary_id": "d68b35c02020e0e851f8daca14ad32e6a57df8d482bd36280120d6ab83e0d585",
+      "supported_conditions": [
+        "partial_core_window",
+        "bounded_delay"
+      ],
+      "mandatory_classes": [
+        "partial_core_window",
+        "bounded_delay"
+      ]
+    }
+  ],
+  "seed": 42,
+  "risk_persistence_mapping": {},
+  "risk_persistence_units_confirmed": false,
+  "deferred_comparators": [
+    "RiskPersistence"
+  ],
+  "balanced_logistic_diagnostic": true,
+  "max_output_bytes": 2000000000,
+  "operator_scope_bytes": 30000000000
+}
