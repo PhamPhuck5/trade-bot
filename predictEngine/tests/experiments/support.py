@@ -88,8 +88,10 @@ def write_dataset(root, rows):
     (root / "omissions.jsonl").write_bytes(b"")
     (root / "coverage.json").write_bytes(b"{}")
     (root / "source-manifest.json").write_bytes(b'{"schema_version":2,"export_id":"fixture"}')
+
     def digest(name):
         return sha256((root / name).read_bytes()).hexdigest()
+
     horizons = sorted({r["horizon_minutes"] for r in rows})
     labels = LabelConfig(horizons_minutes=tuple(horizons))
     costs = CostModelConfig()

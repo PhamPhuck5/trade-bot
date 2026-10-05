@@ -7,6 +7,7 @@ import pytest
 
 def module(name="contracts"):
     assert find_spec("predict_engine.experiments") is not None, "phase 4 platform missing"
+    assert find_spec(f"predict_engine.experiments.{name}") is not None, f"{name} missing"
     return import_module(f"predict_engine.experiments.{name}")
 
 
