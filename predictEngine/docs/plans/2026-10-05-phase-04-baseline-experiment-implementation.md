@@ -12,7 +12,9 @@
 
 **Additional authorities:** [Phase-3.5 design](../specs/2026-09-29-phase-03-5-historian-export-dataset-materialization-design.md), [output contract](../reports/phase-03-5-report.md), [Phase-3.6 proposals](../research/phase-03-6-model-input-contracts/candidate-contract-proposals.md), [paired pipeline design](../research/phase-03-6-model-input-contracts/dual-pipeline-design.md).
 
-**Status:** Implementation plan self-reviewed; awaiting user review. No product code, dependency installation, fitting or OOS sealing was performed while writing this plan. The existing Phase-4 spec is the requested scope; the short-history configuration below is a proposal, not an already approved/frozen experiment.
+**Status at authoring:** This plan was written and self-reviewed before implementation.
+
+**Execution approval/status (2026-10-06):** User approved inline execution and the existing snapshot. Tasks 1–9, real run and representative independent replay are verified; final whole-branch review is pending. The protocol below is now explicitly frozen in the experiment, not a pending freshness request. See the [acceptance receipt](../acceptance/2026-10-06-phase-04-baseline-experiment.md).
 
 ## Global Constraints
 
@@ -312,4 +314,4 @@ Commands below run from that worktree. `PY` means `predictEngine/.venv/Scripts/p
 - Spec §17–20 test evidence/replay/Phase-5 handoff/acceptance: every task's tests plus Tasks 9–10 and final independent review.
 - Task consumers use the same named types/signatures as producers; new typed artifacts are defined by their owning task. No unfinished placeholders, no product code or model metrics are included in this plan.
 
-**Review request:** Confirm this plan and the proposed 2026 protocol before inline implementation. The chosen execution method is already `executing-plans`; do not ask the user to select it again.
+**Original review request (approved 2026-10-06):** Confirm this plan and the proposed 2026 protocol before inline implementation. The chosen execution method is already `executing-plans`; do not ask the user to select it again.

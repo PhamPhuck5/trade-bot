@@ -2,6 +2,10 @@
 
 ## Phase 4 offline baseline experiments
 
+Real snapshot run/replay passed on 2026-10-06; final whole-branch review is pending.
+See [acceptance](docs/acceptance/2026-10-06-phase-04-baseline-experiment.md) and
+[Phase-5 artifact handoff](docs/reports/phase-04-report.md). No production promotion or OOS evaluation.
+
 Run from the project environment, not the main checkout's older environment:
 
 ```powershell
