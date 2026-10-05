@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
@@ -85,13 +86,9 @@ def _key(instrument: InstrumentKey, kind: DataKind) -> tuple[str, str, str, Data
 
 class PointInTimeView:
     def __init__(self) -> None:
-        self._records: dict[
-            tuple[str, str, str, DataKind], list[StoredRecord]
-        ] = defaultdict(list)
+        self._records: dict[tuple[str, str, str, DataKind], list[StoredRecord]] = defaultdict(list)
         self._identities: set[tuple[object, ...]] = set()
-        self._gaps: dict[
-            tuple[str, str, str, DataKind], list[StoredGap]
-        ] = defaultdict(list)
+        self._gaps: dict[tuple[str, str, str, DataKind], list[StoredGap]] = defaultdict(list)
 
     def ingest(self, batch: MarketDataBatch) -> None:
         key = _key(batch.instrument, batch.data_type)
@@ -125,21 +122,24 @@ class PointInTimeView:
             )
             for gap in batch.gaps
         )
-        self._gaps[key].sort(
-            key=lambda item: (item.gap.start, item.gap.end, item.gap.reason)
-        )
+        self._gaps[key].sort(key=lambda item: (item.gap.start, item.gap.end, item.gap.reason))
 
     def records_as_of(
         self,
         instrument: InstrumentKey,
         kind: DataKind,
         as_of: UtcDateTime,
+        *,
+        start: UtcDateTime | None = None,
     ) -> tuple[StoredRecord, ...]:
-        return tuple(
-            item
-            for item in self._records.get(_key(instrument, kind), ())
-            if record_time(item.record) <= as_of and available_at(item) <= as_of
+        records = self._records.get(_key(instrument, kind), [])
+        lower = (
+            0
+            if start is None
+            else bisect_left(records, start, key=lambda item: record_time(item.record))
         )
+        upper = bisect_right(records, as_of, key=lambda item: record_time(item.record))
+        return tuple(item for item in records[lower:upper] if available_at(item) <= as_of)
 
     def gaps_overlapping(
         self,

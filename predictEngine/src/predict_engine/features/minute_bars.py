@@ -218,7 +218,7 @@ class MinuteBarBuilder:
         as_of: datetime,
     ) -> None:
         grouped: dict[datetime, list[StoredRecord]] = defaultdict(list)
-        for stored in view.records_as_of(instrument, DataKind.AGG_TRADE, as_of):
+        for stored in view.records_as_of(instrument, DataKind.AGG_TRADE, as_of, start=start):
             record = cast(AggTradeRecord, stored.record)
             if start <= record.event_time < as_of:
                 grouped[_minute(record.event_time)].append(stored)
@@ -286,7 +286,7 @@ class MinuteBarBuilder:
         start: datetime,
         as_of: datetime,
     ) -> None:
-        for stored in view.records_as_of(instrument, DataKind.CANDLE, as_of):
+        for stored in view.records_as_of(instrument, DataKind.CANDLE, as_of, start=start):
             row = cast(CandleRecord, stored.record)
             if row.interval_seconds != 60 or not start <= row.open_time < as_of:
                 continue
@@ -346,7 +346,9 @@ class MinuteBarBuilder:
         start: datetime,
         as_of: datetime,
     ) -> None:
-        for stored in view.records_as_of(instrument, DataKind.MARKET_STATISTICS, as_of):
+        for stored in view.records_as_of(
+            instrument, DataKind.MARKET_STATISTICS, as_of, start=start
+        ):
             row = cast(MarketStatisticsRecord, stored.record)
             if (
                 row.duration_code != "PT1M"
