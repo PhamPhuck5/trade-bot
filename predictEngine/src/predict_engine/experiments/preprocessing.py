@@ -28,8 +28,9 @@ def input_matrix(X: Any, columns: tuple[str, ...]) -> NDArray[np.float64]:
 
 
 class ContractPreprocessor(TransformerMixin, BaseEstimator):  # type: ignore[misc]
-    def __init__(self, contract: ModelInputContract) -> None:
+    def __init__(self, contract: ModelInputContract, allow_empty: bool = False) -> None:
         self.contract = contract
+        self.allow_empty = allow_empty
 
     def fit(self, X: Any, y: Any = None, sample_weight: Any = None) -> ContractPreprocessor:
         matrix = input_matrix(X, self.contract.predictor_columns)
@@ -40,7 +41,7 @@ class ContractPreprocessor(TransformerMixin, BaseEstimator):  # type: ignore[mis
                 continue
             retained.append(index)
             medians.append(float(np.median(observed)))
-        if not retained:
+        if not retained and not self.allow_empty:
             raise ExperimentError("INSUFFICIENT_TRAIN_SUPPORT")
         self.indices_ = np.asarray(retained, dtype=np.int64)
         self.medians_ = np.asarray(medians, dtype=np.float64)
@@ -50,7 +51,7 @@ class ContractPreprocessor(TransformerMixin, BaseEstimator):  # type: ignore[mis
         )
         matrix = matrix[:, self.indices_]
         imputed = np.where(np.isnan(matrix), self.medians_, matrix)
-        masks = np.asarray([name.startswith("m__") for name in self.output_columns_])
+        masks = np.asarray([name.startswith("m__") for name in self.output_columns_], dtype=bool)
         self.means_ = np.where(masks, 0.0, imputed.mean(axis=0))
         scale = imputed.std(axis=0)
         self.scales_ = np.where(masks | (scale == 0), 1.0, scale)
@@ -70,5 +71,7 @@ class ContractPreprocessor(TransformerMixin, BaseEstimator):  # type: ignore[mis
         return np.asarray(self.output_columns_, dtype=np.str_)
 
 
-def make_pipeline(contract: ModelInputContract, estimator: Any) -> Any:
-    return Pipeline([("preprocessing", ContractPreprocessor(contract)), ("estimator", estimator)])
+def make_pipeline(contract: ModelInputContract, estimator: Any, allow_empty: bool = False) -> Any:
+    return Pipeline(
+        [("preprocessing", ContractPreprocessor(contract, allow_empty)), ("estimator", estimator)]
+    )
