@@ -8,6 +8,14 @@ quyết định routing/safety đã audit, không được triển khai sớm tr
 **Quyết định chính:** Mỗi `task × horizon` có một primary model và một fallback model chuyên
 xử lý feature gap. Không tạo model riêng cho từng gap pattern trong MVP.
 
+**Revision 2026-10-04 / Phase 3.6 r2:** Primary và fallback là hai processing/model pipelines
+riêng, không chỉ hai estimators trên một vector đã xử lý chung. Xem
+[dual-pipeline design](../research/phase-03-6-model-input-contracts/dual-pipeline-design.md).
+Mỗi role sở hữu input/projection, preprocessing, train population, fitted model,
+calibration và uncertainty riêng; có thể dùng chung canonical source/PIT/pure feature builders.
+Full V1 cần validated pair trên phạm vi material gap/stale đã khai báo trước; primary-only
+là partial/restricted research state, không hoàn thiện yêu cầu gap-resilient V1.
+
 ## 1. Mục tiêu
 
 - Vẫn tạo prediction có lineage rõ khi live input thiếu một phần feature nhưng còn đủ dữ liệu
@@ -111,20 +119,26 @@ Quy tắc outcome chỉ áp dụng lúc tạo dataset. Live inference không có
 ## 5. Kiến trúc tổng thể
 
 ```text
-MarketDataBatch
-      │
-      ▼
-FeaturePipeline ──► FeatureRow + masks/age/coverage/source quality/global tier/profile
-      │
-      ├──────────── offline ──► base example + variants + strict labels
-      │                                  │
-      └──────────── live ────────────────┤
-                                         ▼
-                         ModelInputContract Assessment
-                         primary pass ───────► PRIMARY
-                         fallback pass ──────► FALLBACK
-                         unsupported/unsafe ─► NO_PREDICTION
+MarketDataBatch -> shared PIT / structural guards
+                         │
+             ┌───────────┴───────────┐
+             ▼                       ▼
+     PRIMARY pipeline spec    FALLBACK pipeline spec
+     own features/projection  own features/projection
+     own transforms/model     own transforms/model
+     own calibration          own calibration
+             └───────────┬───────────┘
+                         ▼
+                  Contract-based router
+                  primary pass -> PRIMARY
+                  validated degradation + fallback pass -> FALLBACK
+                  unsupported/unsafe -> NO_PREDICTION
 ```
+
+Sơ đồ không yêu cầu gọi hai models: assess primary trước; chỉ khi input degradation hợp lệ
+mới assess/chạy fallback. Offline dùng role-neutral Phase-3.5 rows và strict labels;
+live dùng đúng processing specification/fitted state của role đã chọn. Không duplicate
+fetch/store, không tự sửa gap và không làm stale values vượt limit thành observed mới.
 
 Data-health gate phải chạy trước router. Router chỉ chọn model; nó không được nới lỏng health
 gate vì fallback artifact tồn tại.
@@ -213,6 +227,8 @@ Mỗi production candidate bundle theo `task × horizon` chứa:
 
 - primary model artifact/version;
 - fallback model artifact/version;
+- primary/fallback processing manifests, projection/transform artifacts hoặc explicit
+  identity/native-NaN policy, output orders và checksums riêng;
 - primary và fallback calibration artifact riêng;
 - `feature_set_version` và ordered feature columns;
 - primary/fallback `ModelInputContract` IDs và canonical documents;
@@ -222,6 +238,11 @@ Mỗi production candidate bundle theo `task × horizon` chứa:
 - training dataset/manifest/checksums;
 - metric report theo tier/profile;
 - rollback-compatible previous bundle reference.
+
+Phase 4 freeze intended operating envelope, required material-gap/bounded-delay classes
+và support gates trước model metrics. Phase 5 support discovery không được biến việc mất
+mandatory class thành full V1 completion. Phase 6 PRIMARY_ONLY_VALIDATED ghi nhận partial
+progress; deployment cho mục tiêu hai nhánh cần đủ paired validation, rồi shadow/paper gates.
 
 Ví dụ logical bundle:
 

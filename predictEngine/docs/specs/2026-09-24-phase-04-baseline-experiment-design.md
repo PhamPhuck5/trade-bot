@@ -11,6 +11,8 @@ GBDT/calibration/production bundle; Phase 6 sở hữu locked OOS và full cost-
 - `predictEngine/docs/plans/2026-09-20-predict-engine-phase-roadmap.md`
 - `predictEngine/docs/plans/2026-09-21-phase-03-multi-horizon-labels-dataset-implementation.md`
 - `predictEngine/docs/specs/2026-09-21-gap-fallback-model-routing-design.md`
+- `predictEngine/docs/specs/2026-09-29-phase-03-6-model-input-contract-research-design.md`
+- `predictEngine/docs/research/phase-03-6-model-input-contracts/README.md`
 - `prediction_system_design_vi.md`
 
 **Quyết định chính:** Phase 4 xây một baseline platform input-driven có walk-forward validation,
@@ -73,6 +75,37 @@ live anomaly gating vẫn thuộc Phase 7 và Risk/OMS policy vẫn thuộc Phas
 - Source-quality columns là audit metadata, không tự động trở thành model features.
 - Input observations đều là dữ liệu thật; augmentation chỉ ẩn/làm stale input và không tạo
   synthetic market value hoặc target.
+
+### 3.1. Phase-3.6 design handoff và data-confirmation gate
+
+Phase 3.6 là nghiên cứu thiết kế, có thể xong trước Phase 3.5 acceptance; proposal không
+phải contract canonical hoặc evidence đủ dữ liệu. Phase 4 nhận actual dataset identity/
+checksums từ Phase 3.5 và proposal IDs từ dossier rồi phải:
+
+1. verify catalog/schema/config/source time policy còn khớp;
+2. xác nhận joint selected-input eligibility, freshness và material-gap/segment support trên
+   development-only partition; full-range coverage không tự là evidence an toàn;
+3. review cả feature membership lẫn numeric rules trước predictive metrics, ghi accept/
+   modify/reject và lý do theo từng candidate;
+4. freeze exact canonical contract/preprocessing, persist proposal lineage và reviewer delta;
+5. sau đó mới materialize populations/folds và train. Locked OOS vẫn sealed.
+
+CORE14/CORE21 primary và ROBUST8 fallback là starting proposals của p36-r2, không buộc
+Phase 4 nhận chúng hoặc mở mọi alternative. Persist proposal revision/ID, review decision,
+exact ordered inputs/rules and reviewer delta; freeze implementation ID/version/config và
+source time policy, không chỉ ghi market_v1. Xác minh candle-VWAP/export-gap implementation
+trên revision dùng thật; không coi branch implementation đã merge main.
+Feature/source V2 backlog không là prerequisite V1. Nếu fallback support chưa đủ thì ghi
+thiếu support, không tạo simulated-gap canonical 3.5 output để ngụ ý acceptance; augmentation
+nếu mở có config/version riêng và Phase-5 support gate vẫn áp dụng.
+
+Trước predictive metrics, freeze paired role-processing manifests và intended V1 operating
+envelope (required material-window-gap/bounded-delay classes; CORE21 thêm trade-input loss
+nếu enabled). Fallback có thể dùng subset khác primary; không inherit primary fitted
+transforms. Thiếu fallback population/support cho mandatory class là partial/pending,
+không complete V1. Chọn profile/revise rules trước metrics; thay sau evidence cần protocol/
+generation mới. Baseline keyed task×horizon×role×contract; khác profile phải report own
+population và common eligible slice, không gán selection effect thành model lift.
 
 ## 4. Kiến trúc tổng thể
 
@@ -198,6 +231,8 @@ thành `model_input_contract_id` và tối thiểu chứa:
 - primary completeness/freshness rules;
 - fallback-supported missing/stale conditions;
 - stable reason codes cho unsupported input.
+- paired primary contract reference, intended mandatory degradation classes, role-specific
+  feature/projection/preprocessing manifest ID/config and fitted-state ownership.
 
 Contract chỉ mô tả model input. Nó không chứa Historian endpoint, table, cursor, retry hoặc
 exchange connection semantics. Phase 4 không có global fixed map buộc mọi candidate dùng cùng
@@ -366,6 +401,13 @@ unimplemented predictor fail `MODEL_INPUT_IMPLEMENTATION_UNAVAILABLE` trước f
 Mọi preprocessing và estimator nằm trong cùng sklearn Pipeline artifact để ngăn caller chạy sai
 thứ tự khi replay.
 
+Fit/persist preprocessing riêng theo task/horizon/role; fallback nhận ordered inputs từ
+fallback contract, không copy primary projection/scaler/imputer. Pure feature builders và
+fold boundaries có thể dùng chung. Preserve source masks/age/coverage through numerical
+imputation; no imputed value becomes an observed market record. Structural guards must
+reject nonfinite/negative known ages, invalid/null masks and nonfinite/out-of-range coverage
+before eligibility; unknown age only permitted for missing observations by explicit rule.
+
 ## 9. Supervised baseline suite
 
 ### 9.1. Direction
@@ -434,6 +476,15 @@ Naive baselines:
 
 - `TrainMedianRisk`;
 - `RiskPersistence`, dùng feature point-in-time được map explicit theo horizon trong config.
+
+**Phase-3.6 review correction (2026-10-04):** Current `market_v1` `vol_h` là population
+stdev của past close returns, không phải sqrt(sum squares) trên h VWAP returns như target.
+Exact RiskPersistence được ghi `DEFERRED` trong default V1 suite cho đến khi có valid
+implemented mapping/proxy. Default V1 vẫn chạy TrainMedianRisk và trainable risk baselines;
+report phải liệt kê deferred comparator/lý do, không giả báo đủ suite hoặc gọi median là
+persistence. Experiment config phải khai báo comparator enabled/deferred rõ ràng; nếu
+người dùng enable RiskPersistence thì mapping/unit validation dưới đây vẫn bắt buộc.
+PE-V2-01 là proposal future trailing-risk feature, không tự động added vào schema V1.
 
 Trainer không được tự đoán feature name cho persistence baseline. Thiếu mapping hoặc mapped column
 không tồn tại trả `RISK_PERSISTENCE_FEATURE_INVALID`.
@@ -737,7 +788,8 @@ Phase 4 có một input-driven baseline command nhận:
 
 - Phase 3 dataset manifest path;
 - Phase 4 experiment config path, trong đó có verified cost snapshot, fold/support thresholds,
-  risk-persistence mapping, anomaly thresholds và canonical `ModelInputContract` references;
+  explicit enabled/deferred comparator list (risk-persistence mapping nếu enabled), anomaly
+  thresholds và canonical `ModelInputContract` references;
 - local output/MLflow root.
 
 Command không tự discover/download data và không gọi network. Cùng dataset/config/code/environment
@@ -827,6 +879,8 @@ Phase 4 bàn giao cho Phase 5:
 - immutable OOF predictions;
 - reference baseline theo từng `task × horizon × role`;
 - frozen candidate `ModelInputContract` IDs/documents và population-assessment evidence;
+- paired role processing specifications, proposal/review lineage và predeclared mandatory
+  operating classes/support gates; partial fallback units remain explicitly pending;
 - fold manifest và preprocessing contracts;
 - calibration diagnostics;
 - anomaly baseline evidence;
