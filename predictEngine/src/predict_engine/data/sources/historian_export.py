@@ -189,7 +189,28 @@ class HistorianExportSource:
                         raise SourceContractError("historian_artifact_byte_size_mismatch")
                     stream.seek(0)
                     parquet = pq.ParquetFile(stream)
-                    for arrow_batch in parquet.iter_batches(batch_size=batch_rows):
+                    row_groups = None
+                    if not sparse:
+                        membership = (
+                            "open_time" if selection.data_type == "candles" else "start_time"
+                        )
+                        column = parquet.schema_arrow.get_field_index(membership)
+                        row_groups = []
+                        for index in range(parquet.metadata.num_row_groups):
+                            stats = parquet.metadata.row_group(index).column(column).statistics
+                            # Only verified file bytes supply pruning bounds. Unknown
+                            # statistics fall back to the existing full row validation.
+                            if (
+                                stats is not None
+                                and stats.has_min_max
+                                and stats.null_count == 0
+                                and (stats.max < window.start or stats.min >= window.end)
+                            ):
+                                continue
+                            row_groups.append(index)
+                    for arrow_batch in parquet.iter_batches(
+                        batch_size=batch_rows, row_groups=row_groups
+                    ):
                         for row in arrow_batch.to_pylist():
                             record = mapper(row)
                             if previous is not None:

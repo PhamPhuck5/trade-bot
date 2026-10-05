@@ -4,6 +4,7 @@ from datetime import timedelta
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
+from uuid import uuid4
 
 import pyarrow as pa  # type: ignore[import-untyped]
 import pyarrow.parquet as pq  # type: ignore[import-untyped]
@@ -23,6 +24,61 @@ from predict_engine.data.historian_export import HistorianExportSpec, HistorianE
 from predict_engine.data.sources import HistorianExportSource, SourceWindow
 
 from ...support.historian_export import END, NOW, write_historian_export, write_manifest
+
+
+@pytest.mark.parametrize("write_statistics", [True, False])
+def test_dense_source_prunes_disjoint_verified_row_groups_but_checks_all_bytes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    write_statistics: bool,
+) -> None:
+    import predict_engine.data.sources.historian_export as source_module
+
+    manifest = write_historian_export(tmp_path)
+    original = manifest["artifacts"][0]
+    table = pq.ParquetFile(tmp_path / original["relative_path"]).read()
+    row = table.to_pylist()[0]
+    row["open_time"] += timedelta(days=1)
+    row["close_time"] += timedelta(days=1)
+    row["received_time"] += timedelta(days=1)
+    extra_path = tmp_path / "candles/future.parquet"
+    pq.write_table(
+        pa.Table.from_pylist([row], schema=table.schema),
+        extra_path,
+        write_statistics=write_statistics,
+    )
+    artifact = {
+        **original,
+        "id": str(uuid4()),
+        "relative_path": "candles/future.parquet",
+        "byte_size": extra_path.stat().st_size,
+        "sha256": sha256(extra_path.read_bytes()).hexdigest(),
+    }
+    # Manifest bounds deliberately disagree: pruning must use verified Parquet
+    # row-group statistics, not unvalidated manifest event-time claims.
+    manifest["artifacts"].append(artifact)
+    original["min_event_time"] = original["max_event_time"] = (
+        row["open_time"].isoformat().replace("+00:00", "Z")
+    )
+    manifest["selections"][0]["artifact_ids"].append(artifact["id"])
+    manifest["selections"][0]["row_count"] += 1
+    write_manifest(tmp_path, manifest)
+    export = _verified(tmp_path)
+    mapper = source_module._MAPPERS["candles"]
+    calls = []
+
+    def observed_mapper(value):
+        calls.append(value["open_time"])
+        return mapper(value)
+
+    monkeypatch.setitem(source_module._MAPPERS, "candles", observed_mapper)
+    batches = tuple(HistorianExportSource().iter_batches(export, SourceWindow(start=NOW, end=END)))
+    assert len(batches[0].records) == 1
+    assert calls == ([NOW] if write_statistics else [NOW, NOW + timedelta(days=1)])
+
+    extra_path.write_bytes(extra_path.read_bytes() + b"changed")
+    with pytest.raises(SourceContractError, match="historian_artifact_checksum_mismatch"):
+        tuple(HistorianExportSource().iter_batches(export, SourceWindow(start=NOW, end=END)))
 
 
 def _verified(root: Path):  # type: ignore[no-untyped-def]
