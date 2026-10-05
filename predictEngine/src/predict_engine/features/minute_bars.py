@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -155,6 +155,11 @@ def _integer(values: Mapping[str, object], name: str) -> int | None:
 
 
 class MinuteBarBuilder:
+    def __init__(self) -> None:
+        self._statistics_bars: OrderedDict[int, tuple[MarketStatisticsRecord, MinuteBar]] = (
+            OrderedDict()
+        )
+
     def build(
         self,
         view: PointInTimeView,
@@ -356,6 +361,16 @@ class MinuteBarBuilder:
                 or not start <= row.start_time < as_of
             ):
                 continue
+            cached = self._statistics_bars.get(id(row))
+            if cached is not None:
+                # Availability was checked by the view; gap knowledge is still
+                # applied in build() on every call. Retain the immutable record
+                # alongside its bar to prevent object-id reuse across views.
+                bar = cached[1]
+                if bar.end <= as_of:
+                    self._statistics_bars.move_to_end(id(row))
+                    target[bar.start].append(_BarCandidate(bar, frozenset({stored.input_source})))
+                continue
             values = row.features.get("trades")
             if not isinstance(values, Mapping):
                 continue
@@ -391,48 +406,45 @@ class MinuteBarBuilder:
                 if state == "verified" and complete
                 else FeatureSourceQuality.OBSERVED
             )
-            target[bucket].append(
-                _BarCandidate(
-                    MinuteBar(
-                        start=bucket,
-                        end=canonical_end,
-                        open=open_price,
-                        high=high_price,
-                        low=low_price,
-                        close=close_price,
-                        vwap=(
-                            Decimal(str(values["vwap"])) if values.get("vwap") is not None else None
-                        ),
-                        base_volume=base_volume,
-                        quote_volume=(
-                            Decimal(str(values["quote_volume"]))
-                            if values.get("quote_volume") is not None
-                            else None
-                        ),
-                        taker_buy_base_volume=(
-                            Decimal(str(values["taker_buy_base_volume"]))
-                            if values.get("taker_buy_base_volume") is not None
-                            else None
-                        ),
-                        taker_sell_base_volume=(
-                            Decimal(str(values["taker_sell_base_volume"]))
-                            if values.get("taker_sell_base_volume") is not None
-                            else None
-                        ),
-                        aggregate_event_count=_integer(values, "aggregate_event_count"),
-                        underlying_trade_count=_integer(values, "underlying_trade_count"),
-                        first_sequence=_integer(values, "first_sequence"),
-                        last_sequence=_integer(values, "last_sequence"),
-                        min_quantity=_decimal(values, "min_quantity"),
-                        max_quantity=_decimal(values, "max_quantity"),
-                        mean_quantity=_decimal(values, "mean_quantity"),
-                        min_notional=_decimal(values, "min_notional"),
-                        max_notional=_decimal(values, "max_notional"),
-                        mean_notional=_decimal(values, "mean_notional"),
-                        coverage_ratio=1.0 if complete else 0.5,
-                        source_quality=quality,
-                        source="market_statistics",
-                    ),
-                    frozenset({stored.input_source}),
-                )
+            bar = MinuteBar(
+                start=bucket,
+                end=canonical_end,
+                open=open_price,
+                high=high_price,
+                low=low_price,
+                close=close_price,
+                vwap=(Decimal(str(values["vwap"])) if values.get("vwap") is not None else None),
+                base_volume=base_volume,
+                quote_volume=(
+                    Decimal(str(values["quote_volume"]))
+                    if values.get("quote_volume") is not None
+                    else None
+                ),
+                taker_buy_base_volume=(
+                    Decimal(str(values["taker_buy_base_volume"]))
+                    if values.get("taker_buy_base_volume") is not None
+                    else None
+                ),
+                taker_sell_base_volume=(
+                    Decimal(str(values["taker_sell_base_volume"]))
+                    if values.get("taker_sell_base_volume") is not None
+                    else None
+                ),
+                aggregate_event_count=_integer(values, "aggregate_event_count"),
+                underlying_trade_count=_integer(values, "underlying_trade_count"),
+                first_sequence=_integer(values, "first_sequence"),
+                last_sequence=_integer(values, "last_sequence"),
+                min_quantity=_decimal(values, "min_quantity"),
+                max_quantity=_decimal(values, "max_quantity"),
+                mean_quantity=_decimal(values, "mean_quantity"),
+                min_notional=_decimal(values, "min_notional"),
+                max_notional=_decimal(values, "max_notional"),
+                mean_notional=_decimal(values, "mean_notional"),
+                coverage_ratio=1.0 if complete else 0.5,
+                source_quality=quality,
+                source="market_statistics",
             )
+            self._statistics_bars[id(row)] = (row, bar)
+            if len(self._statistics_bars) > 1024:
+                self._statistics_bars.popitem(last=False)
+            target[bucket].append(_BarCandidate(bar, frozenset({stored.input_source})))

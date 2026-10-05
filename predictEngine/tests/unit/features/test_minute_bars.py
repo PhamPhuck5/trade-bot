@@ -163,6 +163,49 @@ def test_aggregates_trades_into_one_minute_bar() -> None:
     assert bars[0].coverage_ratio == 1.0
 
 
+def test_statistics_bar_reuse_preserves_future_gap_availability() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    view = PointInTimeView()
+    ingest(
+        view,
+        DataKind.MARKET_STATISTICS,
+        (statistics(start, "101"),),
+        input_source=InputSource.HISTORIAN_EXPORT,
+        coverage=CoverageState.PARTIAL,
+        gaps=(
+            DataGap(
+                start=start,
+                end=start + timedelta(minutes=1),
+                known_at=start + timedelta(minutes=3),
+                reason="native_gap",
+            ),
+        ),
+    )
+    builder = MinuteBarBuilder()
+
+    first = builder.build(view, BTC, start + timedelta(minutes=1), 1)
+    repeated = builder.build(view, BTC, start + timedelta(minutes=1), 1)
+    assert first == repeated
+    assert first[0] is repeated[0]
+    assert first[0].coverage_ratio == 1.0
+    known = builder.build(view, BTC, start + timedelta(minutes=3), 3)
+    assert known[0].coverage_ratio == 0.5
+    assert builder.build(view, BTC, start + timedelta(minutes=1), 1) == first
+
+
+def test_statistics_bar_reuse_has_a_fixed_memory_bound() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    view = PointInTimeView()
+    records = tuple(statistics(start + timedelta(minutes=i), "101") for i in range(1100))
+    ingest(view, DataKind.MARKET_STATISTICS, records)
+    builder = MinuteBarBuilder()
+    first = builder.build(view, BTC, start + timedelta(minutes=1), 1)
+    for i in range(1, 1100):
+        builder.build(view, BTC, start + timedelta(minutes=i + 1), 1)
+    assert len(builder._statistics_bars) <= 1024
+    assert builder.build(view, BTC, start + timedelta(minutes=1), 1) == first
+
+
 def test_aggregates_complementary_trades_across_input_sources() -> None:
     start = datetime(2026, 1, 1, tzinfo=UTC)
     view = PointInTimeView()
