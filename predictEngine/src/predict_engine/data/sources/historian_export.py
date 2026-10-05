@@ -3,10 +3,11 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable, Iterator, Mapping
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Any
 
+import pyarrow as pa  # type: ignore[import-untyped]
 import pyarrow.parquet as pq  # type: ignore[import-untyped]
 from pydantic import model_validator
 
@@ -101,6 +102,25 @@ _MAPPERS: dict[str, Callable[[Mapping[str, Any]], MarketRecord]] = {
 
 def _membership_time(record: MarketRecord) -> datetime:
     return series_key(record)[0]
+
+
+def _arrow_rows(batch: pa.RecordBatch) -> Iterator[dict[str, Any]]:
+    columns: list[list[Any]] = []
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    for field, values in zip(batch.schema, batch.columns, strict=True):
+        if pa.types.is_timestamp(field.type) and field.type.unit == "us" and field.type.tz == "UTC":
+            # Decode canonical UTC integers directly: TimestampScalar.as_py()
+            # repeatedly probes optional timezone dependencies on this host.
+            columns.append(
+                [
+                    None if value is None else epoch + timedelta(microseconds=value)
+                    for value in values.cast(pa.int64()).to_pylist()
+                ]
+            )
+        else:
+            columns.append(values.to_pylist())
+    for values in zip(*columns, strict=True):
+        yield dict(zip(batch.schema.names, values, strict=True))
 
 
 def _instrument(selection: HistorianSelection) -> InstrumentKey:
@@ -211,7 +231,7 @@ class HistorianExportSource:
                     for arrow_batch in parquet.iter_batches(
                         batch_size=batch_rows, row_groups=row_groups
                     ):
-                        for row in arrow_batch.to_pylist():
+                        for row in _arrow_rows(arrow_batch):
                             record = mapper(row)
                             if previous is not None:
                                 ensure_strict_order((previous, record))

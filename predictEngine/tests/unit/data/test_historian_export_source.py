@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
@@ -83,6 +83,33 @@ def test_dense_source_prunes_disjoint_verified_row_groups_but_checks_all_bytes(
 
 def _verified(root: Path):  # type: ignore[no-untyped-def]
     return HistorianExportVerifier().verify(HistorianExportSpec(root=root))
+
+
+def test_arrow_rows_decode_utc_microseconds_and_decimals_exactly() -> None:
+    from predict_engine.data.sources.historian_export import _arrow_rows
+
+    timestamps = [
+        datetime(1969, 12, 31, 23, 59, 59, 999999, tzinfo=UTC),
+        datetime(2026, 1, 1, 0, 0, 0, 123456, tzinfo=UTC),
+        None,
+    ]
+    amounts = [Decimal("1234567890.123456789012345678"), Decimal("0"), None]
+    batch = pa.RecordBatch.from_arrays(
+        [
+            pa.array(timestamps, type=pa.timestamp("us", tz="UTC")),
+            pa.array(amounts, type=pa.decimal128(38, 18)),
+            pa.array([True, False, None]),
+            pa.array(["native", "archive", None]),
+        ],
+        names=["event_time", "price", "is_closed", "source"],
+    )
+
+    rows = list(_arrow_rows(batch))
+
+    assert rows == batch.to_pylist()
+    assert [row["event_time"] for row in rows] == timestamps
+    assert [row["price"] for row in rows] == amounts
+    assert rows[0]["event_time"].tzinfo is UTC
 
 
 def test_source_maps_all_supported_parquet_rows_exactly(tmp_path: Path) -> None:
