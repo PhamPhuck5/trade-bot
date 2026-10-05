@@ -39,6 +39,7 @@ class AnomalyReport(FrozenModel):
     clean_score_quantiles: tuple[float, ...]
     scenarios: tuple[dict[str, Any], ...]
     slices: tuple[dict[str, Any], ...]
+    benchmark_version: str = "corruption_v2"
     interpretation: str = "Evaluation-only injected corruption, not real-market precision/recall"
 
 
@@ -251,12 +252,80 @@ def score_anomaly(artifact: AnomalyArtifact, validation: Any) -> Any:
     return result
 
 
+def inject_corruption(artifact: AnomalyArtifact, rows: Any, scenario: str) -> tuple[Any, Any]:
+    """Version-2 evaluation-only mutations; mask identifies actually changed examples.
+
+    Bad-tick uses a scale/offset jump in the range proxy (or first declared feature).
+    Single-family uses an additive extreme; multi-family requires two finite families.
+    Coverage loss remains in [0, 1]; malformed coverage is a separate hard-rule test.
+    """
+    copy = rows
+    rules = artifact.contract.rules
+    first = rules[0].name
+    affected = np.zeros(rows.num_rows, bool)
+    if scenario == "stale_anchor_age":
+        values = rows["anchor_time"].to_pylist()
+        affected = np.asarray([v is not None for v in values])
+        shifted_anchors = [
+            v - timedelta(seconds=artifact.contract.maximum_anchor_age_seconds + 1)
+            if v is not None
+            else None
+            for v in values
+        ]
+        copy = copy.set_column(
+            copy.schema.get_field_index("anchor_time"),
+            "anchor_time",
+            pa.array(shifted_anchors, type=rows["anchor_time"].type),
+        )
+    elif scenario == "coverage_collapse":
+        rule = max(rules, key=lambda r: r.minimum_coverage)
+        name = f"c__{rule.name}"
+        values = np.asarray(rows[name].to_numpy(zero_copy_only=False), dtype=float)
+        reduced = rule.minimum_coverage / 2
+        affected = np.isfinite(values) & (values > reduced) & (rule.minimum_coverage > 0)
+        copy = copy.set_column(
+            copy.schema.get_field_index(name), name, pa.array(np.where(affected, reduced, values))
+        )
+    elif scenario in ("bad_tick_scale_jump", "single_family_extreme", "multi_family_extreme"):
+        chosen = "range_1m" if any(r.name == "range_1m" for r in rules) else first
+        names = (
+            [r.name for r in rules]
+            if scenario == "multi_family_extreme"
+            else [chosen if scenario == "bad_tick_scale_jump" else first]
+        )
+        numbers = {
+            name: np.asarray(rows[f"f__{name}"].to_numpy(zero_copy_only=False), dtype=float)
+            for name in names
+        }
+        if scenario == "multi_family_extreme":
+            families: dict[str, Any] = {}
+            for name, values in numbers.items():
+                family = name.split("_", 1)[0]
+                families[family] = families.get(
+                    family, np.zeros(rows.num_rows, bool)
+                ) | np.isfinite(values)
+            affected = np.sum(list(families.values()), axis=0) >= 2
+        else:
+            affected = np.isfinite(numbers[names[0]])
+        for name, values in numbers.items():
+            applicable = affected & np.isfinite(values)
+            changed = values * 1e6 + 1e6 if scenario == "bad_tick_scale_jump" else values + 1e3
+            column = f"f__{name}"
+            copy = copy.set_column(
+                copy.schema.get_field_index(column),
+                column,
+                pa.array(np.where(applicable, changed, values)),
+            )
+    else:
+        raise ExperimentError("ANOMALY_BENCHMARK_INVALID")
+    return copy, affected
+
+
 def benchmark_corruptions(artifact: AnomalyArtifact, validation: Any) -> AnomalyReport:
     clean = score_anomaly(artifact, validation)
     weights = np.asarray(validation["sample_weight"].to_numpy(), dtype=float)
     alerts = np.asarray(clean["anomaly_state"].to_pylist()) != "NORMAL"
     scenarios = []
-    first = artifact.contract.rules[0].name
     for scenario in (
         "bad_tick_scale_jump",
         "stale_anchor_age",
@@ -264,41 +333,23 @@ def benchmark_corruptions(artifact: AnomalyArtifact, validation: Any) -> Anomaly
         "single_family_extreme",
         "multi_family_extreme",
     ):
-        copy = validation
-        if scenario == "stale_anchor_age":
-            name = "anchor_time"
-            anchor_values = [
-                v - timedelta(seconds=artifact.contract.maximum_anchor_age_seconds + 1)
-                for v in validation[name].to_pylist()
-            ]
-            copy = copy.set_column(
-                copy.schema.get_field_index(name),
-                name,
-                pa.array(anchor_values, type=validation[name].type),
-            )
-        elif scenario == "coverage_collapse":
-            name = f"c__{first}"
-            copy = copy.set_column(
-                copy.schema.get_field_index(name), name, pa.array([-1.0] * copy.num_rows)
-            )
-        else:
-            names = (
-                [f"f__{r.name}" for r in artifact.contract.rules]
-                if scenario == "multi_family_extreme"
-                else [f"f__{first}"]
-            )
-            for name in names:
-                values = np.asarray(copy[name].to_numpy(zero_copy_only=False), dtype=float)
-                values = np.where(np.isfinite(values), values * 1e6 + 1e6, values)
-                copy = copy.set_column(copy.schema.get_field_index(name), name, pa.array(values))
-        scored = score_anomaly(artifact, copy)
-        detected = np.asarray(scored["anomaly_state"].to_pylist()) != "NORMAL"
+        copy, affected = inject_corruption(artifact, validation, scenario)
+        n = int(affected.sum())
+        detection_rate = None
+        if n:
+            scored = score_anomaly(artifact, copy.filter(pa.array(affected)))
+            detected = np.asarray(scored["anomaly_state"].to_pylist()) != "NORMAL"
+            detection_rate = float(np.average(detected, weights=weights[affected]))
         scenarios.append(
             {
                 "scenario_id": scenario,
-                "n": validation.num_rows,
-                "weighted_support": float(weights.sum()),
-                "detection_rate": float(np.average(detected, weights=weights)),
+                "benchmark_version": "corruption_v2",
+                "n": n,
+                "total_rows": validation.num_rows,
+                "unsupported_rows": validation.num_rows - n,
+                "weighted_support": float(weights[affected].sum()),
+                "detection_rate": detection_rate,
+                "status": "PASS" if n else "INSUFFICIENT_INJECTION_SUPPORT",
             }
         )
     slices = []

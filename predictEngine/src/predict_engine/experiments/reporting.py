@@ -76,6 +76,10 @@ def publish_report(
         f"successful fits: {sum(u['status'] == 'PASS' for u in support)}.",
         "See support.json for every failed/deferred model and every mandatory class, "
         "separately counted.",
+        "baseline-support.json aggregates evaluable folds for every required canonical baseline; "
+        "a supported naive reference cannot hide an unsupported linear comparator.",
+        "Corruption benchmark version corruption_v2 uses distinct mutations, valid coverage loss "
+        "and actual affected-row denominators; unsupported injections are explicit.",
         "RiskPersistence deferred: no implemented unit-validated mapping. "
         "CORE21, augmentation and market regime buckets are disabled.",
         "References are comparisons, not champions. Paired support remains pending "

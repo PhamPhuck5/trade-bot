@@ -130,6 +130,7 @@ class ExperimentConfig(FrozenModel):
     deferred_comparators: tuple[str, ...]
     balanced_logistic_diagnostic: bool
     max_output_bytes: int = Field(gt=0)
+    max_allocated_output_bytes: int = Field(default=6_000_000_000, gt=0)
     operator_scope_bytes: int = Field(gt=0)
 
     @model_validator(mode="after")

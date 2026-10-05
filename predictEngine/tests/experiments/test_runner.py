@@ -54,8 +54,16 @@ def test_runner_requires_review_freeze_before_fit(run_args):
         api.run_experiment(*run_args, stage="freeze-inputs")
 
 
-def test_runner_reproduces_ids_and_logs_support_failures(run_args):
+def test_runner_reproduces_ids_and_logs_support_failures(run_args, monkeypatch):
     api = module("runner")
+    original_guard = api.storage_guard
+
+    def checked_guard(*args, **kwargs):
+        if len(args) >= 5:
+            assert "tracking_start_bytes" in kwargs
+        return original_guard(*args, **kwargs)
+
+    monkeypatch.setattr(api, "storage_guard", checked_guard)
     freeze(api, run_args)
     receipt = api.run_experiment(*run_args, stage="run")
     replay = api.run_experiment(*run_args, stage="run")
@@ -133,3 +141,88 @@ def test_unsupported_enabled_persistence_is_not_silently_skipped(run_args):
     run_args[1].write_text(json.dumps(config), encoding="utf-8")
     with pytest.raises(ValueError, match="RISK_PERSISTENCE_FEATURE_INVALID"):
         api.run_experiment(*run_args, stage="review-inputs")
+
+
+def test_naive_reference_cannot_hide_insufficient_linear_folds(config_data):
+    api = module("runner")
+    cfg = module().ExperimentConfig.model_validate(config_data)
+    cid = module().canonical_id(cfg.contracts[0])
+    reports = []
+    support = []
+    for name, count in (("AlwaysFlat", 9), ("TrainPrior", 9), ("LogisticRegression", 7)):
+        for i in range(count):
+            unit = dict(
+                task="direction",
+                horizon_minutes=5,
+                role="PRIMARY",
+                contract_id=cid,
+                baseline=name,
+                fold_id=str(i),
+                diagnostic=False,
+            )
+            support.append({**unit, "status": "PASS"})
+            reports.append(
+                module("metrics").MetricReport(
+                    unit=unit,
+                    records=(
+                        {
+                            "slice": "combined",
+                            "metric": "log_loss",
+                            "value": 0.1,
+                            "status": "PASS",
+                            "n": 5000,
+                            "weighted_support": 5000,
+                            "evaluable_folds": 1,
+                        },
+                    ),
+                    diagnostics=(),
+                )
+            )
+    refs = module("metrics").select_references(tuple(reports), cfg)
+    assert refs[0].status == "REFERENCE_ONLY"
+    units = api.aggregate_baseline_support(support, reports, cfg)
+    linear = next(u for u in units if u["baseline"] == "LogisticRegression")
+    assert linear["status"] == "INSUFFICIENT_FOLD_COUNT"
+    assert linear["evaluable_folds"] == 7
+    assert not api.supervised_acceptance(refs, units)
+    assert "LogisticBalanced" not in {u["baseline"] for u in units}
+
+
+def test_allocated_usage_rounds_small_files_and_reserves_output(tmp_path, config_data, monkeypatch):
+    api = module("runner")
+    monkeypatch.setattr(api, "allocation_unit_bytes", lambda root: 131072)
+    roots = [tmp_path / name for name in ("dataset", "outputs", "tracking")]
+    for root in roots:
+        root.mkdir()
+        (root / "tiny.json").write_bytes(b"1")
+    cfg = module().ExperimentConfig.model_validate(
+        {
+            **config_data,
+            "max_allocated_output_bytes": 1_000_000,
+            "operator_scope_bytes": 1_500_000,
+        }
+    )
+    assert api.tree_allocated_bytes(roots[0]) >= 131072
+    with pytest.raises(ValueError, match="EXPERIMENT_STORAGE_BUDGET_EXCEEDED"):
+        api.storage_guard(cfg, *roots)
+
+
+def test_tracking_allocation_counts_against_generated_budget(tmp_path, config_data, monkeypatch):
+    api = module("runner")
+    monkeypatch.setattr(api, "allocation_unit_bytes", lambda root: 131072)
+    roots = [tmp_path / name for name in ("dataset", "outputs", "tracking")]
+    for root in roots:
+        root.mkdir()
+    staged = roots[1] / ".pending"
+    staged.mkdir()
+    baseline = api.tree_allocated_bytes(roots[2])
+    for i in range(4):
+        (roots[2] / f"tiny-{i}.json").write_bytes(b"1")
+    cfg = module().ExperimentConfig.model_validate(
+        {
+            **config_data,
+            "max_allocated_output_bytes": 1_000_000,
+        }
+    )
+    with pytest.raises(ValueError, match="EXPERIMENT_STORAGE_BUDGET_EXCEEDED"):
+        api.storage_guard(cfg, *roots, staged, tracking_start_bytes=baseline)

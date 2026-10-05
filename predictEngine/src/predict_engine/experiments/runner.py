@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ctypes
+import os
 import shutil
 import time
 from hashlib import sha256
@@ -74,27 +76,153 @@ def tree_bytes(root: Path) -> int:
     )
 
 
+def allocation_unit_bytes(root: Path) -> int:
+    if os.name == "nt":
+        sectors, size, free, total = (ctypes.c_ulong() for _ in range(4))
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        if not kernel.GetDiskFreeSpaceW(
+            ctypes.c_wchar_p(root.resolve().anchor),
+            ctypes.byref(sectors),
+            ctypes.byref(size),
+            ctypes.byref(free),
+            ctypes.byref(total),
+        ):
+            raise ExperimentError("STORAGE_ALLOCATION_ACCOUNTING_UNAVAILABLE")
+        return int(sectors.value * size.value)
+    return int(os.statvfs(root).f_frsize)  # type: ignore[attr-defined]  # POSIX-only branch.
+
+
+def tree_allocated_bytes(root: Path) -> int:
+    """Conservative cluster estimate, including a metadata cluster per directory entry.
+
+    Overcounts sparse/compressed files and densely packed entries intentionally. This
+    bounds the ordinary Parquet/joblib/MLflow files we generate, not unrelated streams.
+    """
+    if not root.exists():
+        return 0
+    cluster = allocation_unit_bytes(root)
+    if cluster <= 0:
+        raise ExperimentError("STORAGE_ALLOCATION_ACCOUNTING_UNAVAILABLE")
+    total = cluster  # Root directory metadata.
+    for path in root.rglob("*"):
+        if path.is_symlink():
+            continue
+        total += cluster
+        if path.is_file():
+            total += ((path.stat().st_size + cluster - 1) // cluster) * cluster
+    return total
+
+
 def storage_guard(
     config: ExperimentConfig,
     dataset: Path,
     outputs: Path,
     tracking: Path,
     staged: Path | None = None,
+    *,
+    tracking_start_bytes: int = 0,
 ) -> dict[str, int]:
     outputs.mkdir(parents=True, exist_ok=True)
     scope = Path(outputs.anchor) / "AIproject"
-    usage = (
-        tree_bytes(scope)
-        if "AIproject" in outputs.parts and scope.exists()
-        else tree_bytes(outputs) + tree_bytes(tracking) + tree_bytes(dataset)
+    roots = (
+        [scope] if "AIproject" in outputs.parts and scope.exists() else [outputs, tracking, dataset]
     )
+    # Count nested roots once, while still including any tracker outside AIproject.
+    if tracking not in roots and not any(
+        tracking.resolve().is_relative_to(r.resolve()) for r in roots
+    ):
+        roots.append(tracking)
+    roots = [
+        r
+        for r in roots
+        if not any(r != other and r.resolve().is_relative_to(other.resolve()) for other in roots)
+    ]
+    usage = sum(tree_bytes(r) for r in roots)
+    allocated = sum(tree_allocated_bytes(r) for r in roots)
     staged_bytes = tree_bytes(staged) if staged else 0
+    staged_allocated = tree_allocated_bytes(staged) if staged else 0
+    tracking_allocated = tree_allocated_bytes(tracking)
+    generated = staged_allocated + max(0, tracking_allocated - tracking_start_bytes)
+    reserve = config.max_allocated_output_bytes if staged is None else 0
     free = shutil.disk_usage(outputs).free
-    if usage > config.operator_scope_bytes or staged_bytes > config.max_output_bytes:
+    if (
+        allocated + reserve > config.operator_scope_bytes
+        or staged_bytes > config.max_output_bytes
+        or (staged is not None and generated > config.max_allocated_output_bytes)
+    ):
         raise ExperimentError("EXPERIMENT_STORAGE_BUDGET_EXCEEDED")
-    if free < (config.max_output_bytes if staged is None else 1_000_000):
+    if free < (reserve if staged is None else 1_000_000):
         raise ExperimentError("INSUFFICIENT_DISK_SPACE_OPERATOR_CLEANUP_REQUIRED")
-    return {"operator_usage_bytes": usage, "staged_bytes": staged_bytes, "free_bytes": free}
+    return {
+        "operator_usage_bytes": usage,
+        "allocated_operator_usage_bytes": allocated,
+        "staged_bytes": staged_bytes,
+        "staged_allocated_bytes": staged_allocated,
+        "tracking_allocated_bytes": tracking_allocated,
+        "generated_allocated_bytes": generated,
+        "reserved_output_bytes": reserve,
+        "free_bytes": free,
+    }
+
+
+def aggregate_baseline_support(
+    support: list[dict[str, Any]],
+    reports: list[MetricReport],
+    config: ExperimentConfig,
+) -> list[dict[str, Any]]:
+    result = []
+    for contract in config.contracts:
+        cid = canonical_id(contract)
+        for baseline in baseline_configs(contract.task):
+            if baseline.diagnostic or baseline.name in config.deferred_comparators:
+                continue
+            fitted = {
+                r["fold_id"]
+                for r in support
+                if r["contract_id"] == cid
+                and r["baseline"] == baseline.name
+                and r["status"] == "PASS"
+            }
+            metric = "log_loss" if contract.task == "direction" else "mae"
+            evaluable = {
+                r.unit["fold_id"]
+                for r in reports
+                if r.unit["contract_id"] == cid
+                and r.unit["baseline"] == baseline.name
+                and any(
+                    v["slice"] == "combined"
+                    and v["metric"] == metric
+                    and v["status"] == "PASS"
+                    and v["value"] is not None
+                    for v in r.records
+                )
+            } & fitted
+            result.append(
+                {
+                    "task": contract.task,
+                    "horizon_minutes": contract.horizon_minutes,
+                    "role": contract.role,
+                    "contract_id": cid,
+                    "baseline": baseline.name,
+                    "evaluable_folds": len(evaluable),
+                    "status": "PASS"
+                    if len(evaluable) >= config.folds.minimum_evaluable_folds
+                    else "INSUFFICIENT_FOLD_COUNT",
+                }
+            )
+    return result
+
+
+def supervised_acceptance(
+    references: list[ReferenceBaseline] | tuple[ReferenceBaseline, ...],
+    units: list[dict[str, Any]],
+) -> bool:
+    return (
+        bool(references)
+        and bool(units)
+        and all(r.status == "REFERENCE_ONLY" for r in references)
+        and all(u["status"] == "PASS" for u in units)
+    )
 
 
 def run_experiment(
@@ -186,6 +314,7 @@ def run_experiment(
         verify_publication(final)
         return ExperimentReceipt.model_validate_json((final / "receipt.json").read_bytes())
     pre_storage = storage_guard(config, dataset_root, output_root, tracking_root)
+    tracking_start_bytes = pre_storage["tracking_allocated_bytes"]
     staged = Path(mkdtemp(prefix=f".pending-{experiment_id}-", dir=output_root))
     tracker = LocalTracker(tracking_root, experiment_id, lineage)
     try:
@@ -395,7 +524,14 @@ def run_experiment(
                         all_train_assess = assess_inputs(data.train, primary, fallback)
                         all_valid_assess = assess_inputs(data.validation, primary, fallback)
                         role_assessments[signature] = (all_train_assess, all_valid_assess)
-                storage_guard(config, dataset_root, output_root, tracking_root, staged)
+                storage_guard(
+                    config,
+                    dataset_root,
+                    output_root,
+                    tracking_root,
+                    staged,
+                    tracking_start_bytes=tracking_start_bytes,
+                )
             for signature, contract in anomaly_profiles.items():
                 train_assess, valid_assess = role_assessments[signature]
                 train_view = anomaly_view(data.train, train_assess, contract.role)
@@ -457,7 +593,14 @@ def run_experiment(
                 staged / f"progress-{fold.fold_id[:8]}.json",
                 {"fold_completed": fold.fold_id, "elapsed_seconds": time.monotonic() - started},
             )
-            storage_guard(config, dataset_root, output_root, tracking_root, staged)
+            storage_guard(
+                config,
+                dataset_root,
+                output_root,
+                tracking_root,
+                staged,
+                tracking_start_bytes=tracking_start_bytes,
+            )
         references = list(select_references(tuple(metric_reports), config))
         known = {
             tuple(ref.unit[k] for k in ("task", "horizon_minutes", "role", "contract_id"))
@@ -502,7 +645,8 @@ def run_experiment(
         mandatory_ok = all(r["status"] == "SUPPORTED" for r in condition_counts) and bool(
             condition_counts
         )
-        supervised_ok = all(ref.status == "REFERENCE_ONLY" for ref in references)
+        baseline_support = aggregate_baseline_support(support, metric_reports, config)
+        supervised_ok = supervised_acceptance(references, baseline_support)
         anomaly_ok = bool(anomaly_reports) and all(
             sum(r["unit"] == unit and r["status"] == "PASS" for r in anomaly_reports)
             >= config.folds.minimum_evaluable_folds
@@ -519,6 +663,7 @@ def run_experiment(
         }
         write_json(staged / "metrics.json", metrics)
         write_json(staged / "support.json", support)
+        write_json(staged / "baseline-support.json", baseline_support)
         write_json(staged / "condition-support.json", condition_counts)
         write_json(staged / "coefficients.json", coefficients)
         write_json(staged / "anomaly.json", anomaly_reports)
@@ -537,7 +682,14 @@ def run_experiment(
             "source_time_policies": sorted({c.source_time_policy for c in config.contracts}),
             "elapsed_seconds": time.monotonic() - started,
             "pre_storage": pre_storage,
-            "post_storage": storage_guard(config, dataset_root, output_root, tracking_root, staged),
+            "post_storage": storage_guard(
+                config,
+                dataset_root,
+                output_root,
+                tracking_root,
+                staged,
+                tracking_start_bytes=tracking_start_bytes,
+            ),
         }
         write_json(staged / "experiment-manifest.json", manifest)
         receipt = ExperimentReceipt(
@@ -547,7 +699,14 @@ def run_experiment(
         publish_report(staged, manifest, support, metrics, folds, coefficients)
         write_json(staged / "checksums.json", artifact_checksums(staged))
         tracker.finish(staged)
-        storage_guard(config, dataset_root, output_root, tracking_root, staged)
+        storage_guard(
+            config,
+            dataset_root,
+            output_root,
+            tracking_root,
+            staged,
+            tracking_start_bytes=tracking_start_bytes,
+        )
         staged.rename(final)
         return receipt
     except BaseException:

@@ -93,3 +93,45 @@ def test_no_unavailable_rows_are_scored(contract_data, config_data):
     )
     with pytest.raises(ValueError, match="ANOMALY_INPUT_UNAVAILABLE"):
         api.score_anomaly(artifact, unavailable)
+
+
+def test_corruptions_are_distinct_valid_and_versioned(contract_data, config_data):
+    api, artifact = detector(contract_data, config_data)
+    rows = data()
+    jump, jump_mask = api.inject_corruption(artifact, rows, "bad_tick_scale_jump")
+    extreme, extreme_mask = api.inject_corruption(artifact, rows, "single_family_extreme")
+    coverage, coverage_mask = api.inject_corruption(artifact, rows, "coverage_collapse")
+    assert jump_mask.all() and extreme_mask.all() and coverage_mask.all()
+    assert not jump.equals(extreme)
+    np.testing.assert_allclose(jump["f__range_1m"].to_numpy(), np.arange(20) * 1e6 + 1e6)
+    np.testing.assert_allclose(extreme["f__range_1m"].to_numpy(), np.arange(20) + 1e3)
+    values = coverage["c__range_1m"].to_numpy()
+    assert ((values >= 0) & (values < 0.95)).all()
+    assert rows.equals(data())
+    assert api.benchmark_corruptions(artifact, rows).benchmark_version == "corruption_v2"
+
+
+def test_missing_features_are_not_counted_as_injected_support(contract_data, config_data):
+    api, artifact = detector(contract_data, config_data)
+    broken = data().to_pylist()
+    for row in broken[:5]:
+        row.update(f__range_1m=None, m__range_1m=True, a__range_1m=None, c__range_1m=0)
+    rows = pa.Table.from_pylist(broken)
+    _, affected = api.inject_corruption(artifact, rows, "single_family_extreme")
+    assert affected.sum() == 15
+    report = api.benchmark_corruptions(artifact, rows)
+    scenario = next(s for s in report.scenarios if s["scenario_id"] == "single_family_extreme")
+    assert scenario["n"] == 15
+    assert scenario["unsupported_rows"] == 5
+    assert scenario["weighted_support"] == 15.0
+
+
+def test_all_missing_corruption_has_no_fabricated_detection_rate(contract_data, config_data):
+    api, artifact = detector(contract_data, config_data)
+    broken = data().to_pylist()
+    for row in broken:
+        row.update(f__range_1m=None, m__range_1m=True, a__range_1m=None, c__range_1m=0)
+    report = api.benchmark_corruptions(artifact, pa.Table.from_pylist(broken))
+    scenario = next(s for s in report.scenarios if s["scenario_id"] == "single_family_extreme")
+    assert scenario["status"] == "INSUFFICIENT_INJECTION_SUPPORT"
+    assert scenario["detection_rate"] is None

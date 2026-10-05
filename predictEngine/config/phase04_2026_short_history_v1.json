@@ -2043,5 +2043,6 @@
   ],
   "balanced_logistic_diagnostic": true,
   "max_output_bytes": 2000000000,
+  "max_allocated_output_bytes": 6000000000,
   "operator_scope_bytes": 30000000000
 }

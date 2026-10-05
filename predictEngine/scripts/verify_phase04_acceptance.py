@@ -26,6 +26,17 @@ ref = verify_dataset(args.dataset)
 config = ExperimentConfig.model_validate_json((args.experiment / "config.json").read_bytes())
 support = json.loads((args.experiment / "support.json").read_bytes())
 metrics = json.loads((args.experiment / "metrics.json").read_bytes())
+baseline_support = json.loads((args.experiment / "baseline-support.json").read_bytes())
+assert baseline_support and all(r["status"] == "PASS" for r in baseline_support)
+assert all(r["evaluable_folds"] >= config.folds.minimum_evaluable_folds for r in baseline_support)
+anomaly = json.loads((args.experiment / "anomaly.json").read_bytes())
+assert anomaly and all(r["status"] == "PASS" for r in anomaly)
+for anomaly_record in anomaly:
+    benchmark = anomaly_record["report"]
+    assert benchmark["benchmark_version"] == "corruption_v2"
+    for scenario in benchmark["scenarios"]:
+        assert scenario["n"] + scenario["unsupported_rows"] == scenario["total_rows"]
+        assert (scenario["detection_rate"] is None) == (scenario["n"] == 0)
 selected = {}
 for record in support:
     if record["status"] == "PASS" and record["baseline"] in (
@@ -138,6 +149,8 @@ receipt = {
     "config_id": canonical_id(config),
     "oos_state": "SEALED/NOT_EVALUATED",
     "verified_units": len(results),
+    "canonical_baseline_units": len(baseline_support),
+    "corruption_benchmark_version": "corruption_v2",
     "checks": results,
     "status": "PASS",
 }
