@@ -44,7 +44,7 @@ def evaluate_predictions(predictions: Any, config: ExperimentConfig) -> MetricRe
             raise ExperimentError("METRIC_UNIT_INVALID")
         unit[name] = next(iter(unit_values))
     masks: list[tuple[str, Any]] = [("combined", np.ones(predictions.num_rows, dtype=bool))]
-    for name in ("condition", "quality_tier", "gap_profile_id", "instrument"):
+    for name in ("condition", "quality_tier", "gap_profile", "exchange", "market_type", "symbol"):
         if name in predictions.column_names:
             slice_values = np.asarray(predictions[name].to_pylist())
             masks.extend((f"{name}={v}", slice_values == v) for v in np.unique(slice_values))
