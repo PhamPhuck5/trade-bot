@@ -112,6 +112,44 @@ def test_arrow_rows_decode_utc_microseconds_and_decimals_exactly() -> None:
     assert rows[0]["event_time"].tzinfo is UTC
 
 
+def test_statistics_batches_preserve_native_feed_gap_scope(tmp_path: Path) -> None:
+    manifest = write_historian_export(tmp_path)
+
+    def gap(feed_type, identity):
+        value = {
+            "start": NOW.isoformat(),
+            "end": END.isoformat(),
+            "reason": "native_gap",
+            "gap_id": identity,
+        }
+        if feed_type is not None:
+            value["feed_type"] = feed_type
+        return value
+
+    manifest["selections"][3]["gaps"] = [
+        gap("open_interest", "oi"),
+        gap("funding", "funding"),
+        gap("candle", "candle"),
+        gap("agg_trade", "trades"),
+        gap(None, "legacy"),
+    ]
+    manifest["selections"][2]["gaps"] = [gap("open_interest", "oi")]
+    write_manifest(tmp_path, manifest)
+    export = _verified(tmp_path)
+
+    batches = tuple(HistorianExportSource().iter_batches(export, SourceWindow(start=NOW, end=END)))
+
+    assert {item.gap_id: item.feed_type for item in batches[3].gaps} == {
+        "oi": DataKind.OPEN_INTEREST,
+        "funding": DataKind.FUNDING,
+        "candle": DataKind.CANDLE,
+        "trades": DataKind.AGG_TRADE,
+        "legacy": None,
+    }
+    assert {item.gap_id for item in batches[2].gaps} == {"oi"}
+    assert len(export.manifest.selections[3].gaps) == 5
+
+
 def test_source_maps_all_supported_parquet_rows_exactly(tmp_path: Path) -> None:
     write_historian_export(tmp_path)
 

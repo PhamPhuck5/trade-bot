@@ -1,6 +1,8 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import pytest
+
 from predict_engine.data import (
     AggTradeRecord,
     CandleRecord,
@@ -204,6 +206,37 @@ def test_statistics_bar_reuse_has_a_fixed_memory_bound() -> None:
         builder.build(view, BTC, start + timedelta(minutes=i + 1), 1)
     assert len(builder._statistics_bars) <= 1024
     assert builder.build(view, BTC, start + timedelta(minutes=1), 1) == first
+
+
+@pytest.mark.parametrize(
+    "feed_type,expected",
+    [
+        (DataKind.OPEN_INTEREST, 1.0),
+        (DataKind.FUNDING, 1.0),
+        (DataKind.CANDLE, 1.0),
+        (DataKind.AGG_TRADE, 0.5),
+        (None, 0.5),
+    ],
+)
+def test_statistics_price_bar_uses_only_its_native_gap_scope(feed_type, expected) -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    view = PointInTimeView()
+    ingest(
+        view,
+        DataKind.MARKET_STATISTICS,
+        (statistics(start, "101"),),
+        input_source=InputSource.HISTORIAN_EXPORT,
+        gaps=(
+            DataGap(
+                start=start,
+                end=start + timedelta(minutes=1),
+                reason="native_gap",
+                feed_type=feed_type,
+            ),
+        ),
+    )
+    result = MinuteBarBuilder().build(view, BTC, start + timedelta(minutes=1), 1)
+    assert result[0].coverage_ratio == expected
 
 
 def test_aggregates_complementary_trades_across_input_sources() -> None:

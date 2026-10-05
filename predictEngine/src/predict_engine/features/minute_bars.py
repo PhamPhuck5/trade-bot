@@ -197,6 +197,11 @@ class MinuteBarBuilder:
                     frozenset({kind}),
                     as_of=as_of,
                     input_sources=candidate.input_sources,
+                    native_kinds=(
+                        frozenset({DataKind.MARKET_STATISTICS, DataKind.AGG_TRADE})
+                        if kind is DataKind.MARKET_STATISTICS
+                        else frozenset({kind})
+                    ),
                 )
                 if gaps:
                     option = option.model_copy(

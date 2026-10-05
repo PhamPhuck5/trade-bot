@@ -150,6 +150,7 @@ class PointInTimeView:
         *,
         as_of: UtcDateTime | None = None,
         input_sources: frozenset[InputSource] | None = None,
+        native_kinds: frozenset[DataKind] | None = None,
     ) -> tuple[DataGap, ...]:
         selected_kinds = frozenset(DataKind) if kinds is None else kinds
         knowledge_time = end if as_of is None else as_of
@@ -159,6 +160,11 @@ class PointInTimeView:
             for stored in self._gaps.get(_key(instrument, kind), ())
             if stored.available_at <= knowledge_time
             and (input_sources is None or stored.input_source in input_sources)
+            and (
+                native_kinds is None
+                or stored.gap.feed_type is None
+                or stored.gap.feed_type in native_kinds
+            )
             and stored.gap.start < end
             and stored.gap.end > start
         )

@@ -138,7 +138,12 @@ def _clipped_gaps(
         if start < end:
             clipped.append(
                 DataGap(
-                    start=start, end=end, reason=gap.reason, gap_id=gap.gap_id, known_at=gap.end
+                    start=start,
+                    end=end,
+                    reason=gap.reason,
+                    gap_id=gap.gap_id,
+                    known_at=gap.end,
+                    feed_type=None if gap.feed_type is None else DataKind(gap.feed_type),
                 )
             )
     return tuple(clipped)

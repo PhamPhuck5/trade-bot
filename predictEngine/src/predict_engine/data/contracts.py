@@ -44,13 +44,7 @@ def _market_decimal(value: object) -> Decimal:
 MarketDecimal = Annotated[Decimal, BeforeValidator(_market_decimal)]
 
 type FrozenJsonValue = (
-    str
-    | int
-    | float
-    | bool
-    | None
-    | tuple[FrozenJsonValue, ...]
-    | Mapping[str, FrozenJsonValue]
+    str | int | float | bool | None | tuple[FrozenJsonValue, ...] | Mapping[str, FrozenJsonValue]
 )
 
 
@@ -134,6 +128,7 @@ class DataGap(FrozenModel):
     reason: str = Field(min_length=1)
     gap_id: str | None = None
     known_at: UtcDateTime | None = None
+    feed_type: DataKind | None = None
 
     @model_validator(mode="after")
     def start_precedes_end(self) -> DataGap:
@@ -192,10 +187,7 @@ class CandleRecord(FrozenModel):
             raise ValueError("candle_high_below_price_envelope")
         if self.low > min(self.open, self.close, self.high):
             raise ValueError("candle_low_above_price_envelope")
-        if (
-            self.taker_buy_base_volume is not None
-            and self.taker_buy_base_volume > self.base_volume
-        ):
+        if self.taker_buy_base_volume is not None and self.taker_buy_base_volume > self.base_volume:
             raise ValueError("taker_buy_base_exceeds_volume")
         if (
             self.taker_buy_quote_volume is not None

@@ -21,9 +21,7 @@ from predict_engine.features.quality import (
 )
 from predict_engine.features.trade_activity import build_trade_activity_fragment
 
-CORE_DATA_KINDS = frozenset(
-    {DataKind.AGG_TRADE, DataKind.CANDLE, DataKind.MARKET_STATISTICS}
-)
+CORE_DATA_KINDS = frozenset({DataKind.AGG_TRADE, DataKind.CANDLE, DataKind.MARKET_STATISTICS})
 
 
 def _gap_has_uncovered_minute(
@@ -34,9 +32,7 @@ def _gap_has_uncovered_minute(
 ) -> bool:
     cursor = completed_minute_end(max(gap.start, start))
     gap_end = min(gap.end, end)
-    complete_minutes = {
-        bar.start for bar in bars if bar.coverage_ratio == 1.0
-    }
+    complete_minutes = {bar.start for bar in bars if bar.coverage_ratio == 1.0}
     while cursor < gap_end:
         if cursor not in complete_minutes:
             return True
@@ -75,13 +71,9 @@ class FeaturePipeline:
         anchor = bars[-1] if bars else None
         anchor_age = None if anchor is None else (as_of - anchor.end).total_seconds()
         window_end = completed_minute_end(as_of)
-        start = window_end - timedelta(
-            minutes=self.config.maximum_lookback_minutes
-        )
+        start = window_end - timedelta(minutes=self.config.maximum_lookback_minutes)
         has_gap = any(
-            start <= bar.start
-            and bar.end <= window_end
-            and bar.coverage_ratio < 1.0
+            start <= bar.start and bar.end <= window_end and bar.coverage_ratio < 1.0
             for bar in bars
         )
         if not has_gap:
@@ -91,10 +83,10 @@ class FeaturePipeline:
                 window_end,
                 CORE_DATA_KINDS,
                 as_of=as_of,
+                native_kinds=CORE_DATA_KINDS,
             )
             has_gap = any(
-                _gap_has_uncovered_minute(gap, bars, start, window_end)
-                for gap in known_gaps
+                _gap_has_uncovered_minute(gap, bars, start, window_end) for gap in known_gaps
             )
         family_coverage = {
             fragment.family: min(
