@@ -2,6 +2,11 @@
 
 ## Phase 5 offline GBDT candidates
 
+Real 2026 snapshot research completed on 2026-10-07: 18 units evaluated, 13 predictive PASS,
+no eligible bundle (h5 resource rejection; h15/h60 predictive rejection). OOS remains sealed.
+See [acceptance](docs/acceptance/2026-10-07-phase-05-gbdt-research.md) and
+[artifact handoff](docs/reports/phase-05-report.md).
+
 The implementation follows the original
 [Phase 5 design](docs/specs/2026-09-24-phase-05-core-gbdt-calibration-fusion-design.md).
 Phase 3.5 exported only the snapshot beginning in January 2026; this is not full history.
