@@ -417,3 +417,13 @@ def test_mlflow_finish_closes_prior_generation_parents_without_refitting(tmp_pat
         (root / name).write_text("{}")
     resumed.finish(root)
     assert resumed.client.get_run(old_parent).info.status == "FINISHED"
+
+
+def test_worker_resource_receipt_includes_windows_python_descendants(tmp_path):
+    module = api("resources")
+    receipt = module.run_process(
+        ["-c", "import time; payload = bytearray(64 * 1024 * 1024); time.sleep(0.5)"],
+        tmp_path,
+        api("contracts").ResourceConfig(trial_timeout_seconds=10),
+    )
+    assert receipt["peak_rss_bytes"] >= 64 * 1024 * 1024

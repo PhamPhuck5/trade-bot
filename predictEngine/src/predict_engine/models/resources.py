@@ -63,7 +63,14 @@ def run_process(arguments: list[str], cwd: Path, config: ResourceConfig) -> dict
                 if time.monotonic() - started > config.trial_timeout_seconds:
                     raise ExperimentError("RESOURCE_BUDGET_EXCEEDED")
                 try:
-                    peak = max(peak, observed.memory_info().rss)
+                    # Windows virtualenv launchers delegate to descendant Python processes.
+                    rss = 0
+                    for process in [observed, *observed.children(recursive=True)]:
+                        try:
+                            rss += process.memory_info().rss
+                        except psutil.NoSuchProcess:
+                            continue
+                    peak = max(peak, rss)
                 except psutil.NoSuchProcess:
                     break
                 if peak > config.max_process_bytes:
