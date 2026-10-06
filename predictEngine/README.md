@@ -1,5 +1,43 @@
 # predictEngine
 
+## Phase 5 offline GBDT candidates
+
+The implementation follows the original
+[Phase 5 design](docs/specs/2026-09-24-phase-05-core-gbdt-calibration-fusion-design.md).
+Phase 3.5 exported only the snapshot beginning in January 2026; this is not full history.
+Phase 5 reuses the accepted Phase 4 dataset, frozen input contracts, nine development folds,
+reference baselines and sealed OOS. It does not fetch additional history or replan folds.
+
+From `predictEngine`, with its own synchronized environment:
+
+```powershell
+uv run predict-engine-candidates --stage preflight `
+  --dataset D:/AIproject/predict-engine/datasets/0aa3e6db161885506c93509b `
+  --phase04 D:/AIproject/predict-engine/experiments/62cc731ed40ac53f86d513ea `
+  --config config/phase05_2026_v1.json `
+  --output-root D:/AIproject/predict-engine/candidates `
+  --tracking-root D:/AIproject/predict-engine/mlruns
+```
+
+Use the same arguments with `--stage freeze`, then `--stage run`; `--stage replay` reloads
+native models and compares representative development predictions without refitting.
+The frozen default budgets remain 20 LightGBM trials and 10 XGBoost trials per task/horizon/role,
+followed by full development folds and three fixed seeds. Workers run sequentially on one CPU
+thread with a 3-GiB process limit; trial/study timeouts and storage limits are versioned in config.
+Changing code, config or accepted data produces a new generation.
+
+Direction calibration uses only earlier-fold OOF logits, records warmup and group metrics, and
+publishes identity when shared calibration fails its gates. Fallback condition discovery is
+followed by one supported-population refit; all three seeds must pass. Horizon fusion requires
+both roles for all three tasks and their common supported conditions/populations. Existing
+Phase 4 anomaly detectors are exported to canonical JSON without refitting.
+
+Complete checkpoints are immutable and checksummed. Incomplete caches are rebuilt atomically;
+resume reuses complete fits. A generation becomes complete after its report and local MLflow
+publication finish. Predictive rejection, insufficient support and resource exhaustion remain
+explicit research outcomes. Only eligible clean-revision horizons receive native loadable bundles.
+OOS remains `SEALED/NOT_EVALUATED`; Phase 6 owns locked evaluation.
+
 ## Phase 4 offline baseline experiments
 
 Real snapshot run/replay, fresh whole-branch review and one TDD fix pass complete on 2026-10-06.

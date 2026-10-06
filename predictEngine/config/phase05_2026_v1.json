@@ -1,0 +1,48 @@
+{
+  "protocol_version": "phase05_core_gbdt_v1",
+  "search_space_version": "bounded_cpu_dense_v1",
+  "training_policy_version": "nested_purged_tail_v1",
+  "lightgbm_trials": 20,
+  "xgboost_trials": 10,
+  "maximum_attempt_multiplier": 2,
+  "maximum_rounds": 300,
+  "early_stop_patience": 30,
+  "inner_tail_days": 14,
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "calibration_minimum_prior_folds": 2,
+  "calibration_minimum_folds": 5,
+  "calibration_minimum_weight": 1000,
+  "native_atol": 1e-10,
+  "native_rtol": 1e-8,
+  "return_scale_floor": 1e-6,
+  "risk_epsilon": 1e-8,
+  "risk_lower_quantile": 0.05,
+  "minimum_risk_multiplier": 0.1,
+  "explanation_sample_rows": 256,
+  "gates": {
+    "version": "phase05_research_gates_v1",
+    "minimum_fold_win_rate": 0.6,
+    "maximum_relative_degradation": 0.1,
+    "maximum_seed_spread": 0.05,
+    "minimum_condition_folds": 5,
+    "minimum_condition_weighted_examples": 500,
+    "maximum_ece_degradation": 0.0
+  },
+  "resources": {
+    "trial_timeout_seconds": 600.0,
+    "study_timeout_seconds": 7200.0,
+    "max_process_bytes": 3221225472,
+    "max_output_bytes": 2000000000,
+    "max_allocated_output_bytes": 6000000000,
+    "operator_scope_bytes": 30000000000,
+    "single_latency_p95_ms": 50.0,
+    "batch_latency_p95_ms": 250.0,
+    "max_horizon_bundle_bytes": 268435456,
+    "batch_size": 256,
+    "threads": 1
+  }
+}

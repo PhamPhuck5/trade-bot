@@ -108,7 +108,7 @@ class LocalTracker:
         for name, value in metrics.items():
             self.client.log_metric(child, name, value)
         self.client.set_terminated(child, "FINISHED" if status != "MODEL_FIT_FAILED" else "FAILED")
-        return child
+        return str(child)
 
     def finish(self, artifact_root: Path) -> None:
         # Native pipelines/OOF are path/hash linked, not duplicated in tracking.

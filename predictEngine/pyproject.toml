@@ -9,19 +9,25 @@ description = "Input-driven prediction engine for algorithmic trading"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "joblib>=1.4,<2",
+    "lightgbm>=4.6,<5",
     "matplotlib>=3.10,<4",
     "mlflow>=3.4,<3.5",
     "numpy>=2.2,<3",
+    "optuna>=4.5,<6",
+    "psutil>=7,<8",
     "pyarrow>=21,<22",
     "pydantic>=2.11,<3",
+    "pywin32>=312 ; sys_platform == 'win32'",
     "scikit-learn>=1.7,<1.8",
     "scipy>=1.15,<2",
     "tzdata>=2025.2,<2027 ; sys_platform == 'win32'",
+    "xgboost>=3.0,<4",
 ]
 
 [project.scripts]
 predict-engine-prepare-dataset = "predict_engine.cli:main"
 predict-engine-baselines = "predict_engine.experiments.cli:main"
+predict-engine-candidates = "predict_engine.models.cli:main"
 
 [dependency-groups]
 dev = [

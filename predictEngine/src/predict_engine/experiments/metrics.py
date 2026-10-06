@@ -67,7 +67,10 @@ def evaluate_predictions(predictions: Any, config: ExperimentConfig) -> MetricRe
         primary = "log_loss" if unit["task"] == "direction" else "mae"
         supported = n >= config.folds.minimum_slice_rows and total > 0
         if supported:
-            avg = lambda x, w=weights: float(np.average(x, weights=w))  # noqa: E731
+
+            def avg(x: Any, w: Any = weights) -> float:
+                return float(np.average(x, weights=w))
+
             if unit["task"] == "direction":
                 raw = np.column_stack([data[c].to_numpy() for c in PROB_COLUMNS])
                 if np.any(~np.isfinite(raw)) or np.any(raw < 0) or not np.allclose(raw.sum(1), 1):
