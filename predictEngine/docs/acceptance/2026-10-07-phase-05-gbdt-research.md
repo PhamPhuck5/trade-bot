@@ -134,7 +134,10 @@ from file lengths. Horizon 15/60 outcome is FUSION_UNAVAILABLE / TASK_PAIR_GATE_
   `230e7ba05b273b73106f0220-paired-metric-audit.json`,
   `230e7ba05b273b73106f0220-resource-rejection-audit.json`.
 
+Run from the implementation worktree environment (the main checkout has not been merged):
+
 ```powershell
+Set-Location C:/Users/ADMIN/Documents/code/py/bot/.worktrees/predict-phase-05-gbdt/predictEngine
 uv run --no-sync python scripts/verify_phase05_acceptance.py `
   --generation D:/AIproject/predict-engine/candidates/230e7ba05b273b73106f0220 `
   --dataset D:/AIproject/predict-engine/datasets/0aa3e6db161885506c93509b `
@@ -162,3 +165,11 @@ No bundle is promoted or supplied as an eligible Phase 6 input. Native models, O
 calibration, condition, explainability, resource and replay evidence remain available for review.
 Any future optimization/new experiment must use a new code/config lineage and frozen gates.
 Phase 5 did not open OOS, run cost-aware backtests, implement live routing or execute Phase 5.5.
+
+## Post-run priority update (2026-10-07)
+
+The user prioritizes predictive quality; h5 latency/RAM optimization is secondary for subsequent
+work. Preserve this generation's frozen result and resource rejection. The updated
+[Phase 5 report](../reports/phase-05-report.md) adds raw pooled macro-F1, balanced accuracy and
+DOWN/UP recalls: passing relative log-loss gates does not establish strong directional accuracy.
+No config/model/gate changes or new training run were made in this documentation update.

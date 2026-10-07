@@ -2,6 +2,9 @@
 
 ## Phase 5 offline GBDT candidates
 
+Current research priority is predictive quality; h5 latency/RAM optimization is secondary.
+The updated report includes per-class diagnostics and preserves the frozen run outcome.
+
 Real 2026 snapshot research completed on 2026-10-07: 18 units evaluated, 13 predictive PASS,
 no eligible bundle (h5 resource rejection; h15/h60 predictive rejection). OOS remains sealed.
 See [acceptance](docs/acceptance/2026-10-07-phase-05-gbdt-research.md) and
