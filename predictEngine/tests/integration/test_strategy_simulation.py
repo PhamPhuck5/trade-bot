@@ -166,3 +166,71 @@ def test_loader_rejects_materialized_sealed_row_with_valid_checksums(tmp_path):
     changed = write_policy_artifact(tmp_path, manifest, tables, reconciliation, omissions)
     with pytest.raises(SimulationError, match="LOCKED_OOS_ACCESS_DENIED"):
         load_policy_artifact(changed)
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["event_time", "expiry", "affected_start", "affected_end", "missing_fold", "extra_field"],
+)
+def test_loader_checks_omission_structure_and_all_sealed_clocks(tmp_path, field):
+    from predict_engine.simulation.artifacts import write_policy_artifact
+
+    inputs, policy = case()
+    root = run_simulation((inputs,), policy.config, tmp_path, {})
+    manifest = load_policy_artifact(root)
+    tables = {
+        name: (kind, pq.read_table(root / name).to_pylist())
+        for name, kind in (
+            ("policy_candidate_metrics.parquet", "candidates"),
+            ("development_ledger.parquet", "ledger"),
+            ("development_equity.parquet", "equity"),
+            ("event_study_metrics.parquet", "events"),
+        )
+    }
+    reconciliation = json.loads((root / "accounting_reconciliation.json").read_bytes())
+    omissions = [json.loads(line) for line in (root / "omissions.jsonl").read_bytes().splitlines()]
+    if field == "missing_fold":
+        omissions[0].pop("fold_id")
+    elif field == "extra_field":
+        omissions[0]["unrecognized_time"] = "2026-01-03T00:00:00+00:00"
+    else:
+        omissions[0][field] = inputs.fold.sealed_start.isoformat()
+    manifest = {
+        k: v
+        for k, v in manifest.items()
+        if k not in ("content_id", "logical_output_sha256", "output_checksums", "schemas")
+    }
+    changed = write_policy_artifact(tmp_path, manifest, tables, reconciliation, omissions)
+    code = (
+        "ARTIFACT_CHECKSUM_MISMATCH"
+        if field in ("missing_fold", "extra_field")
+        else "LOCKED_OOS_ACCESS_DENIED"
+    )
+    with pytest.raises(SimulationError, match=code):
+        load_policy_artifact(changed)
+
+
+def test_expiry_gap_cannot_certify_phase6_handoff(tmp_path):
+    inputs, policy = case(scores=((0, 0.3, "PASS"), (2, 0.3, "PASS"), (3, 0.3, "PASS")))
+    packets = list(inputs.predictions)
+    packets[1] = packets[1].model_copy(update={"role": "fallback", "condition": ("gap",)})
+    refs = {
+        name: "checked"
+        for name in (
+            "primary_bundle_ref",
+            "fallback_bundle_ref",
+            "processing_ref",
+            "calibration_ref",
+            "interface_ref",
+        )
+    }
+    inputs = inputs.model_copy(
+        update={"predictions": tuple(packets), "lineage": inputs.lineage.model_copy(update=refs)}
+    )
+    config = permissive(policy).model_copy(
+        update={"require_role_transitions": False, "mandatory_conditions": ("gap",)}
+    )
+    manifest = load_policy_artifact(run_simulation((inputs,), config, tmp_path, {}))
+    assert manifest["selected_policy"] is not None
+    assert manifest["phase6_eligible"] is False
+    assert "PAIRED_EVIDENCE_PARTIAL" in manifest["eligibility_reasons"]

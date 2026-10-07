@@ -278,3 +278,24 @@ def test_internal_midnight_splits_prior_mark_and_current_execution_funding():
     fold = fold_metrics(inputs, simulate(inputs, policy), policy)
     assert fold["daily_net_returns"]["2026-01-02"] == pytest.approx(0.0995)
     assert fold["daily_net_returns"]["2026-01-03"] == pytest.approx(0.0185)
+
+
+def test_expired_role_gap_does_not_credit_live_transition():
+    inputs, policy = case(scores=((0, 0.3, "PASS"), (2, 0.3, "PASS"), (3, 0.3, "PASS")))
+    packets = list(inputs.predictions)
+    packets[1] = packets[1].model_copy(update={"role": "fallback", "condition": ("gap",)})
+    inputs = inputs.model_copy(update={"predictions": tuple(packets)})
+    policy = PolicyConfig(
+        config=permissive(policy).model_copy(update={"require_role_transitions": True}),
+        threshold=0.2,
+    )
+    fold = fold_metrics(inputs, simulate(inputs, policy), policy)
+    assert fold["role_support"] == {"primary": 2, "fallback": 1}
+    assert [(t["from"], t["to"]) for t in fold["role_transitions"]] == [("fallback", "primary")]
+    assert any(
+        g["start"].endswith("00:02:00+00:00") and g["end"].endswith("00:03:00+00:00")
+        for g in fold["gaps"]
+    )
+    metric = candidate_metrics((fold,), policy)
+    assert not metric.paired_support
+    assert "INSUFFICIENT_ROLE_TRANSITIONS" in metric.failures

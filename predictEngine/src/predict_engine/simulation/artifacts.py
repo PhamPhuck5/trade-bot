@@ -14,6 +14,7 @@ import pyarrow as pa  # type: ignore[import-untyped]
 import pyarrow.parquet as pq  # type: ignore[import-untyped]
 
 from predict_engine.simulation.contracts import DevelopmentFold, InputLineage, SimulationError
+from predict_engine.simulation.ledger import LedgerRow
 
 EXPECTED_EIGHT_FILES = {
     "strategy_policy_manifest.json",
@@ -319,8 +320,31 @@ def load_policy_artifact(root: Path) -> dict[str, Any]:
         if digest(canonical(value)) != manifest["logical_output_sha256"][name]:
             raise SimulationError("ARTIFACT_CHECKSUM_MISMATCH")
         with (root / "omissions.jsonl").open(encoding="utf-8") as stream:
+
+            def checked_omissions() -> Iterable[dict[str, Any]]:
+                for line in stream:
+                    raw = json.loads(line)
+                    threshold = raw["threshold"]
+                    if isinstance(threshold, bool) or threshold not in manifest["candidate_grid"]:
+                        raise SimulationError("ARTIFACT_CHECKSUM_MISMATCH")
+                    row = LedgerRow.model_validate(
+                        {k: v for k, v in raw.items() if k != "threshold"}
+                    )
+                    boundary = boundaries[(row.fold_id, row.path_id)]
+                    if any(
+                        stamp is not None and stamp >= boundary
+                        for stamp in (
+                            row.event_time,
+                            row.expiry,
+                            row.affected_start,
+                            row.affected_end,
+                        )
+                    ):
+                        raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
+                    yield raw
+
             if (
-                logical_digest(json.loads(line) for line in stream)
+                logical_digest(checked_omissions())
                 != manifest["logical_output_sha256"]["omissions.jsonl"]
             ):
                 raise SimulationError("ARTIFACT_CHECKSUM_MISMATCH")

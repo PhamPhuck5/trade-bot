@@ -117,6 +117,7 @@ def fold_metrics(
             (r for r in operating if r.instrument == instrument), key=lambda r: r.event_time
         )
         previous = None
+        previous_supported_end = None
         for index, packet in enumerate(sequence):
             next_time = sequence[index + 1].event_time if index + 1 < len(sequence) else end
             supported_end = min(next_time, packet.expiry or end)
@@ -130,7 +131,12 @@ def fold_metrics(
                         "end": next_time.isoformat(),
                     }
                 )
-            if previous is not None and previous.role != packet.role:
+            if (
+                previous is not None
+                and previous.role != packet.role
+                and previous_supported_end is not None
+                and previous_supported_end >= packet.event_time
+            ):
                 transitions.append(
                     {
                         "instrument": instrument,
@@ -140,6 +146,7 @@ def fold_metrics(
                     }
                 )
             previous = packet
+            previous_supported_end = supported_end
     coverage = len(valid) / replay.decision_count if replay.decision_count else 0.0
     failures = []
     for failed, reason in (
