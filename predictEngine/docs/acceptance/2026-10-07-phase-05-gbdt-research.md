@@ -173,3 +173,41 @@ work. Preserve this generation's frozen result and resource rejection. The updat
 [Phase 5 report](../reports/phase-05-report.md) adds raw pooled macro-F1, balanced accuracy and
 DOWN/UP recalls: passing relative log-loss gates does not establish strong directional accuracy.
 No config/model/gate changes or new training run were made in this documentation update.
+
+## H5 clean-process benchmark follow-up (2026-10-07)
+
+No retraining, HPO, model/config/gate changes or bundle promotion were performed.
+A separate preparation process reproduced the first 256 common development rows per role;
+all samples are before sealed OOS. The fresh inference worker used one CPU thread,
+20 warmups and 100 timed calls for each role/batch, under the original 3-GiB
+Windows Job Object / aggregate RSS bound and 600-second timeout.
+
+| Measurement | Primary | Fallback | Frozen limit |
+|---|---:|---:|---:|
+| Single-row p95 | 72.498595 ms — FAIL | 86.127110 ms — FAIL | 50 ms |
+| Batch-256 p95 | 92.396025 ms — PASS | 110.480640 ms — PASS | 250 ms |
+
+Inference peak RSS: 366,317,568 bytes; aggregate worker/descendant peak: 378,302,464 bytes.
+Both PASS the memory bound. Preparation measured separately at 2,420,408,320 bytes and
+exited before inference. The previous research coordinator RSS remains historical evidence;
+it does not establish isolated inference memory requirements.
+
+Independent native booster parity on 256 rows per role passed for all six models with
+maximum prediction error 0. Exported anomaly scores/states matched checked Phase 4 detectors;
+fusion matched an independently evaluated formula. Overall maximum numeric error:
+1.1102230246251565e-16, within the frozen tolerance.
+Separate single-row profiling (20 calls/component, after uninstrumented benchmarks) measured
+anomaly p50 at 49.069950 / 61.764250 ms; individual supervised predictors at approximately
+4.8–5.6 ms. Anomaly inference dominates measured latency on these samples.
+
+Diagnostic assembly preserves the rejected manifest; the normal production loader still
+rejects with FUSION_UNAVAILABLE. Source publication/generation checksums, original spec hash
+and sealed OOS checksum are unchanged. Isolated RAM passes, single-row latency still fails.
+This does not change RESEARCH_COMPLETE_NO_ELIGIBLE_BUNDLES or establish new accuracy.
+
+Evidence:
+`D:/AIproject/predict-engine/candidates/verifications/230e7ba05b273b73106f0220-h5-clean-20261007/`.
+Contains request/protocol, scripts and checksums, samples/reference checksums,
+`benchmark/result.json` (raw durations, parity, profile), worker logs/resource receipts
+and verification audit. Benchmark revision: `30bbe41`; fitting producer remains `ae50b5a...`.
+See the [Phase 5 report](../reports/phase-05-report.md) for the updated interpretation.

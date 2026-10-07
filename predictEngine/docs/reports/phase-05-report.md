@@ -138,7 +138,46 @@ Latency gồm assessment, ba supervised models, anomaly gate và fusion, không 
 Theo ưu tiên mới, đây là bằng chứng hiệu năng để xử lý sau, không phải lý do tập trung mọi
 công việc tiếp theo vào tối ưu h5. Artifact cũ vẫn mang `RESOURCE_BUDGET_EXCEEDED`;
 production loader từ chối với `FUSION_UNAVAILABLE`.
-Chưa có run/profile mới chấp nhận resource budget khác.
+### Benchmark h5 trong process sạch — 2026-10-07
+
+Đã chạy lại benchmark, **không train/HPO lại** và không đổi model, calibration, config hay gates.
+Process chuẩn bị mẫu kết thúc trước khi process inference bắt đầu; dùng đúng 256 mẫu đầu tiên
+của common development population theo cách benchmark gốc. Mẫu nằm trong ngày 01-01-2026,
+trước sealed OOS. CPU một thread, 20 warmups và 100 lần đo cho mỗi role/batch.
+
+| Số đo p95 mới | Primary | Fallback | Giới hạn giữ nguyên |
+|---|---:|---:|---:|
+| Một mẫu | 72,499 ms — FAIL | 86,127 ms — FAIL | 50 ms |
+| Batch 256 | 92,396 ms — PASS | 110,481 ms — PASS | 250 ms |
+
+- Peak RSS riêng process inference: **366.317.568 bytes (~349,35 MiB)**.
+  Worker cùng các descendant: **378.302.464 bytes (~360,78 MiB)**; cả hai dưới 3 GiB.
+  Worker bị giới hạn bởi Windows Job Object và sampled aggregate RSS, timeout 600 giây.
+- Process chuẩn bị development samples đo riêng: 2.420.408.320 bytes (~2,25 GiB).
+  Số này không cộng vào peak inference.
+- Sáu model native khớp pipeline trên 256 rows/role: maximum prediction error **0**.
+  Anomaly export khớp detector Phase 4 và fusion khớp công thức độc lập;
+  maximum error tổng **1,1102230246251565e-16**, trong tolerance đã freeze.
+- Profile riêng một mẫu, 20 lần đo sau benchmark: anomaly gate p50 **49,070 / 61,764 ms**
+  (Primary/Fallback); mỗi supervised model khoảng **4,8–5,6 ms**.
+  Đây là bằng chứng anomaly gate chiếm phần lớn latency trên mẫu đo này;
+  các p95 component đo riêng không cộng thành p95 toàn pipeline.
+
+Kết luận: lần đo sạch **đạt RAM**, nhưng vẫn **trượt single-sample latency** theo config gốc.
+Benchmark này không đánh giá accuracy mới và không thay các kết quả OOF đã báo cáo.
+Không cần train lại h5 sau cập nhật ưu tiên độ chính xác; nếu tiếp tục tối ưu latency,
+bước phù hợp là tối ưu inference/anomaly export với parity giữ nguyên, dùng lineage mới.
+
+Đây là phép đo chẩn đoán trên các native artifact đã kiểm tra checksum/contract.
+Manifest lịch sử vẫn `RESOURCE_BUDGET_EXCEEDED`, production loader vẫn trả
+`FUSION_UNAVAILABLE`; không sửa artifact cũ hoặc promote bundle từ kết quả đo mới.
+
+Evidence riêng:
+`D:/AIproject/predict-engine/candidates/verifications/230e7ba05b273b73106f0220-h5-clean-20261007/`.
+Thư mục chứa request/protocol, script checksums, samples và reference checksums,
+`benchmark/result.json`, worker logs và resource receipts.
+Code chạy benchmark: `30bbe41`; fitting producer vẫn `ae50b5a...`.
+Checksum generation, toàn bộ publication của bundle, original spec và OOS seal không đổi.
 
 ## Verification, lineage và artifacts
 
@@ -150,8 +189,8 @@ Chưa có run/profile mới chấp nhận resource budget khác.
 - Dataset SHA và sealed OOS checksum không đổi.
   OOS `[2026-08-05T15:32:00Z, 2026-09-04T15:32:00Z)`, 129.600 rows,
   vẫn **SEALED/NOT_EVALUATED**.
-- Lần cập nhật hiện tại chỉ thay tài liệu; các test/replay trên là evidence của implementation,
-  không phải một lần train mới.
+- Các test/replay trên là evidence của lần chốt implementation. Lần cập nhật này chạy thêm
+  benchmark h5 trong process sạch và parity trên 512 rows; không phải một lần train mới.
 
 Generation: `230e7ba05b273b73106f0220`.
 Fitting producer: `ae50b5a3bb0f7b02e76613c96faff0fbd9bbe1fa`.
@@ -183,8 +222,9 @@ Checksum/authority/environment chi tiết nằm trong
    Return lift rất nhỏ hoặc không ổn định; Risk là task có lift rõ hơn trên development.
 3. Mọi thử nghiệm mới cần config/gates và lineage riêng, freeze trước khi xem kết quả mới.
    Giữ OOS sealed, không bỏ required conditions hay sửa kết quả run cũ để tạo PASS.
-4. Benchmark inference trong process sạch và profiling từng bước khi chuyển trọng tâm sang
-   hiệu năng; giữ hard memory/storage bounds để máy vẫn chạy được.
+4. Benchmark inference trong process sạch và profile từng bước đã hoàn tất ở mục trên.
+   Nếu cần giảm single-sample latency, tối ưu anomaly inference với parity giữ nguyên;
+   ưu tiên chất lượng dự đoán vẫn giữ như yêu cầu, hard memory/storage bounds vẫn áp dụng.
 
-Các bước này là định hướng nghiên cứu tiếp, chưa được thực hiện trong lần cập nhật report.
+Các bước 1–3 là định hướng nghiên cứu tiếp, chưa được thực hiện trong lần cập nhật report.
 Phase 5.5 simulation và Phase 6 locked-OOS/backtest chưa chạy.
