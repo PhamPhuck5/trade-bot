@@ -20,6 +20,11 @@ development OOF evidence, rồi cung cấp hai lớp đánh giá dùng chung acc
 fixed-horizon event study và stateful event-driven replay. Policy chỉ tạo normalized research
 position; không tạo order, không giữ broker credential và không gọi exchange/Historian.
 
+**Phase-3.6 r2 amendment (2026-10-04):** nhận paired primary/fallback processing/model
+pipelines theo [design](../research/phase-03-6-model-input-contracts/dual-pipeline-design.md).
+Primary-only development replay có thể dùng cho diagnostics nhưng không hoàn thiện
+Phase-5.5 evidence cho full gap-resilient V1; phải replay cả roles và role transitions.
+
 ## 1. Lý do cần Phase 5.5
 
 Phase 6 chỉ có ý nghĩa nếu signal-to-position policy đã được khóa trước khi locked OOS được mở.
@@ -136,6 +141,8 @@ Các component boundary:
 - Phase 4 fold/cost/reference-baseline manifests;
 - Phase 5 selected `HorizonPredictionBundle` references;
 - primary/fallback `ModelInputContract` IDs/checksums và generated-interface references;
+- primary/fallback processing manifest/transform/calibration references và frozen intended
+  mandatory degradation classes; reject swapped/incompatible role processing artifacts;
 - raw/calibrated development OOF predictions và fused scores;
 - instrument metadata tối thiểu: market type, symbol và configured universe membership;
 - optional point-in-time funding events cho perpetual instruments;
@@ -225,6 +232,15 @@ schema/artifact/model failure đều:
 
 `SUSPICIOUS` vẫn được phép tạo intent theo Phase 5 contract nhưng warning phải đi cùng ledger event.
 Primary failure không route fallback. Unsupported gap không route primary.
+
+Valid fallback prediction không thuộc nhóm NO_PREDICTION chỉ vì input có gap/stale.
+Replay dùng đúng fallback-generated/calibrated score và metadata để policy có thể tiếp
+tục xử lý trong validated operating envelope. Report riêng healthy-primary, degraded-fallback,
+unsupported/no-prediction và thời gian chuyển/khôi phục role; natural/simulated paths tách biệt.
+Processing/calibration riêng không bắt buộc threshold chiến lược khác: shared per-horizon
+threshold ở §7.2 vẫn giữ, tránh thêm tunable policy khi chưa có evidence.
+Funding cost requirement độc lập với funding predictor; không dùng thiếu predictor để bỏ
+payment accounting. Current execution/account data still required to simulate a fill.
 
 ## 8. Execution and accounting contract
 
@@ -478,6 +494,10 @@ Phase 6 chỉ được tạo evaluation manifest, freeze comparators rồi mở/
 - Production Risk/OMS and broker/exchange integration in Phase 10.
 
 ## 16. Acceptance criteria
+
+- Full V1 handoff includes both role pipelines and development evidence for the frozen
+  intended degradation scope, including primary→fallback→primary transitions. Missing
+  fallback evidence remains pending/partial, not complete paired strategy evidence.
 
 - Phase 5.5 never reads locked OOS and has no direct Historian/exchange/broker client.
 - Simulator chỉ nhận immutable contract-compliant inputs; upstream transport/materialization nằm
