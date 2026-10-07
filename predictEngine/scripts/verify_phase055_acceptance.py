@@ -7,7 +7,7 @@ import json
 import math
 import time
 from collections import Counter, defaultdict
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +15,16 @@ import psutil
 import pyarrow.parquet as pq
 
 from predict_engine.simulation.artifacts import load_policy_artifact
-from predict_engine.simulation.contracts import ReplayInputs, SimulationConfig, SimulationError
+from predict_engine.simulation.contracts import (
+    DevelopmentFold,
+    InputLineage,
+    ReplayInputs,
+    SimulationConfig,
+    SimulationError,
+)
 from predict_engine.simulation.handoff import load_research_handoff
+from predict_engine.simulation.inputs import validate_inputs
+from predict_engine.simulation.ledger import LedgerRow
 from predict_engine.simulation.replay_source import prepare_replay
 
 
@@ -30,26 +38,68 @@ def require_close(actual: float, expected: float, tolerance: float) -> None:
         raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
 
 
-def verify_artifact(root: Path, inputs: tuple[ReplayInputs, ...] = ()) -> dict[str, Any]:
-    """Recompute row cost/turnover, chronological exposure, marks/payments and equity sums.
+def bind_sources(
+    manifest: dict[str, Any], inputs: tuple[ReplayInputs, ...], cfg: SimulationConfig
+) -> dict[tuple[str, str], ReplayInputs]:
+    """Bind exact supplied checked structures and lineage before arithmetic."""
+    source = {(i.path_id, i.fold.fold_id): i for i in inputs}
+    folds, lineages = manifest["folds"], manifest["input_lineage"]
+    if len(folds) != len(lineages) or len(source) != len(inputs):
+        raise SimulationError("FOLD_MANIFEST_MISMATCH")
+    expected = {
+        (f["path_id"], f["fold_id"]): (f, lineage)
+        for f, lineage in zip(folds, lineages, strict=True)
+    }
+    if len(expected) != len(folds) or set(source) != set(expected):
+        raise SimulationError("FOLD_MANIFEST_MISMATCH")
+    for key, item in source.items():
+        declared, lineage = expected[key]
+        fold = DevelopmentFold.model_validate({k: v for k, v in declared.items() if k != "path_id"})
+        if item.fold != fold:
+            raise SimulationError("FOLD_MANIFEST_MISMATCH")
+        if (
+            item.lineage != InputLineage.model_validate(lineage)
+            or item.universe != cfg.universe
+            or item.horizon_minutes != cfg.horizon_minutes
+        ):
+            raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+        validate_inputs(item)
+    modes = sorted({(p.instrument, p.market_type) for i in inputs for p in i.predictions})
+    if [list(m) for m in modes] != manifest["market_modes"]:
+        raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+    return source
 
-    Without inputs the verifier checks accounting/publication only; source price/payment
-    verification requires the separately checked development adapter inputs.
+
+def interval_covered(item: ReplayInputs, instrument: str, start: datetime, end: datetime) -> bool:
+    """Independent union of explicitly complete half-open payment evidence spans."""
+    cursor = start
+    for span in sorted(item.funding_coverage, key=lambda c: c.start):
+        if span.instrument == instrument and span.complete and span.start <= cursor < span.end:
+            cursor = max(cursor, span.end)
+    return cursor >= end
+
+
+def verify_artifact(root: Path, inputs: tuple[ReplayInputs, ...] = ()) -> dict[str, Any]:
+    """Verify arithmetic; supplied sources additionally prove identities and missing economics.
+
+    A numeric known-PnL placeholder is never proof of economic completeness. Independent
+    source clocks/exposure determine required coverage, marks and missing-evidence omissions.
     """
     manifest = load_policy_artifact(root)
     cfg = SimulationConfig.model_validate(manifest["config"])
     tolerance = cfg.accounting_atol
-    source = {(i.path_id, i.fold.fold_id): i for i in inputs}
+    source = bind_sources(manifest, inputs, cfg) if inputs else {}
     declared = {(f["path_id"], f["fold_id"]): f for f in manifest["folds"]}
-    if inputs and set(source) != set(declared):
-        raise SimulationError("FOLD_MANIFEST_MISMATCH")
     if manifest["candidate_grid"] != list(cfg.threshold_grid):
         raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
     selected = manifest["selected_policy"]
     if selected is not None and selected["threshold"] not in cfg.threshold_grid:
         raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+    minute = timedelta(minutes=1)
     bars = {
-        (i.path_id, i.fold.fold_id, b.instrument, b.available_time): b.vwap
+        (i.path_id, i.fold.fold_id, b.instrument, b.bar_start + minute): b.vwap
+        if b.available_time <= b.bar_start + minute
+        else None
         for i in inputs
         for b in i.bars
     }
@@ -58,20 +108,61 @@ def verify_artifact(root: Path, inputs: tuple[ReplayInputs, ...] = ()) -> dict[s
         for i in inputs
         for f in i.funding
     }
+    clocks = {}
+    for key, item in source.items():
+        start, end = item.fold.validation_start, item.fold.validation_end
+        clocks[key] = sorted(
+            {start + n * minute for n in range(int((end - start) / minute) + 1)}
+            | {e.event_time for e in item.funding}
+        )
+    omissions: dict[tuple[Any, ...], list[LedgerRow]] = defaultdict(list)
+    if inputs:
+        with (root / "omissions.jsonl").open(encoding="utf-8") as stream:
+            for line in stream:
+                raw = json.loads(line)
+                omission = LedgerRow.model_validate(
+                    {k: v for k, v in raw.items() if k != "threshold"}
+                )
+                key = (
+                    raw["threshold"],
+                    omission.path_id,
+                    omission.fold_id,
+                    omission.instrument,
+                    omission.event_time,
+                    omission.cause,
+                )
+                omissions[key].append(omission)
     positions: dict[tuple[Any, ...], float] = {}
     previous_time: dict[tuple[Any, ...], Any] = {}
+    operation_index: dict[tuple[Any, ...], int] = defaultdict(lambda: 1)
+    unknown_at: dict[tuple[Any, ...], datetime] = {}
+    unknown_kinds: dict[tuple[Any, ...], set[str]] = defaultdict(set)
     times: dict[tuple[Any, ...], list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
     sums: dict[tuple[Any, ...], list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])
-    count = 0
-    weight = 1 / len(cfg.universe)
-    for row in rows(root / "development_ledger.parquet"):
-        threshold, path, fold = row["threshold"], row["path_id"], row["fold_id"]
+    count, weight = 0, 1 / len(cfg.universe)
+
+    def missing(row: dict[str, Any], reason: str, context: str) -> None:
+        group = row["threshold"], row["path_id"], row["fold_id"]
         time = row["event_time"]
+        unknown_at[group] = min(unknown_at.get(group, time), time)
+        unknown_kinds[group].add(reason)
+        key = (*group, row["instrument"], time, row["cause"])
+        typed = LedgerRow.model_validate({k: v for k, v in row.items() if k != "threshold"})
+        if (
+            row["economic_complete"]
+            or reason not in row["reasons"]
+            or context not in row["evidence_context"]
+            or typed not in omissions.get(key, ())
+        ):
+            raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
+
+    for row in rows(root / "development_ledger.parquet"):
+        threshold, path, fold, time = (
+            row[k] for k in ("threshold", "path_id", "fold_id", "event_time")
+        )
         if threshold not in cfg.threshold_grid or (path, fold) not in declared:
             raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
-        sealed = __import__("datetime").datetime.fromisoformat(
-            declared[path, fold]["sealed_start"].replace("Z", "+00:00")
-        )
+        sealed = datetime.fromisoformat(declared[path, fold]["sealed_start"].replace("Z", "+00:00"))
         if time >= sealed or any(
             row.get(k) is not None and row[k] >= sealed
             for k in ("expiry", "affected_start", "affected_end")
@@ -83,11 +174,8 @@ def verify_artifact(root: Path, inputs: tuple[ReplayInputs, ...] = ()) -> dict[s
         previous_time[key] = time
         require_close(row["q_before"], positions.get(key, 0.0), tolerance)
         positions[key] = row["q_after"]
-        allowed = (
-            (0.0, weight)
-            if dict(manifest["market_modes"]).get(row["instrument"]) == "spot"
-            else (-weight, 0.0, weight)
-        )
+        spot = dict(manifest["market_modes"]).get(row["instrument"]) == "spot"
+        allowed = (0.0, weight) if spot else (-weight, 0.0, weight)
         if row["q_after"] not in allowed or row["q_before"] not in allowed:
             raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
         turnover = abs(row["q_after"] - row["q_before"])
@@ -97,32 +185,87 @@ def verify_artifact(root: Path, inputs: tuple[ReplayInputs, ...] = ()) -> dict[s
         require_close(row["net_pnl"], row["market_pnl"] - cost + row["funding_pnl"], tolerance)
         if inputs:
             item = source[path, fold]
-            if row["instrument"] not in item.universe:
-                raise SimulationError("DATASET_MANIFEST_MISMATCH")
-            price = bars.get((path, fold, row["instrument"], time))
-            prior = bars.get((path, fold, row["instrument"], time - timedelta(minutes=1)))
-            expected_market = (
-                row["q_before"] * (price / prior - 1)
-                if price is not None and prior is not None
-                else 0.0
-            )
-            require_close(row["market_pnl"], expected_market, tolerance)
-            rate = funding.get((path, fold, row["instrument"], time), 0.0)
-            require_close(row["funding_pnl"], -row["q_after"] * rate, tolerance)
-            if row["execution_price"] is not None:
-                if price is None:
-                    raise SimulationError("EXECUTION_PRICE_MISSING")
-                require_close(row["execution_price"], price, tolerance)
+            if (
+                row["instrument"] not in item.universe
+                or row["horizon_minutes"] != item.horizon_minutes
+            ):
+                raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+            clock = clocks[path, fold]
+            operation = row["cause"] != "DECISION_HOLD"
+            if operation:
+                index = operation_index[key]
+                if index >= len(clock) or time != clock[index]:
+                    raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
+                operation_index[key] += 1
+                next_time = clock[index + 1] if index + 1 < len(clock) else item.fold.validation_end
+                minute_mark = time.second == 0 and time.microsecond == 0
+                price = bars.get((path, fold, row["instrument"], time))
+                prior = bars.get((path, fold, row["instrument"], time - minute))
+                valuation_missing = bool(
+                    row["q_before"] and minute_mark and (price is None or prior is None)
+                )
+                if valuation_missing:
+                    missing(row, "EXECUTION_PRICE_MISSING", "valuation")
+                expected_market = (
+                    row["q_before"] * (price / prior - 1)
+                    if row["q_before"] and minute_mark and not valuation_missing
+                    else 0.0
+                )
+                require_close(row["market_pnl"], expected_market, tolerance)
+                if (
+                    row["q_after"]
+                    and not spot
+                    and cfg.funding_required
+                    and next_time > time
+                    and not interval_covered(item, row["instrument"], time, next_time)
+                ):
+                    missing(row, "FUNDING_DATA_UNAVAILABLE", "funding")
+                rate = funding.get((path, fold, row["instrument"], time))
+                # No payment is zero only when exposure is flat, policy excludes required
+                # funding, or complete interval evidence explicitly attests the schedule.
+                expected_funding = -row["q_after"] * rate if rate is not None and not spot else 0.0
+                require_close(row["funding_pnl"], expected_funding, tolerance)
+                requires_fill = (
+                    row["cause"] in ("SIGNAL", "EXPIRY")
+                    or (time == item.fold.validation_end and row["q_before"])
+                    or row["q_after"] != row["q_before"]
+                    or (
+                        row["cause"] == "EXECUTION_PRICE_MISSING"
+                        and "fill" in row["evidence_context"]
+                    )
+                )
+                if requires_fill and price is None:
+                    missing(row, "EXECUTION_PRICE_MISSING", "fill")
+                    if row["q_after"] != row["q_before"]:
+                        raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
+                if row["execution_price"] is not None:
+                    if price is None:
+                        raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
+                    require_close(row["execution_price"], price, tolerance)
+            else:
+                require_close(row["market_pnl"], 0.0, tolerance)
+                require_close(row["funding_pnl"], 0.0, tolerance)
+                if (
+                    "EXECUTION_PRICE_MISSING" in row["reasons"]
+                    and "fill" in row["evidence_context"]
+                ):
+                    missing(row, "EXECUTION_PRICE_MISSING", "fill")
         group = threshold, path, fold
-        timestamp = (*group, time)
         for index, name in enumerate(("market_pnl", "cost", "funding_pnl")):
-            times[timestamp][index] += row[name]
+            times[(*group, time)][index] += row[name]
             sums[group][index] += row[name]
         sums[group][3] += turnover
         count += 1
+    if inputs:
+        for (path, fold), clock in clocks.items():
+            for threshold in cfg.threshold_grid:
+                for instrument in cfg.universe:
+                    if operation_index[threshold, path, fold, instrument] != len(clock):
+                        raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
     known: dict[tuple[Any, ...], float] = defaultdict(lambda: 1.0)
     prefunding: dict[tuple[Any, ...], float] = defaultdict(lambda: 1.0)
     last_equity_time: dict[tuple[Any, ...], Any] = {}
+    equity_index: dict[tuple[Any, ...], int] = defaultdict(int)
     for row in rows(root / "development_equity.parquet"):
         group = row["threshold"], row["path_id"], row["fold_id"]
         time = row["event_time"]
@@ -131,6 +274,11 @@ def verify_artifact(root: Path, inputs: tuple[ReplayInputs, ...] = ()) -> dict[s
         if group in last_equity_time and time <= last_equity_time[group]:
             raise SimulationError("PREDICTION_ORDER_INVALID")
         last_equity_time[group] = time
+        if inputs:
+            clock, index = clocks[group[1:]], equity_index[group]
+            if index >= len(clock) or clock[index] != time:
+                raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
+            equity_index[group] += 1
         m, c, f = times.pop((*group, time), [0.0, 0.0, 0.0])
         known[group] += m - c + f
         prefunding[group] += m - c
@@ -142,32 +290,77 @@ def verify_artifact(root: Path, inputs: tuple[ReplayInputs, ...] = ()) -> dict[s
             ("pre_funding_equity", prefunding[group]),
         ):
             require_close(row[name], value, tolerance)
+        if group in unknown_at and time >= unknown_at[group] and row["economic_complete"]:
+            raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
         if row["economic_complete"]:
             require_close(row["equity"], known[group], tolerance)
             require_close(row["net_pnl"], m - c + f, tolerance)
         elif row["equity"] is not None or row["net_pnl"] is not None:
             raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
-    if times:
+    if times or (
+        inputs
+        and any(
+            equity_index[t, p, f] != len(clock)
+            for (p, f), clock in clocks.items()
+            for t in cfg.threshold_grid
+        )
+    ):
         raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
     reconciliation = json.loads((root / "accounting_reconciliation.json").read_bytes())
+    reconciled = set()
     for row in reconciliation["paths"]:
         group = row["threshold"], row["path_id"], row["fold_id"]
+        if group in reconciled:
+            raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
+        reconciled.add(group)
         m, c, f, _ = sums[group]
         require_close(row["known_market_pnl"], m, tolerance)
         require_close(row["cost"], c, tolerance)
         require_close(row["known_funding_pnl"], f, tolerance)
         require_close(row["reconciliation_error"], known[group] - (1 + m - c + f), tolerance)
+        if group in unknown_at:
+            if row["economic_complete"] or row["net_pnl"] is not None:
+                raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
+            if (
+                "FUNDING_DATA_UNAVAILABLE" in unknown_kinds[group]
+                and row["funding_pnl"] is not None
+                or "EXECUTION_PRICE_MISSING" in unknown_kinds[group]
+                and row["market_pnl"] is not None
+                and any(
+                    "valuation" in o.evidence_context
+                    for k, values in omissions.items()
+                    if k[:3] == group
+                    for o in values
+                )
+            ):
+                raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
+            if any(row["reason_counts"].get(reason, 0) <= 0 for reason in unknown_kinds[group]):
+                raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
         if row["net_pnl"] is not None:
             require_close(row["net_pnl"], m - c + f, tolerance)
         if row["economic_complete"] and any(q for key, q in positions.items() if key[:3] == group):
             raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
+    if inputs and reconciled != {(t, p, f) for p, f in source for t in cfg.threshold_grid}:
+        raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
+    unknown_thresholds = {g[0] for g in unknown_at}
+    candidate_thresholds = []
     for row in rows(root / "policy_candidate_metrics.parquet"):
+        candidate_thresholds.append(row["threshold"])
         expected_turnover = sum(v[3] for k, v in sums.items() if k[0] == row["threshold"])
         require_close(row["turnover"], expected_turnover, tolerance)
+        if row["threshold"] in unknown_thresholds and (
+            row["economic_complete"] or row["primary_score"] is not None
+        ):
+            raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
+    if sorted(candidate_thresholds) != list(cfg.threshold_grid) or (
+        selected is not None and selected["threshold"] in unknown_thresholds
+    ):
+        raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
     return {
         "content_id": manifest["content_id"],
         "ledger_rows": count,
         "source_prices_verified": bool(inputs),
+        "source_economics_verified": bool(inputs),
         "status": manifest["status"],
         "phase6_eligible": manifest["phase6_eligible"],
         "locked_oos_state": "SEALED/NOT_EVALUATED",
@@ -194,7 +387,10 @@ def main() -> None:
     )
     parser.add_argument("--artifact", type=Path)
     parser.add_argument("--check-replay", action="store_true")
+    parser.add_argument("--funding-artifact", type=Path)
     args = parser.parse_args()
+    if args.funding_artifact and not args.check_replay:
+        parser.error("--funding-artifact requires --check-replay")
     handoff = load_research_handoff(args.dataset_root, args.phase04_root, args.phase05_root)
     report: dict[str, Any] = {
         "generation_id": handoff.generation_id,
@@ -213,7 +409,7 @@ def main() -> None:
                 mandatory_conditions=("bounded_delay", "partial_core_window"),
             )
         )
-        inputs = prepare_replay(handoff, config)
+        inputs = prepare_replay(handoff, config, funding_artifact=args.funding_artifact)
         report["replay_folds_paths"] = len(inputs)
         report["replay_predictions"] = sum(len(i.predictions) for i in inputs)
         report["prediction_status_counts"] = dict(

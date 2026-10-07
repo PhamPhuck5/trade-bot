@@ -514,3 +514,547 @@ def test_checked_handoff_rejects_resealed_identity_swaps(checked_handoff_fixture
     reseal()
     with pytest.raises(SimulationError):
         load_research_handoff(Path("unused"), Path("unused"), root)
+
+
+def verifier_module():
+    import importlib.util
+
+    script = Path(__file__).parents[3] / "scripts/verify_phase055_acceptance.py"
+    spec = importlib.util.spec_from_file_location("phase055_verifier_fix", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def payment_publication(tmp_path, inputs, *, coverage_complete=True):
+    import json
+    from hashlib import sha256
+
+    import pyarrow.parquet as pq
+
+    from predict_engine.simulation.artifacts import canonical, file_digest
+
+    root = tmp_path / "payments"
+    root.mkdir()
+    events_schema = pa.schema(
+        [
+            pa.field("instrument", pa.string(), nullable=False),
+            pa.field("event_time", pa.timestamp("us", tz="UTC"), nullable=False),
+            pa.field("available_time", pa.timestamp("us", tz="UTC"), nullable=False),
+            pa.field("rate", pa.float64(), nullable=False),
+            pa.field("source_ref", pa.string(), nullable=False),
+        ],
+        metadata={b"schema_version": b"1", b"kind": b"funding_events_v1"},
+    )
+    coverage_schema = pa.schema(
+        [
+            pa.field("instrument", pa.string(), nullable=False),
+            pa.field("start", pa.timestamp("us", tz="UTC"), nullable=False),
+            pa.field("end", pa.timestamp("us", tz="UTC"), nullable=False),
+            pa.field("complete", pa.bool_(), nullable=False),
+            pa.field("source_ref", pa.string(), nullable=False),
+            pa.field("event_count", pa.int64(), nullable=False),
+        ],
+        metadata={b"schema_version": b"1", b"kind": b"funding_coverage_v1"},
+    )
+    events = [
+        dict(
+            instrument="BTC",
+            event_time=inputs.fold.validation_start + timedelta(minutes=1),
+            available_time=inputs.fold.validation_start + timedelta(minutes=1),
+            rate=0.001,
+            source_ref="payments-fixture",
+        )
+    ]
+    coverage = [
+        dict(
+            instrument="BTC",
+            start=inputs.fold.validation_start,
+            end=inputs.fold.validation_end,
+            complete=coverage_complete,
+            source_ref="payments-fixture",
+            event_count=1,
+        )
+    ]
+    pq.write_table(pa.Table.from_pylist(events, schema=events_schema), root / "events.parquet")
+    pq.write_table(
+        pa.Table.from_pylist(coverage, schema=coverage_schema), root / "coverage.parquet"
+    )
+    body = dict(
+        schema_version=1,
+        dataset_id=inputs.lineage.dataset_id,
+        dataset_sha256=inputs.lineage.dataset_sha256,
+        fold_manifest_sha256=inputs.lineage.fold_manifest_sha256,
+        universe=list(inputs.universe),
+        source_ref="payments-fixture",
+        start=inputs.fold.validation_start.isoformat(),
+        end=inputs.fold.validation_end.isoformat(),
+        locked_oos_state="SEALED/NOT_EVALUATED",
+        files={name: file_digest(root / name) for name in ("events.parquet", "coverage.parquet")},
+    )
+
+    def reseal():
+        value = (
+            json.loads((root / "manifest.json").read_bytes())
+            if (root / "manifest.json").exists()
+            else body
+        )
+        value.pop("artifact_id", None)
+        value["files"] = {
+            name: file_digest(root / name) for name in ("events.parquet", "coverage.parquet")
+        }
+        value["artifact_id"] = sha256(canonical(value)).hexdigest()
+        (root / "manifest.json").write_bytes(canonical(value))
+        checksums = {
+            name: file_digest(root / name)
+            for name in ("manifest.json", "events.parquet", "coverage.parquet")
+        }
+        (root / "checksums.json").write_bytes(canonical(checksums))
+
+    reseal()
+    return root, reseal
+
+
+def funding_handoff(inputs):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        phase04=SimpleNamespace(
+            ref=SimpleNamespace(
+                manifest=SimpleNamespace(
+                    dataset_id=inputs.lineage.dataset_id,
+                    parquet_sha256=inputs.lineage.dataset_sha256,
+                )
+            ),
+            seal=SimpleNamespace(start=inputs.fold.sealed_start),
+            checksums={"fold-manifest.json": inputs.lineage.fold_manifest_sha256},
+        ),
+        evidence=[],
+    )
+
+
+def test_payment_publication_injected_with_checked_lineage(tmp_path, monkeypatch):
+    from predict_engine.simulation.replay_source import prepare_replay
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case(coverage=False)
+    root, _ = payment_publication(tmp_path, inputs)
+    monkeypatch.setattr(
+        "predict_engine.simulation.replay_source._prepare_replay", lambda *_: (inputs,)
+    )
+    prepared = prepare_replay(funding_handoff(inputs), policy.config, funding_artifact=root)
+    assert len(prepared[0].funding) == 1 and prepared[0].funding_coverage[0].complete
+    assert prepared[0].lineage.funding_artifact_id
+    assert prepared[0].lineage.funding_artifact_sha256
+    assert not prepare_replay(funding_handoff(inputs), policy.config)[0].funding_coverage
+
+
+@pytest.mark.parametrize(
+    "bad", ["checksum", "identity", "schema", "utc", "seal", "coverage", "ref", "duplicate"]
+)
+def test_payment_publication_rejections(tmp_path, bad):
+    import json
+
+    import pyarrow.parquet as pq
+
+    from predict_engine.simulation.replay_source import load_funding_artifact
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case(coverage=False)
+    root, reseal = payment_publication(tmp_path, inputs)
+    if bad == "checksum":
+        (root / "events.parquet").write_bytes(b"changed")
+    elif bad == "identity":
+        value = json.loads((root / "manifest.json").read_bytes())
+        value["dataset_sha256"] = "d" * 64
+        (root / "manifest.json").write_text(json.dumps(value))
+        reseal()
+    elif bad == "coverage":
+        table = pq.read_table(root / "coverage.parquet")
+        values = table.to_pylist()
+        values[0]["event_count"] = 0
+        pq.write_table(pa.Table.from_pylist(values, schema=table.schema), root / "coverage.parquet")
+        reseal()
+    else:
+        table = pq.read_table(root / "events.parquet")
+        values = table.to_pylist()
+        if bad == "ref":
+            values[0]["source_ref"] = "other"
+        if bad == "duplicate":
+            values.append(values[0])
+        if bad == "seal":
+            values[0]["event_time"] = inputs.fold.sealed_start
+        if bad == "schema":
+            table = table.set_column(
+                table.schema.get_field_index("rate"), "rate", pa.array([".001"])
+            )
+        elif bad == "utc":
+            table = table.set_column(
+                table.schema.get_field_index("event_time"),
+                "event_time",
+                pa.array([values[0]["event_time"].replace(tzinfo=None)], type=pa.timestamp("us")),
+            )
+        else:
+            table = pa.Table.from_pylist(values, schema=table.schema)
+        pq.write_table(table, root / "events.parquet")
+        reseal()
+    with pytest.raises(SimulationError):
+        load_funding_artifact(root, funding_handoff(inputs), policy.config)
+
+
+@pytest.mark.parametrize(
+    "change", ["dataset", "bundle", "prediction", "fold", "universe", "horizon"]
+)
+def test_independent_verifier_binds_declared_sources(tmp_path, change):
+    from predict_engine.simulation.runner import run_simulation
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case()
+    root = run_simulation((inputs,), policy.config, tmp_path, {})
+    if change in ("dataset", "bundle", "prediction"):
+        field = {
+            "dataset": "dataset_sha256",
+            "bundle": "bundle_sha256",
+            "prediction": "prediction_source_ref",
+        }[change]
+        altered = inputs.model_copy(
+            update={"lineage": inputs.lineage.model_copy(update={field: "d" * 64})}
+        )
+    elif change == "fold":
+        altered = inputs.model_copy(
+            update={
+                "fold": inputs.fold.model_copy(
+                    update={"train_end": inputs.fold.train_end - timedelta(days=1)}
+                )
+            }
+        )
+    elif change == "universe":
+        altered = inputs.model_copy(update={"universe": ("BTC", "ETH")})
+    else:
+        altered = inputs.model_copy(update={"horizon_minutes": 2})
+    with pytest.raises(SimulationError):
+        verifier_module().verify_artifact(root, (altered,))
+
+
+@pytest.mark.parametrize("missing", ["funding", "valuation"])
+def test_verifier_rejects_false_complete_missing_economics(tmp_path, monkeypatch, missing):
+    import json
+
+    import pyarrow.parquet as pq
+
+    from predict_engine.simulation.artifacts import load_policy_artifact
+    from predict_engine.simulation.runner import run_simulation
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case(
+        coverage=missing != "funding",
+        prices=(100.0, None, 110.0, 110.0, 110.0)
+        if missing == "valuation"
+        else (100.0, 110.0, 110.0, 110.0, 110.0),
+    )
+    root = run_simulation((inputs,), policy.config, tmp_path, {})
+    verifier = verifier_module()
+    manifest = load_policy_artifact(root)
+    assert verifier.verify_artifact(root, (inputs,))["source_prices_verified"]
+    monkeypatch.setattr(verifier, "load_policy_artifact", lambda _: manifest)
+    for name in ("development_ledger.parquet", "development_equity.parquet"):
+        path = root / name
+        table = pq.read_table(path)
+        values = table.to_pylist()
+        for row in values:
+            row["economic_complete"] = True
+            if name == "development_ledger.parquet":
+                row["reasons"] = []
+                row["evidence_context"] = []
+            else:
+                row["equity"] = row["known_equity"]
+                row["net_pnl"] = row["market_pnl"] - row["cost"] + row["funding_pnl"]
+        pq.write_table(pa.Table.from_pylist(values, schema=table.schema), path)
+    path = root / "accounting_reconciliation.json"
+    value = json.loads(path.read_bytes())
+    for row in value["paths"]:
+        row["economic_complete"] = True
+        row["market_pnl"] = row["known_market_pnl"]
+        row["funding_pnl"] = row["known_funding_pnl"]
+        row["net_pnl"] = row["known_market_pnl"] - row["cost"] + row["known_funding_pnl"]
+    path.write_text(json.dumps(value))
+    with pytest.raises(SimulationError, match="ACCOUNTING_RECONCILIATION_FAILED"):
+        verifier.verify_artifact(root, (inputs,))
+
+
+def test_prepare_replay_checks_all_returned_boundaries(monkeypatch):
+    from predict_engine.simulation.replay_source import prepare_replay
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case()
+    next_bar = inputs.bars[-1].model_copy(
+        update={
+            "bar_start": inputs.fold.validation_end,
+            "available_time": inputs.fold.validation_end + timedelta(minutes=1),
+        }
+    )
+    altered = inputs.model_copy(update={"bars": (*inputs.bars, next_bar)})
+    monkeypatch.setattr(
+        "predict_engine.simulation.replay_source._prepare_replay", lambda *_: (altered,)
+    )
+    with pytest.raises(SimulationError, match="FOLD_MANIFEST_MISMATCH"):
+        prepare_replay(funding_handoff(inputs), policy.config)
+
+
+def test_zero_payment_schedule_requires_explicit_complete_attestation(tmp_path, monkeypatch):
+    import pyarrow.parquet as pq
+
+    from predict_engine.simulation.replay_source import prepare_replay
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case(coverage=False)
+    root, reseal = payment_publication(tmp_path, inputs)
+    table = pq.read_table(root / "events.parquet")
+    pq.write_table(table.slice(0, 0), root / "events.parquet")
+    table = pq.read_table(root / "coverage.parquet")
+    values = table.to_pylist()
+    values[0]["event_count"] = 0
+    pq.write_table(pa.Table.from_pylist(values, schema=table.schema), root / "coverage.parquet")
+    reseal()
+    monkeypatch.setattr(
+        "predict_engine.simulation.replay_source._prepare_replay", lambda *_: (inputs,)
+    )
+    prepared = prepare_replay(funding_handoff(inputs), policy.config, funding_artifact=root)
+    assert not prepared[0].funding and prepared[0].funding_coverage[0].complete
+
+
+def test_funded_verifier_preserves_fill_then_half_open_payments(tmp_path, monkeypatch):
+    import pyarrow.parquet as pq
+
+    from predict_engine.simulation.replay_source import prepare_replay
+    from predict_engine.simulation.runner import run_simulation
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case(coverage=False)
+    root, reseal = payment_publication(tmp_path, inputs)
+    table = pq.read_table(root / "events.parquet")
+    values = table.to_pylist()
+    for offset in (timedelta(minutes=1, seconds=30), timedelta(minutes=2)):
+        time = inputs.fold.validation_start + offset
+        values.append({**values[0], "event_time": time, "available_time": time, "rate": 0.002})
+    pq.write_table(pa.Table.from_pylist(values, schema=table.schema), root / "events.parquet")
+    table = pq.read_table(root / "coverage.parquet")
+    cover = table.to_pylist()
+    cover[0]["event_count"] = 3
+    pq.write_table(pa.Table.from_pylist(cover, schema=table.schema), root / "coverage.parquet")
+    reseal()
+    monkeypatch.setattr(
+        "predict_engine.simulation.replay_source._prepare_replay", lambda *_: (inputs,)
+    )
+    prepared = prepare_replay(funding_handoff(inputs), policy.config, funding_artifact=root)
+    artifact = run_simulation(prepared, policy.config, tmp_path / "sim", {})
+    assert verifier_module().verify_artifact(artifact, prepared)["source_economics_verified"]
+    ledger = pq.read_table(artifact / "development_ledger.parquet").to_pylist()
+    assert sum(r["funding_pnl"] for r in ledger if r["threshold"] == 0.2) == pytest.approx(-0.003)
+    closing = [
+        r
+        for r in ledger
+        if r["threshold"] == 0.2
+        and r["event_time"] == inputs.fold.validation_start + timedelta(minutes=2)
+    ]
+    assert all(r["funding_pnl"] == 0 for r in closing)
+
+
+def test_partial_payment_coverage_stays_unknown_in_independent_verifier(tmp_path, monkeypatch):
+    from predict_engine.simulation.replay_source import prepare_replay
+    from predict_engine.simulation.runner import run_simulation
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case(coverage=False)
+    root, _ = payment_publication(tmp_path, inputs, coverage_complete=False)
+    monkeypatch.setattr(
+        "predict_engine.simulation.replay_source._prepare_replay", lambda *_: (inputs,)
+    )
+    prepared = prepare_replay(funding_handoff(inputs), policy.config, funding_artifact=root)
+    artifact = run_simulation(prepared, policy.config, tmp_path / "sim", {})
+    assert verifier_module().verify_artifact(artifact, prepared)["source_economics_verified"]
+    assert "FUNDING_DATA_UNAVAILABLE" in (artifact / "omissions.jsonl").read_text()
+
+
+def test_terminal_bar_retained_without_next_fold_observation():
+    from predict_engine.simulation.replay_source import execution_bars
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, _ = case()
+    end = inputs.fold.validation_end
+    bars = execution_bars(
+        [
+            {
+                "symbol": "BTC",
+                "decision_time": end - timedelta(minutes=1),
+                "horizon_minutes": 1,
+                "entry_price": "100",
+                "exit_price": "101",
+            }
+        ],
+        inputs.fold.sealed_start,
+        maximum_start=end - timedelta(minutes=1),
+    )
+    assert len(bars) == 1
+    assert bars[0].bar_start == end - timedelta(minutes=1) and bars[0].available_time == end
+
+
+def test_verifier_requires_missing_economics_omission(tmp_path, monkeypatch):
+    from predict_engine.simulation.artifacts import load_policy_artifact
+    from predict_engine.simulation.runner import run_simulation
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case(coverage=False)
+    artifact = run_simulation((inputs,), policy.config, tmp_path, {})
+    manifest = load_policy_artifact(artifact)
+    verifier = verifier_module()
+    monkeypatch.setattr(verifier, "load_policy_artifact", lambda _: manifest)
+    (artifact / "omissions.jsonl").write_text("")
+    with pytest.raises(SimulationError, match="ACCOUNTING_RECONCILIATION_FAILED"):
+        verifier.verify_artifact(artifact, (inputs,))
+
+
+def test_missing_funding_equity_stays_incomplete_after_position_closes(tmp_path, monkeypatch):
+    import pyarrow.parquet as pq
+
+    from predict_engine.simulation.artifacts import load_policy_artifact
+    from predict_engine.simulation.runner import run_simulation
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case(coverage=False)
+    artifact = run_simulation((inputs,), policy.config, tmp_path, {})
+    verifier = verifier_module()
+    manifest = load_policy_artifact(artifact)
+    monkeypatch.setattr(verifier, "load_policy_artifact", lambda _: manifest)
+    path = artifact / "development_equity.parquet"
+    table = pq.read_table(path)
+    values = table.to_pylist()
+    for row in values:
+        if row["event_time"] >= inputs.fold.validation_start + timedelta(minutes=2):
+            row["economic_complete"] = True
+            row["equity"] = row["known_equity"]
+            row["net_pnl"] = row["market_pnl"] - row["cost"] + row["funding_pnl"]
+    pq.write_table(pa.Table.from_pylist(values, schema=table.schema), path)
+    with pytest.raises(SimulationError, match="ACCOUNTING_RECONCILIATION_FAILED"):
+        verifier.verify_artifact(artifact, (inputs,))
+
+
+def test_spot_does_not_require_or_accrue_perpetual_payment_evidence(tmp_path):
+    import json
+
+    from predict_engine.simulation.runner import run_simulation
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case(coverage=False, funding=((1, 0.001),))
+    inputs = inputs.model_copy(
+        update={
+            "predictions": tuple(
+                p.model_copy(update={"market_type": "spot"}) for p in inputs.predictions
+            )
+        }
+    )
+    artifact = run_simulation((inputs,), policy.config, tmp_path, {})
+    assert verifier_module().verify_artifact(artifact, (inputs,))["source_economics_verified"]
+    reconciliations = json.loads((artifact / "accounting_reconciliation.json").read_bytes())[
+        "paths"
+    ]
+    assert all(r["economic_complete"] and r["funding_pnl"] == 0 for r in reconciliations)
+
+
+@pytest.mark.parametrize("target", ["equity", "reconciliation", "candidate"])
+def test_unknown_economics_rejects_numeric_net_claims(tmp_path, monkeypatch, target):
+    import json
+
+    import pyarrow.parquet as pq
+
+    from predict_engine.simulation.artifacts import load_policy_artifact
+    from predict_engine.simulation.runner import run_simulation
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case(coverage=False)
+    artifact = run_simulation((inputs,), policy.config, tmp_path, {})
+    verifier = verifier_module()
+    manifest = load_policy_artifact(artifact)
+    monkeypatch.setattr(verifier, "load_policy_artifact", lambda _: manifest)
+    if target == "reconciliation":
+        path = artifact / "accounting_reconciliation.json"
+        value = json.loads(path.read_bytes())
+        for row in value["paths"]:
+            if not row["economic_complete"]:
+                row["net_pnl"] = row["known_market_pnl"] - row["cost"] + row["known_funding_pnl"]
+        path.write_text(json.dumps(value))
+    else:
+        path = artifact / (
+            "development_equity.parquet"
+            if target == "equity"
+            else "policy_candidate_metrics.parquet"
+        )
+        table = pq.read_table(path)
+        values = table.to_pylist()
+        for row in values:
+            if not row["economic_complete"]:
+                if target == "equity":
+                    row["net_pnl"] = row["market_pnl"] - row["cost"] + row["funding_pnl"]
+                else:
+                    row["primary_score"] = 0.0
+        pq.write_table(pa.Table.from_pylist(values, schema=table.schema), path)
+    with pytest.raises(SimulationError, match="ACCOUNTING_RECONCILIATION_FAILED"):
+        verifier.verify_artifact(artifact, (inputs,))
+
+
+def test_payment_spans_clipped_to_each_fold_without_cross_fold_events(tmp_path, monkeypatch):
+    import json
+
+    import pyarrow.parquet as pq
+
+    from predict_engine.simulation.replay_source import prepare_replay
+    from tests.unit.simulation.test_simulator import case
+
+    first, policy = case(coverage=False)
+    shift = timedelta(minutes=5)
+    second = first.model_copy(
+        update={
+            "fold": first.fold.model_copy(
+                update={
+                    "fold_id": "second",
+                    "validation_start": first.fold.validation_start + shift,
+                    "validation_end": first.fold.validation_end + shift,
+                }
+            ),
+            "predictions": tuple(
+                p.model_copy(
+                    update={
+                        "fold_id": "second",
+                        "decision_time": p.decision_time + shift,
+                        "available_time": p.available_time + shift,
+                    }
+                )
+                for p in first.predictions
+            ),
+            "bars": tuple(
+                b.model_copy(
+                    update={
+                        "bar_start": b.bar_start + shift,
+                        "available_time": b.available_time + shift,
+                    }
+                )
+                for b in first.bars
+            ),
+        }
+    )
+    root, reseal = payment_publication(tmp_path, first)
+    value = json.loads((root / "manifest.json").read_bytes())
+    value["end"] = second.fold.validation_end.isoformat()
+    (root / "manifest.json").write_text(json.dumps(value))
+    table = pq.read_table(root / "coverage.parquet")
+    rows = table.to_pylist()
+    rows[0]["end"] = second.fold.validation_end
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), root / "coverage.parquet")
+    reseal()
+    monkeypatch.setattr(
+        "predict_engine.simulation.replay_source._prepare_replay", lambda *_: (first, second)
+    )
+    prepared = prepare_replay(funding_handoff(first), policy.config, funding_artifact=root)
+    assert len(prepared[0].funding) == 1 and not prepared[1].funding
+    assert prepared[0].funding_coverage[0].end == first.fold.validation_end
+    assert prepared[1].funding_coverage[0].start == second.fold.validation_start

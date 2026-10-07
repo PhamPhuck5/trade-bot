@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import gc
+import json
 import math
+import re
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from hashlib import sha256
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -25,17 +29,20 @@ from predict_engine.experiments.populations import select_population
 from predict_engine.models.calibration import probabilities
 from predict_engine.models.evaluation import common_population, filter_conditions
 from predict_engine.models.fusion import fit_policy, fuse
-from predict_engine.simulation.artifacts import canonical, logical_digest
+from predict_engine.simulation.artifacts import canonical, file_digest, logical_digest
 from predict_engine.simulation.contracts import (
     DevelopmentFold,
     ExecutionBar,
+    FundingCoverage,
+    FundingEvent,
     InputLineage,
     PredictionEvent,
     ReplayInputs,
     SimulationConfig,
     SimulationError,
 )
-from predict_engine.simulation.handoff import ROLES, TASKS, ResearchHandoff
+from predict_engine.simulation.handoff import ROLES, TASKS, ResearchHandoff, checked_file
+from predict_engine.simulation.inputs import validate_inputs
 
 KEY = ("base_example_id", "feature_variant_id")
 
@@ -175,11 +182,13 @@ def guard_parquet_times(path: Any, sealed: datetime, columns: tuple[str, ...]) -
     """Reject sealed/null timestamp events using only Parquet footer statistics."""
     parquet = pq.ParquetFile(path)
     names, metadata = parquet.schema_arrow.names, parquet.metadata
+    if any(name not in names for name in columns):
+        raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
     for index in range(metadata.num_row_groups):
         group = metadata.row_group(index)
+        if group.num_rows == 0:
+            continue
         for name in columns:
-            if name not in names:
-                raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
             stats = group.column(names.index(name)).statistics
             if stats is None or not stats.has_min_max or stats.null_count:
                 raise SimulationError("FOLD_MANIFEST_MISMATCH")
@@ -200,11 +209,224 @@ def _read_oof(handoff: ResearchHandoff, relative: str, fold: Any) -> Any:
     return dataset.to_table(filter=ds.field("fold_id") == fold.fold_id, use_threads=False)
 
 
-def prepare_replay(handoff: ResearchHandoff, config: SimulationConfig) -> tuple[ReplayInputs, ...]:
-    """Prepare one fold at a time, retaining only immutable replay tuples and compact evidence."""
+@dataclass(frozen=True)
+class CheckedFunding:
+    artifact_id: str
+    manifest_sha256: str
+    events: tuple[FundingEvent, ...]
+    coverage: tuple[FundingCoverage, ...]
+
+
+def funding_schema(kind: str) -> Any:
+    """Versioned local payment wire schemas; complete spans explicitly attest event_count."""
+    fields = [("instrument", pa.string())]
+    if kind == "events":
+        fields += [
+            ("event_time", pa.timestamp("us", tz="UTC")),
+            ("available_time", pa.timestamp("us", tz="UTC")),
+            ("rate", pa.float64()),
+            ("source_ref", pa.string()),
+        ]
+        name = "funding_events_v1"
+    elif kind == "coverage":
+        fields += [
+            ("start", pa.timestamp("us", tz="UTC")),
+            ("end", pa.timestamp("us", tz="UTC")),
+            ("complete", pa.bool_()),
+            ("source_ref", pa.string()),
+            ("event_count", pa.int64()),
+        ]
+        name = "funding_coverage_v1"
+    else:
+        raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+    return pa.schema(
+        [pa.field(n, t, nullable=False) for n, t in fields],
+        metadata={b"schema_version": b"1", b"kind": name.encode()},
+    )
+
+
+def load_funding_artifact(
+    root: Path, handoff: ResearchHandoff, config: SimulationConfig
+) -> CheckedFunding:
+    """Load only a local immutable development payment publication, never predictors."""
+    try:
+        names = {"manifest.json", "checksums.json", "events.parquet", "coverage.parquet"}
+        if (
+            root.is_symlink()
+            or not root.is_dir()
+            or {p.name for p in root.iterdir()} != names
+            or any(p.is_symlink() or not p.is_file() for p in root.iterdir())
+        ):
+            raise SimulationError("ARTIFACT_CHECKSUM_MISMATCH")
+        checksum_bytes = (root / "checksums.json").read_bytes()
+        checksums = json.loads(checksum_bytes)
+        if checksum_bytes != canonical(checksums) or set(checksums) != names - {"checksums.json"}:
+            raise SimulationError("ARTIFACT_CHECKSUM_MISMATCH")
+        paths = {name: checked_file(root, checksums, name) for name in checksums}
+        manifest_bytes = paths["manifest.json"].read_bytes()
+        manifest = json.loads(manifest_bytes)
+        required = {
+            "schema_version",
+            "artifact_id",
+            "dataset_id",
+            "dataset_sha256",
+            "fold_manifest_sha256",
+            "universe",
+            "source_ref",
+            "start",
+            "end",
+            "locked_oos_state",
+            "files",
+        }
+        if (
+            set(manifest) != required
+            or type(manifest["schema_version"]) is not int
+            or manifest["schema_version"] != 1
+            or manifest_bytes != canonical(manifest)
+        ):
+            raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+        body = {k: v for k, v in manifest.items() if k != "artifact_id"}
+        if manifest["artifact_id"] != sha256(canonical(body)).hexdigest():
+            raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+        source = handoff.phase04
+        if (
+            manifest["dataset_id"] != source.ref.manifest.dataset_id
+            or manifest["dataset_sha256"] != source.ref.manifest.parquet_sha256
+            or manifest["fold_manifest_sha256"] != source.checksums["fold-manifest.json"]
+            or manifest["universe"] != list(config.universe)
+            or manifest["files"]
+            != {k: checksums[k] for k in ("events.parquet", "coverage.parquet")}
+            or not isinstance(manifest["source_ref"], str)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+", manifest["source_ref"])
+        ):
+            raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+        if manifest["locked_oos_state"] != "SEALED/NOT_EVALUATED":
+            raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
+        start, end = (
+            datetime.fromisoformat(manifest[k].replace("Z", "+00:00")) for k in ("start", "end")
+        )
+        if any(t.tzinfo is None or t.utcoffset() != timedelta(0) for t in (start, end)):
+            raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+        if start >= source.seal.start or end >= source.seal.start:
+            raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
+        if start >= end:
+            raise SimulationError("FOLD_MANIFEST_MISMATCH")
+        raw: dict[str, list[dict[str, Any]]] = {}
+        for kind, clocks in (
+            ("events", ("event_time", "available_time")),
+            ("coverage", ("start", "end")),
+        ):
+            path = paths[f"{kind}.parquet"]
+            parquet = pq.ParquetFile(path)
+            if not parquet.schema_arrow.equals(funding_schema(kind), check_metadata=True):
+                raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+            guard_parquet_times(path, source.seal.start, clocks)
+            raw[kind] = []
+            for batch in parquet.iter_batches(batch_size=4096, use_threads=False):
+                if psutil.Process().memory_info().rss > 3_221_225_472:
+                    raise SimulationError("RESOURCE_BUDGET_EXCEEDED")
+                raw[kind].extend(batch.to_pylist())
+        events = tuple(FundingEvent.model_validate(row) for row in raw["events"])
+        coverage = tuple(
+            FundingCoverage.model_validate({k: v for k, v in row.items() if k != "event_count"})
+            for row in raw["coverage"]
+        )
+        event_keys = [(e.event_time, e.instrument) for e in events]
+        span_keys = [(c.start, c.instrument) for c in coverage]
+        if (
+            event_keys != sorted(event_keys)
+            or len(set(event_keys)) != len(event_keys)
+            or span_keys != sorted(span_keys)
+            or len(set(span_keys)) != len(span_keys)
+        ):
+            raise SimulationError("PREDICTION_ORDER_INVALID")
+        for event in events:
+            if (
+                event.instrument not in config.universe
+                or event.source_ref != manifest["source_ref"]
+                or not math.isfinite(event.rate)
+                or not start <= event.event_time < end
+            ):
+                raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+            if event.available_time > event.event_time:
+                raise SimulationError("FUTURE_FILL_LEAKAGE_DETECTED")
+        previous_end: dict[str, datetime] = {}
+        for span, row in zip(coverage, raw["coverage"], strict=True):
+            if (
+                span.instrument not in config.universe
+                or span.source_ref != manifest["source_ref"]
+                or not start <= span.start < span.end <= end
+                or (span.instrument in previous_end and span.start < previous_end[span.instrument])
+                or row["event_count"] < 0
+            ):
+                raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+            previous_end[span.instrument] = span.end
+            actual = sum(
+                e.instrument == span.instrument and span.start <= e.event_time < span.end
+                for e in events
+            )
+            if actual != row["event_count"]:
+                raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+        if any(
+            not any(
+                c.instrument == e.instrument and c.start <= e.event_time < c.end for c in coverage
+            )
+            for e in events
+        ):
+            raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+        return CheckedFunding(
+            manifest["artifact_id"], file_digest(paths["manifest.json"]), events, coverage
+        )
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        if isinstance(error, SimulationError):
+            raise
+        raise SimulationError("BUNDLE_MANIFEST_MISMATCH") from error
+
+
+def prepare_replay(
+    handoff: ResearchHandoff, config: SimulationConfig, *, funding_artifact: Path | None = None
+) -> tuple[ReplayInputs, ...]:
+    """Prepare fold-local OOF and optionally inject checked immutable payment evidence."""
     try:
         with threadpool_limits(limits=1):
-            return _prepare_replay(handoff, config)
+            payments = (
+                load_funding_artifact(funding_artifact, handoff, config)
+                if funding_artifact
+                else None
+            )
+            prepared = _prepare_replay(handoff, config)
+            result = []
+            for item in prepared:
+                if payments is not None:
+                    start, end = item.fold.validation_start, item.fold.validation_end
+                    events = tuple(e for e in payments.events if start <= e.event_time < end)
+                    coverage = tuple(
+                        c.model_copy(update={"start": max(c.start, start), "end": min(c.end, end)})
+                        for c in payments.coverage
+                        if c.start < end and c.end > start
+                    )
+                    item = item.model_copy(
+                        update={
+                            "funding": events,
+                            "funding_coverage": coverage,
+                            "lineage": item.lineage.model_copy(
+                                update={
+                                    "funding_artifact_id": payments.artifact_id,
+                                    "funding_artifact_sha256": payments.manifest_sha256,
+                                }
+                            ),
+                        }
+                    )
+                validate_inputs(item)
+                result.append(item)
+            if payments is not None:
+                for record in handoff.evidence:
+                    record["funding_status"] = "DECLARED_PAYMENT_ARTIFACT"
+                    record["funding_payment_evidence"] = {
+                        "artifact_id": payments.artifact_id,
+                        "manifest_sha256": payments.manifest_sha256,
+                    }
+            return tuple(result)
     except ExperimentError as error:
         raise SimulationError(error.code) from error
 
@@ -538,7 +760,11 @@ def _prepare_replay(handoff: ResearchHandoff, config: SimulationConfig) -> tuple
                     path_id=path_id,
                     universe=universe,
                     predictions=tuple(events),
-                    bars=execution_bars(bar_rows[path_id], source.seal.start, fold.validation_end),
+                    bars=execution_bars(
+                        bar_rows[path_id],
+                        source.seal.start,
+                        fold.validation_end - timedelta(minutes=1),
+                    ),
                     lineage=lineage,
                 )
             )

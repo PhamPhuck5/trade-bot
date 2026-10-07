@@ -169,6 +169,14 @@ class InputLineage(FrozenModel):
     processing_ref: OpaqueRef | None = None
     calibration_ref: OpaqueRef | None = None
     interface_ref: OpaqueRef | None = None
+    funding_artifact_id: OpaqueRef | None = None
+    funding_artifact_sha256: Sha256 | None = None
+
+    @model_validator(mode="after")
+    def paired_funding_identity(self) -> Self:
+        if (self.funding_artifact_id is None) != (self.funding_artifact_sha256 is None):
+            raise ValueError("funding_identity_must_include_id_and_sha256")
+        return self
 
 
 class ReplayInputs(FrozenModel):
