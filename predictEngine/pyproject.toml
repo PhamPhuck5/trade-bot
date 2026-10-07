@@ -28,6 +28,7 @@ dependencies = [
 predict-engine-prepare-dataset = "predict_engine.cli:main"
 predict-engine-baselines = "predict_engine.experiments.cli:main"
 predict-engine-candidates = "predict_engine.models.cli:main"
+predict-engine-simulate = "predict_engine.simulation.cli:main"
 
 [dependency-groups]
 dev = [

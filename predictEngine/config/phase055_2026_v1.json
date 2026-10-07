@@ -1,0 +1,31 @@
+{
+    "horizon_minutes":  5,
+    "threshold_grid":  [
+                           0.1,
+                           0.2,
+                           0.3,
+                           0.4,
+                           0.5
+                       ],
+    "cadence_minutes":  1,
+    "execution_delay_minutes":  0,
+    "round_trip_cost_bps":  10,
+    "funding_required":  true,
+    "min_folds":  5,
+    "min_calendar_days_per_fold":  5,
+    "min_predictions_per_fold":  100,
+    "min_completed_trades_per_fold":  10,
+    "min_coverage":  0.05,
+    "min_predictions_per_instrument":  100,
+    "min_predictions_per_condition":  100,
+    "mandatory_conditions":  [
+                                 "bounded_delay",
+                                 "partial_core_window"
+                             ],
+    "require_role_transitions":  true,
+    "equivalence_tolerance":  1E-12,
+    "accounting_atol":  1E-10,
+    "universe":  [
+                     "BTCUSDT"
+                 ]
+}
