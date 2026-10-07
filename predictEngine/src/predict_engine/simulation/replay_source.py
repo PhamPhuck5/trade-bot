@@ -408,7 +408,9 @@ def prepare_replay(
                     item = item.model_copy(
                         update={
                             "funding": events,
-                            "funding_coverage": coverage,
+                            "funding_coverage": tuple(
+                                sorted(coverage, key=lambda c: (c.start, c.instrument))
+                            ),
                             "lineage": item.lineage.model_copy(
                                 update={
                                     "funding_artifact_id": payments.artifact_id,

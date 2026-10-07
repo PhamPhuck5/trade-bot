@@ -1058,3 +1058,42 @@ def test_payment_spans_clipped_to_each_fold_without_cross_fold_events(tmp_path, 
     assert len(prepared[0].funding) == 1 and not prepared[1].funding
     assert prepared[0].funding_coverage[0].end == first.fold.validation_end
     assert prepared[1].funding_coverage[0].start == second.fold.validation_start
+
+
+def test_clipped_multi_instrument_coverage_is_resorted(tmp_path, monkeypatch):
+    import json
+
+    import pyarrow.parquet as pq
+
+    from predict_engine.simulation.replay_source import load_funding_artifact, prepare_replay
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case(coverage=False)
+    inputs = inputs.model_copy(update={"universe": ("BTC", "ETH")})
+    config = policy.config.model_copy(update={"universe": inputs.universe})
+    root, reseal = payment_publication(tmp_path, inputs)
+    start = inputs.fold.validation_start
+    value = json.loads((root / "manifest.json").read_bytes())
+    value["start"] = (start - timedelta(minutes=10)).isoformat()
+    (root / "manifest.json").write_text(json.dumps(value))
+    table = pq.read_table(root / "coverage.parquet")
+    btc = table.to_pylist()[0]
+    btc["start"] = start - timedelta(minutes=5)
+    eth = {**btc, "instrument": "ETH", "start": start - timedelta(minutes=10), "event_count": 0}
+    pq.write_table(pa.Table.from_pylist([eth, btc], schema=table.schema), root / "coverage.parquet")
+    reseal()
+    handoff = funding_handoff(inputs)
+    checked = load_funding_artifact(root, handoff, config)
+    assert [c.instrument for c in checked.coverage] == ["ETH", "BTC"]
+    assert all(c.complete for c in checked.coverage)
+    assert len(checked.events) == 1 and checked.events[0].instrument == "BTC"
+    monkeypatch.setattr(
+        "predict_engine.simulation.replay_source._prepare_replay", lambda *_: (inputs,)
+    )
+    prepared = prepare_replay(handoff, config, funding_artifact=root)[0]
+    assert [(c.start, c.instrument) for c in prepared.funding_coverage] == [
+        (start, "BTC"),
+        (start, "ETH"),
+    ]
+    assert all(c.complete for c in prepared.funding_coverage)
+    assert prepared.funding == checked.events
