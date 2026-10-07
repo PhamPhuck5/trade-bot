@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from math import isfinite
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, StrictInt, field_validator, model_validator
@@ -120,6 +121,12 @@ class ExecutionBar(FrozenModel):
     available_time: UtcDateTime
     vwap: float | None = None
     duration_minutes: Literal[1] = 1
+
+    @field_validator("vwap")
+    @classmethod
+    def unavailable_nonfinite_price(cls, value: float | None) -> float | None:
+        """Canonicalize missing execution evidence; preserve structural price guards."""
+        return value if value is None or isfinite(value) else None
 
 
 class FundingEvent(FrozenModel):
