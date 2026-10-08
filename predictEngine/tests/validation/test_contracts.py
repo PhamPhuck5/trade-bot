@@ -141,3 +141,17 @@ def test_anomaly_hold_keeps_native_evidence_separate():
     prediction = fixture_prediction(signal_status="ANOMALY_GATE_BLOCKED", anomaly_state="UNSAFE")
     assert prediction.raw_probabilities is not None
     assert prediction.prediction_status == "AVAILABLE"
+
+
+@pytest.mark.parametrize(
+    "enabled,deferred",
+    [
+        (("RiskPersistence",), ("RiskPersistence",)),
+        (("candidate",), ("RiskPersistence", "candidate")),
+    ],
+)
+def test_frozen_comparators_reject_enabled_deferred_conflicts(enabled, deferred):
+    from predict_engine.validation.contracts import FrozenComparatorSet
+
+    with pytest.raises(ValidationError):
+        FrozenComparatorSet(comparators=(), enabled=enabled, deferred=deferred)

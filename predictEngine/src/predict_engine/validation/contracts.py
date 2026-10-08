@@ -200,6 +200,15 @@ class FrozenComparatorSet(FrozenModel):
         return value
 
 
+    @model_validator(mode="after")
+    def deferred_only(self) -> Self:
+        if "RiskPersistence" in self.enabled:
+            raise ValueError("risk_persistence_must_remain_deferred")
+        if set(self.enabled).intersection(self.deferred):
+            raise ValueError("enabled_deferred_comparators_overlap")
+        return self
+
+
 class EvaluationRequest(FrozenModel):
     dataset: ArtifactRef
     fold_manifest: ArtifactRef
