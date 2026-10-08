@@ -22,6 +22,11 @@ comparators, Phase 5.5 strategy policies, OOS boundary, metrics, slices, stress 
 trước unlock. OOS được consume một lần; exact replay của cùng manifest được phép nhưng mọi thay đổi
 tạo evaluation generation mới và consumed period không còn là locked evidence cho generation đó.
 
+**Phase-3.6 r2 amendment (2026-10-04):** full V1 evaluates a paired processing/model
+system, not just a primary estimator plus optional fallback. See
+[dual-pipeline design](../research/phase-03-6-model-input-contracts/dual-pipeline-design.md).
+Partial research validation remains reportable without falsely completing the paired objective.
+
 ## 1. Mục tiêu
 
 - Chứng minh predictive lift ngoài mẫu so với frozen Phase 4 reference baselines.
@@ -179,6 +184,10 @@ Manifest chứa ít nhất:
 - one selected candidate `HorizonPredictionBundle` per evaluated horizon;
 - frozen primary/fallback `ModelInputContract` IDs/checksums và generated-interface references;
 - frozen primary/fallback reference-baseline artifacts;
+- frozen primary/fallback processing manifests/transforms/calibration and intended mandatory
+  material-gap/bounded-delay classes, each with support gates before OOS unlock;
+- explicit enabled/deferred comparator set inherited from Phase 4; current RiskPersistence
+  stays deferred without a valid implemented mapping, never silently mapped to vol_h;
 - frozen strategy policy and simulator/accounting versions;
 - execution proxy/cost/funding assumptions;
 - required predictive/trading metrics;
@@ -390,14 +399,18 @@ a new design/candidate.
 
 | Primary result | Fallback result | Phase 6 status |
 |---|---|---|
-| pass | all supported conditions pass | `OOS_VALIDATED_CANDIDATE` |
+| pass | all supported conditions and intended mandatory classes pass, adequate support | `OOS_VALIDATED_CANDIDATE` |
 | pass | fail or inconclusive | `PRIMARY_ONLY_VALIDATED` |
 | fail | pass | `HORIZON_BUNDLE_REJECTED` |
 | fail | fail | `HORIZON_BUNDLE_REJECTED` |
 
-`PRIMARY_ONLY_VALIDATED` means Phase 7 may use primary whenever primary contract passes nhưng phải
-trả `NO_PREDICTION` khi primary contract fail; nó không được selectively preserve post-OOS
-condition winners từ cùng bundle generation.
+`PRIMARY_ONLY_VALIDATED` is partial validation, **not full V1 acceptance**. Phase 7 may
+use it only for explicitly restricted primary-only diagnostics/research mode when primary
+contract passes; degradation returns NO_PREDICTION. It cannot selectively preserve
+post-OOS condition winners, claim gap/stale support or satisfy paired deployment readiness.
+An absent/empty fallback support set or missing required class cannot vacuously pass.
+Every predeclared mandatory class needs adequate evidence; insufficient OOS evidence is
+inconclusive. Scope changes require a new reviewed generation and new independent evidence.
 
 ## 12. Stress-test matrix
 
@@ -480,6 +493,8 @@ For each horizon, primary must satisfy all configured conditions:
 Fallback additionally requires:
 
 - all Phase 5 supported conditions pass or none are silently hidden;
+- all intended mandatory operating classes are supported and meet predeclared support/gates;
+  partial-window and bounded-delay evidence are separate even under a shared condition ID;
 - dedicated fallback meets configured aggregate natural-gap evidence;
 - no supported condition crosses catastrophic-loss/calibration threshold;
 - simulated-gap stress degradation stays within configured limits;
@@ -635,6 +650,8 @@ Phase 6 hands Phase 7:
 - frozen primary/fallback `ModelInputContract` artifacts, generated interfaces và model-relative
   assessment semantics;
 - frozen model/policy/simulator references;
+- role-specific processing manifests, fitted-state/calibration compatibility and full-pair
+  versus partial-validation completion classification;
 - failure/no-prediction semantics;
 - resource/replay evidence and immutable reports.
 
@@ -669,7 +686,8 @@ choices but not locked-OOS validation status and must pass shadow/paper gates.
 - Natural/simulated scenarios remain separate; simulated stress only masks observations thật and
   never edits or synthesizes market values/labels/outcomes.
 - All declared fallback conditions must pass for full fallback validation; otherwise primary-only or
-  rejection follows the status matrix.
+  rejection follows the status matrix. Full V1 also requires every frozen intended mandatory
+  operating class; primary-only is a partial result, not this paired objective's acceptance.
 - Primary/model/artifact/schema failures fail closed and never route fallback.
 - Reports expose failed/inconclusive gates, research cost assumptions and absence of live fill
   evidence.
