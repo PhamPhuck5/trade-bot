@@ -233,8 +233,12 @@ The 2026-10-08 real run published an immutable `DIAGNOSTIC_PARTIAL` artifact wit
 policy or Phase6 eligibility. Upstream rejection, missing payment evidence and support failures
 remain explicit. Independent actual accounting/source verification passed at verifier `cbb3655`;
 canonical producer `b2f33da` role summaries retain older continuity semantics. Baseline controller
-gates passed (560 tests, full Ruff/mypy/offline build); final flat-role expiry correction passed
-208 covering tests and scoped Ruff/mypy. Fresh controller gates and scoped re-review remain pending.
+gates passed (560 tests); fixed code `5b2f0a868e6e5e5864a239ac3349975c027f2848` then passed
+564 full-suite tests in 373.26 seconds, full Ruff, mypy (89 files) and offline build.
+The later closing commit changes documentation only. The correction addresses review issue I1;
+the final scoped verdict and durable supplemental audit are recorded under
+`D:/AIproject/predict-engine/simulations/.operations/phase055-20261007/closure-20261008/`
+(review record: `final-fix-re-review.md`).
 Deferred Minor limits are extreme finite arithmetic overflow and omitted prefix/wholly unsupported
 gap-summary spans; see the report for their scope.
 See [acceptance evidence](docs/acceptance/2026-10-07-phase-05-5-strategy-simulation.md) and
