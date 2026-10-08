@@ -8,13 +8,14 @@ import math
 import time
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
 import psutil
 import pyarrow.parquet as pq
 
-from predict_engine.simulation.artifacts import load_policy_artifact
+from predict_engine.simulation.artifacts import canonical, load_policy_artifact
 from predict_engine.simulation.contracts import (
     DevelopmentFold,
     InputLineage,
@@ -79,6 +80,15 @@ def interval_covered(item: ReplayInputs, instrument: str, start: datetime, end: 
     return cursor >= end
 
 
+def omission_fingerprint(threshold: float, row: LedgerRow) -> bytes:
+    # LedgerRow equality treats signed zeros as equal; UTC fields are normalized by its schema.
+    values = {
+        key: 0.0 if isinstance(value, float) and value == 0 else value
+        for key, value in row.model_dump(mode="json").items()
+    }
+    return sha256(canonical({"threshold": threshold, **values})).digest()
+
+
 def verify_artifact(root: Path, inputs: tuple[ReplayInputs, ...] = ()) -> dict[str, Any]:
     """Verify arithmetic; supplied sources additionally prove identities and missing economics.
 
@@ -115,7 +125,8 @@ def verify_artifact(root: Path, inputs: tuple[ReplayInputs, ...] = ()) -> dict[s
             {start + n * minute for n in range(int((end - start) / minute) + 1)}
             | {e.event_time for e in item.funding}
         )
-    omissions: dict[tuple[Any, ...], list[LedgerRow]] = defaultdict(list)
+    omissions: set[bytes] = set()
+    valuation_omission_groups: set[tuple[Any, ...]] = set()
     if inputs:
         with (root / "omissions.jsonl").open(encoding="utf-8") as stream:
             for line in stream:
@@ -123,15 +134,11 @@ def verify_artifact(root: Path, inputs: tuple[ReplayInputs, ...] = ()) -> dict[s
                 omission = LedgerRow.model_validate(
                     {k: v for k, v in raw.items() if k != "threshold"}
                 )
-                key = (
-                    raw["threshold"],
-                    omission.path_id,
-                    omission.fold_id,
-                    omission.instrument,
-                    omission.event_time,
-                    omission.cause,
-                )
-                omissions[key].append(omission)
+                omissions.add(omission_fingerprint(raw["threshold"], omission))
+                if "valuation" in omission.evidence_context:
+                    valuation_omission_groups.add(
+                        (raw["threshold"], omission.path_id, omission.fold_id)
+                    )
     positions: dict[tuple[Any, ...], float] = {}
     previous_time: dict[tuple[Any, ...], Any] = {}
     operation_index: dict[tuple[Any, ...], int] = defaultdict(lambda: 1)
@@ -146,13 +153,12 @@ def verify_artifact(root: Path, inputs: tuple[ReplayInputs, ...] = ()) -> dict[s
         time = row["event_time"]
         unknown_at[group] = min(unknown_at.get(group, time), time)
         unknown_kinds[group].add(reason)
-        key = (*group, row["instrument"], time, row["cause"])
         typed = LedgerRow.model_validate({k: v for k, v in row.items() if k != "threshold"})
         if (
             row["economic_complete"]
             or reason not in row["reasons"]
             or context not in row["evidence_context"]
-            or typed not in omissions.get(key, ())
+            or omission_fingerprint(row["threshold"], typed) not in omissions
         ):
             raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
 
@@ -326,12 +332,7 @@ def verify_artifact(root: Path, inputs: tuple[ReplayInputs, ...] = ()) -> dict[s
                 and row["funding_pnl"] is not None
                 or "EXECUTION_PRICE_MISSING" in unknown_kinds[group]
                 and row["market_pnl"] is not None
-                and any(
-                    "valuation" in o.evidence_context
-                    for k, values in omissions.items()
-                    if k[:3] == group
-                    for o in values
-                )
+                and group in valuation_omission_groups
             ):
                 raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
             if any(row["reason_counts"].get(reason, 0) <= 0 for reason in unknown_kinds[group]):

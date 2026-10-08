@@ -1097,3 +1097,100 @@ def test_clipped_multi_instrument_coverage_is_resorted(tmp_path, monkeypatch):
     ]
     assert all(c.complete for c in prepared.funding_coverage)
     assert prepared.funding == checked.events
+
+
+def test_independent_verifier_bounds_retained_typed_omission_objects(tmp_path, monkeypatch):
+    import weakref
+
+    from predict_engine.simulation.ledger import LedgerRow
+    from predict_engine.simulation.runner import run_simulation
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case(
+        scores=tuple((m, 0.3, "PASS") for m in range(80)),
+        prices=(100.0,) * 80,
+        coverage=False,
+    )
+    artifact = run_simulation((inputs,), policy.config, tmp_path, {})
+    verifier = verifier_module()
+    retained = weakref.WeakSet()
+
+    class RetentionBudget:
+        @staticmethod
+        def model_validate(value):
+            actual = LedgerRow.model_validate(value)
+            retained.add(actual)
+            if len(retained) > 32:
+                raise MemoryError("independent verifier retained too many full omission objects")
+            return actual
+
+    # Bound full Pydantic object retention while preserving real typed rows and accounting.
+    monkeypatch.setattr(verifier, "LedgerRow", RetentionBudget)
+    result = verifier.verify_artifact(artifact, (inputs,))
+    assert result["source_prices_verified"] and result["source_economics_verified"]
+
+
+@pytest.mark.parametrize("defaults", ["explicit", "omitted_zero"])
+def test_compact_omission_evidence_preserves_signed_zero_and_utc_equivalence(
+    tmp_path, monkeypatch, defaults
+):
+    import json
+    from datetime import timezone
+
+    from predict_engine.simulation.artifacts import load_policy_artifact
+    from predict_engine.simulation.runner import run_simulation
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case(coverage=False)
+    artifact = run_simulation((inputs,), policy.config, tmp_path, {})
+    manifest = load_policy_artifact(artifact)
+    verifier = verifier_module()
+    monkeypatch.setattr(verifier, "load_policy_artifact", lambda _: manifest)
+    changed = []
+    for line in (artifact / "omissions.jsonl").read_text().splitlines():
+        value = json.loads(line)
+        if defaults == "omitted_zero":
+            for name in ("turnover", "cost", "market_pnl", "funding_pnl", "net_pnl"):
+                if value[name] == 0:
+                    value.pop(name)
+        for name, number in value.items():
+            if isinstance(number, float) and number == 0:
+                value[name] = -0.0
+        for name in ("event_time", "expiry", "affected_start", "affected_end"):
+            if value[name] is not None:
+                value[name] = (
+                    datetime.fromisoformat(value[name])
+                    .astimezone(timezone(timedelta(hours=7)))
+                    .isoformat()
+                )
+        changed.append(json.dumps(value))
+    (artifact / "omissions.jsonl").write_text("\n".join(changed) + "\n")
+    assert verifier.verify_artifact(artifact, (inputs,))["source_economics_verified"]
+
+
+@pytest.mark.parametrize("damage", ["threshold", "context", "numeric"])
+def test_compact_omission_evidence_still_binds_entire_required_row(tmp_path, monkeypatch, damage):
+    import json
+
+    from predict_engine.simulation.artifacts import load_policy_artifact
+    from predict_engine.simulation.runner import run_simulation
+    from tests.unit.simulation.test_simulator import case
+
+    inputs, policy = case(coverage=False)
+    artifact = run_simulation((inputs,), policy.config, tmp_path, {})
+    manifest = load_policy_artifact(artifact)
+    verifier = verifier_module()
+    monkeypatch.setattr(verifier, "load_policy_artifact", lambda _: manifest)
+    changed = []
+    for line in (artifact / "omissions.jsonl").read_text().splitlines():
+        value = json.loads(line)
+        if damage == "threshold":
+            value["threshold"] = 0.5
+        elif damage == "context":
+            value["evidence_context"] = []
+        else:
+            value["market_pnl"] += 0.01
+        changed.append(json.dumps(value))
+    (artifact / "omissions.jsonl").write_text("\n".join(changed) + "\n")
+    with pytest.raises(SimulationError, match="ACCOUNTING_RECONCILIATION_FAILED"):
+        verifier.verify_artifact(artifact, (inputs,))
