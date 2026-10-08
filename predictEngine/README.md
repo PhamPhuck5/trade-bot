@@ -231,6 +231,6 @@ expanding train 365 ngày, validation 30 ngày, step 90 ngày và purge/gap/emba
 stages. The frozen h5/BTCUSDT config is `config/phase055_2026_v1.json`; OOS remains sealed.
 The 2026-10-08 real run published an immutable `DIAGNOSTIC_PARTIAL` artifact with no selected
 policy or Phase6 eligibility. Upstream rejection, missing payment evidence and support failures
-remain explicit. Independent actual accounting verification and controller final gates are pending.
+remain explicit. Independent actual accounting/source verification passed; controller final gates remain pending.
 See [acceptance evidence](docs/acceptance/2026-10-07-phase-05-5-strategy-simulation.md) and
 [operator report](docs/reports/phase-05-5-report.md) for receipts, limits and verification scope.
