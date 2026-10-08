@@ -1,0 +1,26 @@
+{
+  "gates": {
+    "version": "phase06_2026_v1", "min_calendar_days": 20,
+    "min_paired_examples": 100, "min_executed_trades": 10, "min_slice_examples": 100,
+    "min_predictive_lift": 0.01, "min_net_delta": 0,
+    "max_drawdown": 0.20, "max_turnover": 10000, "max_worst_slice_degradation": 0.20,
+    "max_calibration_degradation": 0.05, "replay_tolerance": 1e-10,
+    "max_stress_degradation": 0.50, "bootstrap_confidence": 0.95,
+    "bootstrap_block_days": 5, "bootstrap_replicates": 200, "bootstrap_seed": 42,
+    "annualization_days": 365
+  },
+  "slices": {
+    "version": "phase06_2026_v1",
+    "dimensions": ["horizon", "instrument", "role", "contract", "condition", "class", "period", "market_bucket", "quality_tier", "gap_profile", "variant_kind"],
+    "mandatory_classes": ["bounded_delay", "partial_window"],
+    "periods": [], "market_buckets": []
+  },
+  "stress": {
+    "version": "phase06_2026_v1", "family_raw_kinds": {}, "scenarios": [],
+    "burst_base_minutes": [1, 5, 15, 60], "burst_max_horizon_multiplier": 2,
+    "cost_multipliers": [0, 1, 1.5, 2], "delay_minutes": [0, 1, 2],
+    "funding_modes": ["present", "required_missing"],
+    "failure_codes": ["MODEL_FAILURE", "ARTIFACT_FAILURE", "SCHEMA_FAILURE", "FUSION_UNAVAILABLE", "UNSUPPORTED_CONDITION", "ANOMALY_GATE_BLOCKED", "EXECUTION_PRICE_MISSING", "FUNDING_DATA_UNAVAILABLE"],
+    "require_raw_snapshot": true
+  }
+}
