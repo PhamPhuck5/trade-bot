@@ -193,8 +193,12 @@ def test_coverage_and_mandatory_condition_failures_persist():
     assert "INSUFFICIENT_CONDITION_SUPPORT" in metric.failures
 
 
-def test_unchanged_flat_valid_signals_retain_role_evidence():
-    inputs, policy = case(scores=((0, 0.0, "PASS"), (1, 0.0, "PASS"), (2, 0.0, "PASS")))
+@pytest.mark.parametrize("delay", [0, 1])
+def test_unchanged_flat_valid_signals_retain_role_evidence(delay):
+    inputs, policy = case(
+        scores=((0, 0.0, "PASS"), (1, 0.0, "PASS"), (2, 0.0, "PASS")),
+        delay=delay,
+    )
     packets = list(inputs.predictions)
     packets[1] = packets[1].model_copy(update={"role": "fallback"})
     inputs = inputs.model_copy(update={"predictions": tuple(packets)})
@@ -205,6 +209,7 @@ def test_unchanged_flat_valid_signals_retain_role_evidence():
         ("fallback", "primary"),
     ]
     assert fold["turnover"] == 0
+    assert fold["role_duration_seconds"] == {"primary": 120.0, "fallback": 60.0}
 
 
 def test_metric_boundary_rejects_sealed_rows():
@@ -298,4 +303,36 @@ def test_expired_role_gap_does_not_credit_live_transition():
     )
     metric = candidate_metrics((fold,), policy)
     assert not metric.paired_support
+    assert "INSUFFICIENT_ROLE_TRANSITIONS" in metric.failures
+
+
+@pytest.mark.parametrize("delay", [0, 1])
+def test_flat_signal_support_expires_before_later_role(delay):
+    inputs, policy = case(
+        scores=((0, 0.0, "PASS"), (2, 0.3, "PASS"), (3, 0.3, "PASS")),
+        prices=(100.0,) * 7,
+        delay=delay,
+    )
+    packets = list(inputs.predictions)
+    packets[1] = packets[1].model_copy(update={"role": "fallback", "condition": ("gap",)})
+    inputs = inputs.model_copy(update={"predictions": tuple(packets)})
+    policy = PolicyConfig(
+        config=permissive(policy).model_copy(update={"require_role_transitions": True}),
+        threshold=0.2,
+    )
+    replay = simulate(inputs, policy)
+    flat = next(r for r in replay.ledger if r.cause == "SIGNAL")
+    assert flat.q_after == 0
+    assert flat.expiry is None
+    fold = fold_metrics(inputs, replay, policy)
+    assert fold["role_duration_seconds"] == {"primary": 120.0, "fallback": 60.0}
+    assert [(t["from"], t["to"]) for t in fold["role_transitions"]] == [("fallback", "primary")]
+    assert fold["gaps"][0] == {
+        "instrument": "BTC",
+        "start": f"2026-01-02T00:0{2 + delay}:00+00:00",
+        "end": f"2026-01-02T00:0{3 + delay}:00+00:00",
+    }
+    metric = candidate_metrics((fold,), policy)
+    assert not metric.paired_support
+    assert not metric.supported
     assert "INSUFFICIENT_ROLE_TRANSITIONS" in metric.failures

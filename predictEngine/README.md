@@ -225,12 +225,17 @@ artifact này để nghiên cứu/freeze contract và áp dụng defaults: locke
 expanding train 365 ngày, validation 30 ngày, step 90 ngày và purge/gap/embargo tối thiểu 61 phút.
 
 
-## Phase 5.5 ? development strategy simulation
+## Phase 5.5: development strategy simulation
 
 `predict-engine-simulate` exposes checked local `preflight`, `run` and deterministic `replay`
 stages. The frozen h5/BTCUSDT config is `config/phase055_2026_v1.json`; OOS remains sealed.
 The 2026-10-08 real run published an immutable `DIAGNOSTIC_PARTIAL` artifact with no selected
 policy or Phase6 eligibility. Upstream rejection, missing payment evidence and support failures
-remain explicit. Independent actual accounting/source verification passed; controller final gates remain pending.
+remain explicit. Independent actual accounting/source verification passed at verifier `cbb3655`;
+canonical producer `b2f33da` role summaries retain older continuity semantics. Baseline controller
+gates passed (560 tests, full Ruff/mypy/offline build); final flat-role expiry correction passed
+208 covering tests and scoped Ruff/mypy. Fresh controller gates and scoped re-review remain pending.
+Deferred Minor limits are extreme finite arithmetic overflow and omitted prefix/wholly unsupported
+gap-summary spans; see the report for their scope.
 See [acceptance evidence](docs/acceptance/2026-10-07-phase-05-5-strategy-simulation.md) and
 [operator report](docs/reports/phase-05-5-report.md) for receipts, limits and verification scope.

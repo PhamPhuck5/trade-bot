@@ -210,8 +210,9 @@ def test_loader_checks_omission_structure_and_all_sealed_clocks(tmp_path, field)
         load_policy_artifact(changed)
 
 
-def test_expiry_gap_cannot_certify_phase6_handoff(tmp_path):
-    inputs, policy = case(scores=((0, 0.3, "PASS"), (2, 0.3, "PASS"), (3, 0.3, "PASS")))
+@pytest.mark.parametrize("first_score", [0.0, 0.3])
+def test_expiry_gap_cannot_certify_phase6_handoff(tmp_path, first_score):
+    inputs, policy = case(scores=((0, first_score, "PASS"), (2, 0.3, "PASS"), (3, 0.3, "PASS")))
     packets = list(inputs.predictions)
     packets[1] = packets[1].model_copy(update={"role": "fallback", "condition": ("gap",)})
     refs = {

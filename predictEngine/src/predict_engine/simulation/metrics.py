@@ -120,7 +120,9 @@ def fold_metrics(
         previous_supported_end = None
         for index, packet in enumerate(sequence):
             next_time = sequence[index + 1].event_time if index + 1 < len(sequence) else end
-            supported_end = min(next_time, packet.expiry or end)
+            # Flat SIGNALs have no position expiry, but still have bounded role support.
+            role_expiry = packet.event_time + timedelta(minutes=config.horizon_minutes)
+            supported_end = min(next_time, end, packet.expiry or role_expiry)
             assert packet.role is not None
             role_durations[packet.role] += (supported_end - packet.event_time).total_seconds()
             if supported_end < next_time:
