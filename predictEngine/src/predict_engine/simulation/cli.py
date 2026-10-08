@@ -128,15 +128,10 @@ def main(argv: list[str] | None = None) -> int:
                 stream.write(canonical(receipt))
             receipt["artifact_path"] = str(root)
         else:
-            unavailable = outcome["status"] == "FUSION_UNAVAILABLE"
-            inputs = (
-                ()
-                if unavailable
-                else prepare_replay(handoff, config, funding_artifact=args.funding_artifact)
-            )
+            if outcome["status"] == "FUSION_UNAVAILABLE":
+                raise SimulationError("FUSION_UNAVAILABLE")
+            inputs = prepare_replay(handoff, config, funding_artifact=args.funding_artifact)
             lineage["fold_evidence"] = handoff.evidence
-            if unavailable:
-                lineage.update(source_status="FUSION_UNAVAILABLE", source_reason=outcome["reason"])
             if args.stage == "replay":
                 root = args.artifact
                 manifest = replay_publication(root, inputs, config, source_lineage=lineage)

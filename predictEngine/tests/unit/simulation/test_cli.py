@@ -158,19 +158,36 @@ def test_oos_failure_keeps_exact_code(tmp_path, monkeypatch, capsys):
     assert not (tmp_path / "outputs").exists()
 
 
-def test_unavailable_horizon_persists_outcome_without_fake_predictions(
-    tmp_path, monkeypatch, capsys
+@pytest.mark.parametrize("stage", ["run", "replay"])
+def test_unavailable_horizon_never_fabricates_empty_strategy_artifact(
+    tmp_path, monkeypatch, capsys, stage
 ):
     inputs, policy = case()
     source_double(
-        monkeypatch, inputs, {"status": "FUSION_UNAVAILABLE", "reason": "TASK_PAIR_GATE_NOT_PASSED"}
+        monkeypatch,
+        inputs,
+        {"status": "FUSION_UNAVAILABLE", "reason": "TASK_PAIR_GATE_NOT_PASSED"},
     )
-    assert cli.main(arguments(tmp_path, policy.config)) == 0
+    artifact = tmp_path / "unavailable" if stage == "replay" else None
+    assert cli.main(arguments(tmp_path, policy.config, stage, artifact)) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "FUSION_UNAVAILABLE"
+    assert not (tmp_path / "outputs").exists()
+
+
+def test_unavailable_horizon_preflight_persists_checked_rejection(tmp_path, monkeypatch, capsys):
+    inputs, policy = case()
+    source_double(
+        monkeypatch,
+        inputs,
+        {"status": "FUSION_UNAVAILABLE", "reason": "TASK_PAIR_GATE_NOT_PASSED"},
+    )
+    assert cli.main(arguments(tmp_path, policy.config, "preflight")) == 0
     receipt = json.loads(capsys.readouterr().out)
-    manifest = load_policy_artifact(Path(receipt["artifact_path"]))
-    assert manifest["input_lineage"] == []
-    assert manifest["selected_policy"] is None
-    assert manifest["lineage"]["source_reason"] == "TASK_PAIR_GATE_NOT_PASSED"
+    assert receipt["source_status"] == "FUSION_UNAVAILABLE"
+    persisted = json.loads(Path(receipt["artifact_path"]).read_bytes())
+    assert persisted["source_reason"] == "TASK_PAIR_GATE_NOT_PASSED"
+    assert persisted["status"] == "DIAGNOSTIC_PARTIAL"
+    assert not list((tmp_path / "outputs").glob("*/development_ledger.parquet"))
 
 
 @pytest.mark.parametrize(
