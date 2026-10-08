@@ -130,27 +130,28 @@ class DevelopmentReader:
         table = dataset.to_table(columns=list(required), filter=predicate, use_threads=False)
         seen: set[tuple[str, str]] = set()
         manifest = self.ref.manifest
-        for row in table.select(KEY_COLUMNS).to_pylist():
-            key = row["base_example_id"], row["feature_variant_id"]
-            if key in seen:
-                raise ExperimentError("FOLD_LEAKAGE_DETECTED")
-            seen.add(key)
-            time, horizon = row["decision_time"], row["horizon_minutes"]
-            instrument = f"{row['exchange']}:{row['market_type']}:{row['symbol']}"
-            if (
-                time is None
-                or horizon not in manifest.horizons_minutes
-                or row["label_end_time"] != time + timedelta(minutes=horizon + 1)
-                or time.second != 0
-                or time.microsecond != 0
-                or row["execution_proxy"] != manifest.execution_proxy
-                or row["feature_set_version"] != manifest.feature_set_version
-                or instrument not in manifest.instruments
-            ):
-                raise ExperimentError("DATASET_MANIFEST_MISMATCH")
-            if row["variant_kind"] not in ("original", "natural_gap", "simulated_gap") or (
-                (row["variant_kind"] == "simulated_gap")
-                != (row["missingness_scenario_id"] is not None)
-            ):
-                raise ExperimentError("DATASET_MANIFEST_MISMATCH")
+        for batch in table.select(KEY_COLUMNS).to_batches(max_chunksize=4096):
+            for row in batch.to_pylist():
+                key = row["base_example_id"], row["feature_variant_id"]
+                if key in seen:
+                    raise ExperimentError("FOLD_LEAKAGE_DETECTED")
+                seen.add(key)
+                time, horizon = row["decision_time"], row["horizon_minutes"]
+                instrument = f"{row['exchange']}:{row['market_type']}:{row['symbol']}"
+                if (
+                    time is None
+                    or horizon not in manifest.horizons_minutes
+                    or row["label_end_time"] != time + timedelta(minutes=horizon + 1)
+                    or time.second != 0
+                    or time.microsecond != 0
+                    or row["execution_proxy"] != manifest.execution_proxy
+                    or row["feature_set_version"] != manifest.feature_set_version
+                    or instrument not in manifest.instruments
+                ):
+                    raise ExperimentError("DATASET_MANIFEST_MISMATCH")
+                if row["variant_kind"] not in ("original", "natural_gap", "simulated_gap") or (
+                    (row["variant_kind"] == "simulated_gap")
+                    != (row["missingness_scenario_id"] is not None)
+                ):
+                    raise ExperimentError("DATASET_MANIFEST_MISMATCH")
         return table.select(columns)
