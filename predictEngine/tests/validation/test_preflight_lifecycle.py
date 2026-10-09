@@ -254,6 +254,7 @@ def eligible(tmp_path, monkeypatch):
             contract=c.model_dump(mode="json"),
             generation_id=generation,
             retain=True,
+            params={"learning_rate": 0.1},
         )
         checkpoint = "fit-" + sha256(_json_bytes(fit_request)).hexdigest()
         selection["selected_evidence"] = {"fits": [{"checkpoint": checkpoint}]}
@@ -289,7 +290,7 @@ def eligible(tmp_path, monkeypatch):
                 model_file="model.txt",
                 sha256=file_digest(folder / "model.txt"),
                 best_iteration=1,
-                params={},
+                params={"learning_rate": 0.1},
                 seed=42,
                 training_seconds=0.0,
                 class_order=["down", "flat", "up"],
@@ -746,6 +747,45 @@ def test_resealed_native_metadata_swaps_rejected(eligible, name):
         "BUNDLE_MANIFEST_MISMATCH",
         "MODEL_INPUT_CONTRACT_MISMATCH",
     }
+
+
+@pytest.mark.parametrize("mutation", ["seed", "family", "params"])
+def test_resealed_native_selected_fit_identity_substitution_rejected(eligible, mutation):
+    directory = eligible.bundle / "direction/PRIMARY"
+    path = directory / "native.json"
+    native = json.loads(path.read_bytes())
+    if mutation == "seed":
+        native["seed"] = 999
+    elif mutation == "family":
+        native.update(family="xgboost", model_file="model.ubj")
+        (directory / "model.txt").rename(directory / "model.ubj")
+    else:
+        native["params"] = {"learning_rate": 0.9}
+    put(path, native)
+    horizon_path = eligible.bundle / "horizon.json"
+    horizon = json.loads(horizon_path.read_bytes())
+    horizon["tasks"]["direction"]["PRIMARY"]["checksums"] = {
+        p.name: file_digest(p) for p in directory.iterdir()
+    }
+    put(horizon_path, horizon)
+    publication(eligible.phase05, completed=True)
+    bundle_sha = file_digest(horizon_path)
+    eligible.request = eligible.request.model_copy(
+        update={"candidate_bundles": (
+            eligible.request.candidate_bundles[0].model_copy(update={"sha256": bundle_sha}),
+        )}
+    )
+    rewrite_policy(
+        eligible, lambda value: value["input_lineage"][0].update(bundle_sha256=bundle_sha)
+    )
+    result = preflight(
+        eligible.request, eligible.roots, current_revision=REVISION,
+        environment_checksum=ENV_SHA, revision_clean=True,
+    )
+    assert result.status == "BLOCKED"
+    assert "MODEL_INPUT_CONTRACT_MISMATCH" in {issue.code for issue in result.issues}
+    assert result.checked is None
+    assert result.locked_oos_state == "SEALED/NOT_EVALUATED"
 
 
 def test_freeze_requires_complete_actual_comparator_refs(eligible):

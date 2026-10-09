@@ -241,9 +241,15 @@ def _horizon(
             directory = _contained(root, value["tasks"][task][role]["path"] + "/task.json").parent
             item = _read(directory / "task.json")
             native = _read(directory / "native.json")
+            selected = _read(
+                handoff.checked_path(f"checkpoints/{unit.checkpoint}/request.json")
+            )
             expected_name = {"lightgbm": "model.txt", "xgboost": "model.ubj"}.get(native["family"])
             _require(
                 native["contract"] == unit.contract.model_dump(mode="json")
+                and native["family"] == unit.selection["family"] == selected["family"]
+                and native["seed"] == selected["seed"] == handoff.config.seeds[0]
+                and ("params" not in selected or native["params"] == selected["params"])
                 and native["model_file"] == expected_name
                 and native["best_iteration"] > 0
                 and native["processing"] == "dense_native_nan_identity_v1"
