@@ -19,6 +19,7 @@ from predict_engine.simulation.artifacts import (
     write_policy_artifact,
 )
 from predict_engine.simulation.contracts import (
+    InputLineage,
     PolicyConfig,
     ReplayInputs,
     SimulationConfig,
@@ -60,7 +61,11 @@ def run_simulation(
     keys = [(i.path_id, i.fold.fold_id) for i in ordered]
     if len(keys) != len(set(keys)):
         raise SimulationError("FOLD_MANIFEST_MISMATCH")
+    development_lineages: list[InputLineage] = []
     for item in ordered:
+        if not isinstance(item.lineage, InputLineage):
+            raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
+        development_lineages.append(item.lineage)
         check_policy(item, PolicyConfig(config=config, threshold=config.threshold_grid[0]))
     output_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".replay.", dir=output_root) as scratch:
@@ -147,18 +152,20 @@ def run_simulation(
             for writer in writers.values():
                 writer.close()
         winner = select_policy(tuple(candidates), config)
-        accepted_source = bool(ordered) and all(i.lineage.source_status == "PASS" for i in ordered)
+        accepted_source = bool(ordered) and all(
+            source.source_status == "PASS" for source in development_lineages
+        )
         checked_refs = bool(ordered) and all(
             all(
                 (
-                    i.lineage.primary_bundle_ref,
-                    i.lineage.fallback_bundle_ref,
-                    i.lineage.processing_ref,
-                    i.lineage.calibration_ref,
-                    i.lineage.interface_ref,
+                    source.primary_bundle_ref,
+                    source.fallback_bundle_ref,
+                    source.processing_ref,
+                    source.calibration_ref,
+                    source.interface_ref,
                 )
             )
-            for i in ordered
+            for source in development_lineages
         )
         eligible = winner is not None and winner.paired_support and accepted_source and checked_refs
         reasons = []

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from math import isfinite
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field, StrictInt, field_validator, model_validator
+from pydantic import Field, PrivateAttr, StrictInt, field_validator, model_validator
 
 from predict_engine.data.contracts import FrozenModel, UtcDateTime
 
@@ -179,8 +179,49 @@ class InputLineage(FrozenModel):
         return self
 
 
+class LockedReplayWindow(FrozenModel):
+    kind: Literal["locked_oos"] = "locked_oos"
+    fold_id: str
+    evaluation_id: Sha256
+    start: UtcDateTime
+    end: UtcDateTime
+
+    @property
+    def validation_start(self) -> Any:
+        return self.start
+
+    @property
+    def validation_end(self) -> Any:
+        return self.end
+
+
+class EvaluationLineage(FrozenModel):
+    kind: Literal["locked_oos"] = "locked_oos"
+    evaluation_id: Sha256
+    dataset_id: OpaqueRef
+    dataset_sha256: Sha256
+    receipt_id: Sha256
+    policy_sha256: Sha256
+    oos_status: Literal["CONSUMED"] = "CONSUMED"
+    scenario_id: OpaqueRef | None = None
+    funding_status: Literal[
+        "OBSERVED", "MISSING_REQUIRED", "ABSENT_OPTIONAL", "INTENTIONALLY_SUPPRESSED_REQUIRED"
+    ] = "MISSING_REQUIRED"
+    funding_artifact_id: OpaqueRef | None = None
+    funding_artifact_sha256: Sha256 | None = None
+
+
+class ReplayAuthorization(FrozenModel):
+    """Public identity alone grants no access; a freshly verified private proof is required."""
+
+    _proof: Any = PrivateAttr(default=None)
+    evaluation_id: Sha256
+    receipt_id: Sha256
+
+
 class ReplayInputs(FrozenModel):
-    fold: DevelopmentFold
+    _source_proof: Any = PrivateAttr(default=None)
+    fold: DevelopmentFold | LockedReplayWindow
     horizon_minutes: PositiveInt
     path_id: str
     universe: tuple[OpaqueRef, ...]
@@ -188,4 +229,4 @@ class ReplayInputs(FrozenModel):
     bars: tuple[ExecutionBar, ...] = ()
     funding: tuple[FundingEvent, ...] = ()
     funding_coverage: tuple[FundingCoverage, ...] = ()
-    lineage: InputLineage
+    lineage: InputLineage | EvaluationLineage

@@ -241,9 +241,7 @@ def _horizon(
             directory = _contained(root, value["tasks"][task][role]["path"] + "/task.json").parent
             item = _read(directory / "task.json")
             native = _read(directory / "native.json")
-            selected = _read(
-                handoff.checked_path(f"checkpoints/{unit.checkpoint}/request.json")
-            )
+            selected = _read(handoff.checked_path(f"checkpoints/{unit.checkpoint}/request.json"))
             expected_name = {"lightgbm": "model.txt", "xgboost": "model.ubj"}.get(native["family"])
             _require(
                 native["contract"] == unit.contract.model_dump(mode="json")
@@ -668,6 +666,10 @@ def preflight(
         or not request.stress.family_raw_kinds
     ):
         issue("VALIDATION_GATE_CONFIG_INCOMPLETE")
+    if not {"candidate", "baseline", "direction_only", "return_only"}.issubset(
+        request.enabled_comparators
+    ):
+        issue("COMPARATOR_NOT_FROZEN")
     if not request.comparator_selections:
         issue("COMPARATOR_NOT_FROZEN")
     paths: dict[str, Path] = {}

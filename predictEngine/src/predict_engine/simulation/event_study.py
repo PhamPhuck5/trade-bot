@@ -5,7 +5,13 @@ from datetime import timedelta
 
 from predict_engine.data.contracts import FrozenModel, UtcDateTime
 from predict_engine.simulation.accounting import execution_cost, market_return, require_finite_pnl
-from predict_engine.simulation.contracts import PolicyConfig, ReplayInputs, SimulationError
+from predict_engine.simulation.contracts import (
+    PolicyConfig,
+    ReplayAuthorization,
+    ReplayInputs,
+    SimulationError,
+)
+from predict_engine.simulation.inputs import guard_computed_times
 from predict_engine.simulation.ledger import Finite
 from predict_engine.simulation.policy import target_intent
 from predict_engine.simulation.simulator import check_policy, funding_covered
@@ -57,9 +63,11 @@ class EventStudyResult(FrozenModel):
     net_evaluable: bool
 
 
-def event_study(inputs: ReplayInputs, policy: PolicyConfig) -> EventStudyResult:
+def event_study(
+    inputs: ReplayInputs, policy: PolicyConfig, *, authorization: ReplayAuthorization | None = None
+) -> EventStudyResult:
     """Independent signed event returns; overlapping events never form a capital curve."""
-    check_policy(inputs, policy)
+    check_policy(inputs, policy, authorization=authorization)
     cfg = policy.config
     minute = timedelta(minutes=1)
     bars = {(b.instrument, b.bar_start): b for b in inputs.bars}
@@ -80,8 +88,9 @@ def event_study(inputs: ReplayInputs, policy: PolicyConfig) -> EventStudyResult:
         entry_bar = event.decision_time + timedelta(minutes=cfg.execution_delay_minutes)
         exit_bar = entry_bar + timedelta(minutes=cfg.horizon_minutes)
         entry_time, exit_time = entry_bar + minute, exit_bar + minute
-        if max(entry_time, exit_time) >= inputs.fold.sealed_start:
-            raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
+        within_window = guard_computed_times(
+            inputs, (entry_time, exit_time), authorization=authorization
+        )
         gross = cost = funding = net = None
         if intent is None or intent == 0:
             abstentions += 1
@@ -93,7 +102,8 @@ def event_study(inputs: ReplayInputs, policy: PolicyConfig) -> EventStudyResult:
                 bars.get((event.instrument, exit_bar)),
             )
             if (
-                entry is None
+                not within_window
+                or entry is None
                 or exit_ is None
                 or entry.vwap is None
                 or exit_.vwap is None

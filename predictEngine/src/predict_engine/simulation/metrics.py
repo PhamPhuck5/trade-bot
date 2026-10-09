@@ -8,7 +8,13 @@ from statistics import median
 from typing import Any
 
 from predict_engine.simulation.accounting import require_finite_pnl
-from predict_engine.simulation.contracts import PolicyConfig, ReplayInputs, SimulationError
+from predict_engine.simulation.contracts import (
+    PolicyConfig,
+    ReplayAuthorization,
+    ReplayInputs,
+    SimulationError,
+)
+from predict_engine.simulation.inputs import guard_computed_times
 from predict_engine.simulation.ledger import ReplayResult
 from predict_engine.simulation.simulator import check_policy
 
@@ -41,17 +47,25 @@ def finite_sum(values: list[float]) -> float:
 
 
 def fold_metrics(
-    inputs: ReplayInputs, replay: ReplayResult, policy: PolicyConfig
+    inputs: ReplayInputs,
+    replay: ReplayResult,
+    policy: PolicyConfig,
+    *,
+    authorization: ReplayAuthorization | None = None,
 ) -> dict[str, Any]:
     """Report one reset capital path, with terminal cash assigned to its operating day."""
     config = policy.config
-    check_policy(inputs, policy)
+    check_policy(inputs, policy, authorization=authorization)
     require_finite_pnl(replay.reconciliation_error)
     if abs(replay.reconciliation_error) > config.accounting_atol:
         raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
-    if any(row.event_time >= inputs.fold.sealed_start for row in replay.ledger) or any(
-        row.event_time >= inputs.fold.sealed_start for row in replay.equity
-    ):
+    timestamps = tuple(
+        stamp
+        for row in (*replay.ledger, *replay.omissions)
+        for stamp in (row.event_time, row.expiry, row.affected_start, row.affected_end)
+        if stamp is not None
+    ) + tuple(row.event_time for row in replay.equity)
+    if not guard_computed_times(inputs, timestamps, authorization=authorization):
         raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
     start, end = inputs.fold.validation_start, inputs.fold.validation_end
     daily: dict[str, list[float]] = defaultdict(list)

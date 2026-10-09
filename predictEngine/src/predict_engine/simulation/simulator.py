@@ -7,16 +7,24 @@ from predict_engine.simulation.accounting import execution_cost, market_return, 
 from predict_engine.simulation.contracts import (
     PolicyConfig,
     PredictionEvent,
+    ReplayAuthorization,
     ReplayInputs,
     SimulationError,
 )
-from predict_engine.simulation.inputs import validate_inputs
+from predict_engine.simulation.inputs import (
+    authenticate_replay,
+    guard_computed_times,
+    validate_inputs,
+)
 from predict_engine.simulation.ledger import EquityRow, LedgerRow, ReplayResult
 from predict_engine.simulation.policy import target_intent
 
 
-def check_policy(inputs: ReplayInputs, policy: PolicyConfig) -> None:
-    validate_inputs(inputs)
+def check_policy(
+    inputs: ReplayInputs, policy: PolicyConfig, *, authorization: ReplayAuthorization | None = None
+) -> None:
+    validate_inputs(inputs, authorization=authorization)
+    authenticate_replay(inputs, authorization, policy)
     if (
         inputs.universe != policy.config.universe
         or inputs.horizon_minutes != policy.config.horizon_minutes
@@ -38,13 +46,15 @@ def funding_covered(inputs: ReplayInputs, instrument: str, start: datetime, end:
     return cursor >= end
 
 
-def simulate(inputs: ReplayInputs, policy: PolicyConfig) -> ReplayResult:
+def simulate(
+    inputs: ReplayInputs, policy: PolicyConfig, *, authorization: ReplayAuthorization | None = None
+) -> ReplayResult:
     """Replay canonical bar-end marks, fills, then payments, with fixed weighted exposure."""
-    check_policy(inputs, policy)
+    check_policy(inputs, policy, authorization=authorization)
     cfg = policy.config
     minute = timedelta(minutes=1)
     start, end = inputs.fold.validation_start, inputs.fold.validation_end
-    if end >= inputs.fold.sealed_start:
+    if not guard_computed_times(inputs, (end,), authorization=authorization):
         raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
     weight = 1 / len(inputs.universe)
     bars = {(b.instrument, b.bar_start + minute): b for b in inputs.bars}

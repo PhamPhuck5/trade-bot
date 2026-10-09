@@ -7,7 +7,11 @@ from pydantic import ValidationError
 
 from predict_engine.simulation.contracts import (
     HOLD_STATUSES,
+    DevelopmentFold,
+    EvaluationLineage,
     InputLineage,
+    LockedReplayWindow,
+    ReplayAuthorization,
     ReplayInputs,
     SimulationError,
 )
@@ -22,7 +26,9 @@ def _ordered(keys: list[tuple[datetime, str]]) -> None:
         raise SimulationError("PREDICTION_ORDER_INVALID")
 
 
-def validate_inputs(inputs: ReplayInputs) -> None:
+def validate_inputs(
+    inputs: ReplayInputs, *, authorization: ReplayAuthorization | None = None
+) -> None:
     """Guard artifact timelines before any metric or capital path is calculated.
 
     Empty timelines are valid inputs; support eligibility is evaluated downstream.
@@ -41,19 +47,35 @@ def validate_inputs(inputs: ReplayInputs) -> None:
     timestamps += [
         stamp for coverage in inputs.funding_coverage for stamp in (coverage.start, coverage.end)
     ]
-    if any(stamp >= fold.sealed_start for stamp in timestamps):
-        raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
-    if not (fold.train_end <= fold.validation_start < fold.validation_end <= fold.sealed_start):
-        raise SimulationError("FOLD_MANIFEST_MISMATCH")
-    if any(
-        not _aligned(stamp)
-        for stamp in (fold.train_end, fold.validation_start, fold.validation_end, fold.sealed_start)
-    ):
-        raise SimulationError("FOLD_MANIFEST_MISMATCH")
-    try:
-        InputLineage.model_validate(inputs.lineage.model_dump())
-    except ValidationError as exc:
-        raise SimulationError("BUNDLE_MANIFEST_MISMATCH") from exc
+    if isinstance(fold, LockedReplayWindow):
+        authenticate_replay(inputs, authorization)
+        if not isinstance(inputs.lineage, EvaluationLineage):
+            raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+        if fold.start >= fold.end or not all(_aligned(t) for t in (fold.start, fold.end)):
+            raise SimulationError("FOLD_MANIFEST_MISMATCH")
+        if any(t < fold.start or t > fold.end for t in timestamps):
+            raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
+    else:
+        if not isinstance(inputs.lineage, InputLineage):
+            raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+        if any(stamp >= fold.sealed_start for stamp in timestamps):
+            raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
+        if not (fold.train_end <= fold.validation_start < fold.validation_end <= fold.sealed_start):
+            raise SimulationError("FOLD_MANIFEST_MISMATCH")
+        if any(
+            not _aligned(stamp)
+            for stamp in (
+                fold.train_end,
+                fold.validation_start,
+                fold.validation_end,
+                fold.sealed_start,
+            )
+        ):
+            raise SimulationError("FOLD_MANIFEST_MISMATCH")
+        try:
+            InputLineage.model_validate(inputs.lineage.model_dump())
+        except ValidationError as exc:
+            raise SimulationError("BUNDLE_MANIFEST_MISMATCH") from exc
     if (
         not inputs.universe
         or len(set(inputs.universe)) != len(inputs.universe)
@@ -111,3 +133,39 @@ def validate_inputs(inputs: ReplayInputs) -> None:
             raise SimulationError("FOLD_MANIFEST_MISMATCH")
         if coverage.instrument not in inputs.universe:
             raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+
+
+def authenticate_replay(
+    inputs: ReplayInputs, authorization: ReplayAuthorization | None, policy: object | None = None
+) -> None:
+    if isinstance(inputs.fold, DevelopmentFold):
+        if authorization is not None:
+            raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
+        return
+    # The proof class is implementation-owned, never reconstructed from public payloads.
+    from predict_engine.validation.source import _ReplayProof
+
+    if authorization is None or not isinstance(authorization._proof, _ReplayProof):
+        raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
+    authorization._proof.verify(inputs, policy)
+    if (
+        authorization.evaluation_id != inputs.fold.evaluation_id
+        or not isinstance(inputs.lineage, EvaluationLineage)
+        or authorization.receipt_id != inputs.lineage.receipt_id
+    ):
+        raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
+
+
+def guard_computed_times(
+    inputs: ReplayInputs,
+    times: tuple[datetime, ...],
+    *,
+    authorization: ReplayAuthorization | None = None,
+) -> bool:
+    """Development stays strictly sealed; OOS supports only actual bounded endpoints."""
+    authenticate_replay(inputs, authorization)
+    if isinstance(inputs.fold, DevelopmentFold):
+        if any(t >= inputs.fold.sealed_start for t in times):
+            raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
+        return True
+    return all(inputs.fold.start <= t <= inputs.fold.end for t in times)

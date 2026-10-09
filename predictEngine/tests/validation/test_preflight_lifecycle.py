@@ -127,14 +127,18 @@ def publication(root, completed=False):
         )
 
 
-@pytest.fixture
-def eligible(tmp_path, monkeypatch):
+def make_eligible(
+    tmp_path, monkeypatch, *, dataset_rows=None, fixture_minimum_rows=None, native_root=None
+):
     # Reuse the native Phase 5 metadata fixture, then replace its mocked Phase 4
     # boundary with a real package. No production validator is mocked during checks.
     candidate_root, _, _ = checked_handoff_fixture.__wrapped__(tmp_path, monkeypatch)
     monkeypatch.undo()
     dataset_root = write_dataset(
-        tmp_path / "dataset", [row_at(START), row_at(START + timedelta(days=247))]
+        tmp_path / "dataset",
+        dataset_rows
+        if dataset_rows is not None
+        else [row_at(START), row_at(START + timedelta(days=247))],
     )
     dataset = verify_dataset(dataset_root)
     data = json.loads(Path("config/phase04_2026_short_history_v1.json").read_bytes())
@@ -144,6 +148,10 @@ def eligible(tmp_path, monkeypatch):
     data["folds"].update(
         locked_oos_start=(end - timedelta(days=30)).isoformat(), locked_oos_end=end.isoformat()
     )
+    if fixture_minimum_rows is not None:
+        data["folds"].update(
+            minimum_train_rows=fixture_minimum_rows, minimum_eval_rows=fixture_minimum_rows
+        )
     config = ExperimentConfig.model_validate(data)
     folds = FoldManifest(
         dataset_id=config.dataset_id,
@@ -247,6 +255,11 @@ def eligible(tmp_path, monkeypatch):
         )
         if c.task == "direction":
             selection["calibration"] = calibration
+        native_metadata = (
+            json.loads((native_root / c.task / c.role / "native.json").read_bytes())
+            if native_root is not None
+            else None
+        )
         fit_request = dict(
             seed=42,
             family="lightgbm",
@@ -254,7 +267,9 @@ def eligible(tmp_path, monkeypatch):
             contract=c.model_dump(mode="json"),
             generation_id=generation,
             retain=True,
-            params={"learning_rate": 0.1},
+            params=native_metadata["params"]
+            if native_metadata is not None
+            else {"learning_rate": 0.1},
         )
         checkpoint = "fit-" + sha256(_json_bytes(fit_request)).hexdigest()
         selection["selected_evidence"] = {"fits": [{"checkpoint": checkpoint}]}
@@ -298,10 +313,23 @@ def eligible(tmp_path, monkeypatch):
                 processing="dense_native_nan_identity_v1",
             ),
         )
+        if native_root is not None:
+            for filename in ("model.txt", "native.json"):
+                (folder / filename).write_bytes(
+                    (native_root / c.task / c.role / filename).read_bytes()
+                )
         horizon["tasks"][c.task][c.role]["checksums"] = {
             p.name: file_digest(p) for p in folder.iterdir()
         }
+    if native_root is not None:
+        for role in ("PRIMARY", "FALLBACK"):
+            original = json.loads((native_root / "horizon.json").read_bytes())["anomaly"][role]
+            target = bundle / horizon["anomaly"][role]["path"]
+            target.write_bytes((native_root / original["path"]).read_bytes())
+            horizon["anomaly"][role]["sha256"] = file_digest(target)
     put(bundle / "horizon.json", horizon)
+    if native_root is not None:
+        publication(bundle)
     publication(candidate_root, completed=True)
     roots = {}
 
@@ -546,7 +574,7 @@ def eligible(tmp_path, monkeypatch):
         stress=StressConfig.model_validate(stress),
         raw_snapshot=raw_ref,
         comparator_selections=tuple(selections),
-        enabled_comparators=("candidate", "baseline"),
+        enabled_comparators=("candidate", "baseline", "direction_only", "return_only"),
     )
     comparators = []
     for index, selection in enumerate(selections):
@@ -593,6 +621,11 @@ def eligible(tmp_path, monkeypatch):
         raw=raw_path,
         policy=target,
     )
+
+
+@pytest.fixture
+def eligible(tmp_path, monkeypatch):
+    return make_eligible(tmp_path, monkeypatch)
 
 
 def checked(case):
@@ -771,16 +804,21 @@ def test_resealed_native_selected_fit_identity_substitution_rejected(eligible, m
     publication(eligible.phase05, completed=True)
     bundle_sha = file_digest(horizon_path)
     eligible.request = eligible.request.model_copy(
-        update={"candidate_bundles": (
-            eligible.request.candidate_bundles[0].model_copy(update={"sha256": bundle_sha}),
-        )}
+        update={
+            "candidate_bundles": (
+                eligible.request.candidate_bundles[0].model_copy(update={"sha256": bundle_sha}),
+            )
+        }
     )
     rewrite_policy(
         eligible, lambda value: value["input_lineage"][0].update(bundle_sha256=bundle_sha)
     )
     result = preflight(
-        eligible.request, eligible.roots, current_revision=REVISION,
-        environment_checksum=ENV_SHA, revision_clean=True,
+        eligible.request,
+        eligible.roots,
+        current_revision=REVISION,
+        environment_checksum=ENV_SHA,
+        revision_clean=True,
     )
     assert result.status == "BLOCKED"
     assert "MODEL_INPUT_CONTRACT_MISMATCH" in {issue.code for issue in result.issues}

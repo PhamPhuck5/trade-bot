@@ -372,6 +372,12 @@ class EvaluationPrediction(FrozenModel):
     signal_status: OpaqueRef
     reasons: tuple[OpaqueRef, ...]
     latency_ms: NonNegative | None
+    processing_ref: ArtifactRef | None = None
+    transform_ref: ArtifactRef | None = None
+    interface_ref: ArtifactRef | None = None
+    calibration_ref: ArtifactRef | None = None
+    fusion_ref: ArtifactRef | None = None
+    anomaly_ref: ArtifactRef | None = None
 
     @model_validator(mode="after")
     def no_fabricated_prediction(self) -> Self:
