@@ -5,7 +5,14 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field, StrictInt, ValidationError, field_validator, model_validator
+from pydantic import (
+    Field,
+    PrivateAttr,
+    StrictInt,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from predict_engine.data.contracts import FrozenJsonObject, FrozenModel, UtcDateTime
 from predict_engine.experiments.baselines import BaselineConfig
@@ -120,7 +127,7 @@ class SliceConfig(FrozenModel):
     @field_validator("mandatory_classes")
     @classmethod
     def required_classes(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        if not {"bounded_delay", "partial_window"}.issubset(value):
+        if not {"bounded_delay", "partial_core_window"}.issubset(value):
             raise ValueError("mandatory_operating_classes_missing")
         return value
 
@@ -199,7 +206,6 @@ class FrozenComparatorSet(FrozenModel):
             raise ValueError("risk_persistence_must_remain_deferred")
         return value
 
-
     @model_validator(mode="after")
     def deferred_only(self) -> Self:
         if "RiskPersistence" in self.enabled:
@@ -251,6 +257,7 @@ class HorizonEvidence(FrozenModel):
 
 
 class EvaluationManifest(FrozenModel):
+    _provenance: Any = PrivateAttr(default=None)
     evaluation_id: Sha256
     schema_version: Literal[1]
     request: EvaluationRequest

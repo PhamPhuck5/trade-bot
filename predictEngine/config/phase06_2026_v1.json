@@ -12,7 +12,7 @@
   "slices": {
     "version": "phase06_2026_v1",
     "dimensions": ["horizon", "instrument", "role", "contract", "condition", "class", "period", "market_bucket", "quality_tier", "gap_profile", "variant_kind"],
-    "mandatory_classes": ["bounded_delay", "partial_window"],
+    "mandatory_classes": ["bounded_delay", "partial_core_window"],
     "periods": [], "market_buckets": []
   },
   "stress": {
