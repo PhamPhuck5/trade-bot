@@ -1,5 +1,13 @@
 # predictEngine
 
+## Phase 6 locked-OOS validation
+
+`predict-engine-validate` provides checked local preflight/run/exact-replay, paired native/reference
+metrics, shared accounting, canonical raw stress and immutable 17-file reporting. Current real
+sources are blocked before fit/scan/unlock; OOS remains sealed. Controlled six-native-model fixtures
+exercise first consumption and deterministic replay. See the [operator handoff](docs/reports/phase-06-report.md)
+and [acceptance evidence](docs/acceptance/2026-10-08-phase-06-locked-oos-validation.md).
+
 ## Phase 5 offline GBDT candidates
 
 Current research priority is predictive quality; h5 latency/RAM optimization is secondary.
