@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from bisect import bisect_left, bisect_right
+from collections import defaultdict
 from datetime import datetime, timedelta
 from math import isnan
 from pathlib import Path
@@ -42,9 +43,14 @@ def load_raw_snapshot(
 ) -> tuple[MarketDataBatch, ...]:
     files = _Files(roots)
     envelope = json.loads(files.ref(ref, "manifest.json").read_bytes())
+    from predict_engine.validation.source import _manifest_path
+
+    dataset_id = json.loads(_manifest_path(manifest, manifest.request.dataset).read_bytes())[
+        "dataset_id"
+    ]
     if (
         envelope["snapshot_id"] != ref.artifact_id
-        or envelope["dataset_id"] != manifest.request.dataset.artifact_id
+        or envelope["dataset_id"] != dataset_id
         or envelope["schema_version"] != 1
     ):
         raise EvaluationError("RAW_STRESS_INPUT_UNAVAILABLE")
@@ -246,66 +252,85 @@ def degradation_matrix(
     }
     index = {(_identity(p), p.comparator_id, p.role): p for p in predictions}
     reference_ids = {c.comparator_id for c in manifest.comparators.comparators} | {"baseline"}
+    grouped: dict[tuple[Any, ...], list[EvaluationPrediction]] = defaultdict(list)
+    for p in predictions:
+        if p.role not in {"FALLBACK", "DIAGNOSTIC_PRIMARY"}:
+            continue
+        classes = set(p.condition) & set(manifest.request.slices.mandatory_classes)
+        classes.add(p.material_class)
+        for condition in p.condition:
+            for material in classes:
+                grouped[
+                    p.horizon_minutes, p.path_id, condition, material, p.comparator_id, p.task
+                ].append(p)
+
+    def record_for(
+        horizon: int,
+        path: str,
+        condition: str,
+        material: str,
+        comparator: str,
+        task: str,
+        condition_count: int,
+    ) -> dict[str, Any]:
+        selected = grouped.get((horizon, path, condition, material, comparator, task), [])
+        paired, baseline = [], []
+        for p in selected:
+            peers = [
+                q
+                for c in reference_ids
+                if (q := index.get((_identity(p), c, "FALLBACK"))) is not None
+                and _available(q, manifest)
+            ]
+            if _available(p, manifest) and len(peers) == 1:
+                paired.append(p)
+                baseline.append(peers[0])
+        support = (
+            len(paired) >= manifest.request.gates.min_slice_examples
+            and comparator != "NO_PREDICTION"
+        )
+        scores, refs = (_scores(paired), _scores(baseline)) if support else ({}, {})
+        metric = "log_loss" if task == "direction" else "mae"
+        loss, reference = scores.get(metric), refs.get(metric)
+        degradation = (loss - reference) / reference if reference and loss is not None else None
+        calibration_delta = scores["ece"] - refs["ece"] if support and task == "direction" else None
+        return dict(
+            horizon_minutes=horizon,
+            path_id=path,
+            condition=condition,
+            material_class=material,
+            comparator_id=comparator,
+            task=task,
+            paired_examples=len(paired) if comparator != "NO_PREDICTION" else 0,
+            weighted_support=sum(p.sample_weight for p in paired),
+            equal_condition_weight=1 / condition_count,
+            predictive_loss=loss,
+            degradation=degradation,
+            calibration_degradation=calibration_delta,
+            status="PASS"
+            if support
+            else "ZERO_EXPOSURE"
+            if comparator == "NO_PREDICTION"
+            else "INSUFFICIENT_SLICE_SUPPORT",
+        )
+
     for evidence in manifest.horizon_evidence:
         for path in paths:
             for condition in evidence.supported_conditions:
                 for material in manifest.request.slices.mandatory_classes:
                     for comparator in sorted(comparator_ids):
-                        selected = [
-                            p
-                            for p in predictions
-                            if p.horizon_minutes == evidence.horizon_minutes
-                            and p.path_id == path
-                            and condition in p.condition
-                            and material == p.material_class
-                            and p.comparator_id == comparator
-                            and p.task == "direction"
-                            and p.role in {"FALLBACK", "DIAGNOSTIC_PRIMARY"}
-                        ]
-                        paired = []
-                        baseline = []
-                        for p in selected:
-                            matches = [
-                                index.get((_identity(p), c, "FALLBACK")) for c in reference_ids
-                            ]
-                            peers = [
-                                q for q in matches if q is not None and _available(q, manifest)
-                            ]
-                            if _available(p, manifest) and len(peers) == 1:
-                                paired.append(p)
-                                baseline.append(peers[0])
-                        support = (
-                            len(paired) >= manifest.request.gates.min_slice_examples
-                            and comparator != "NO_PREDICTION"
-                        )
-                        scores, refs = (_scores(paired), _scores(baseline)) if support else ({}, {})
-                        loss, reference = scores.get("log_loss"), refs.get("log_loss")
-                        degradation = (
-                            (loss - reference) / reference
-                            if reference and loss is not None
-                            else None
-                        )
-                        calibration_delta = scores["ece"] - refs["ece"] if support else None
-                        records.append(
-                            dict(
-                                horizon_minutes=evidence.horizon_minutes,
-                                path_id=path,
-                                condition=condition,
-                                material_class=material,
-                                comparator_id=comparator,
-                                paired_examples=len(paired) if comparator != "NO_PREDICTION" else 0,
-                                weighted_support=sum(p.sample_weight for p in paired),
-                                equal_condition_weight=1 / len(evidence.supported_conditions),
-                                predictive_loss=loss,
-                                degradation=degradation,
-                                calibration_degradation=calibration_delta,
-                                status="PASS"
-                                if support
-                                else "ZERO_EXPOSURE"
-                                if comparator == "NO_PREDICTION"
-                                else "INSUFFICIENT_SLICE_SUPPORT",
+                        for task in ("direction", "forward_return", "realized_risk"):
+                            records.append(
+                                record_for(
+                                    evidence.horizon_minutes,
+                                    path,
+                                    condition,
+                                    material,
+                                    comparator,
+                                    task,
+                                    len(evidence.supported_conditions),
+                                )
                             )
-                        )
     return pa.Table.from_pylist(records)
 
 
@@ -389,6 +414,9 @@ def run_stress(
                         inverse_regression=None,
                         evaluated_regression=None,
                         fused_score=None,
+                        interval_lower=None,
+                        interval_upper=None,
+                        uncertainty_method=None,
                         prediction_status="NO_PREDICTION",
                         signal_status="NO_PREDICTION",
                         reasons=(scenario.failure_code or "MODEL_FAILURE",),

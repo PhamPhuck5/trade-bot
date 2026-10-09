@@ -122,6 +122,26 @@ def test_degradation_matrix_keeps_each_class_and_zero_exposure_unscored():
     assert absent["status"] == "INSUFFICIENT_SLICE_SUPPORT"
     zero = [r for r in rows if r["comparator_id"] == "NO_PREDICTION"]
     assert all(r["predictive_loss"] is None for r in zero)
+    regression = tuple(
+        candidate.model_copy(
+            update=dict(
+                task=task,
+                comparator_id=c,
+                raw_probabilities=None,
+                calibrated_probabilities=None,
+                target_direction=None,
+                target_value=0.1,
+                raw_regression=0.11,
+                inverse_regression=0.11,
+                evaluated_regression=0.11,
+            )
+        )
+        for task in ("forward_return", "realized_risk")
+        for c in ("candidate", "baseline")
+    )
+    rows = degradation_matrix((candidate, baseline, *regression), manifest).to_pylist()
+    scored = [r for r in rows if r["comparator_id"] == "candidate" and r["status"] == "PASS"]
+    assert {r["task"] for r in scored} == {"direction", "forward_return", "realized_risk"}
 
 
 def test_rebuilt_raw_rows_run_real_frozen_native_and_references(tmp_path, monkeypatch, real_native):

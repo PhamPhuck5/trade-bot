@@ -378,6 +378,9 @@ class EvaluationPrediction(FrozenModel):
     calibration_ref: ArtifactRef | None = None
     fusion_ref: ArtifactRef | None = None
     anomaly_ref: ArtifactRef | None = None
+    interval_lower: Finite | None = None
+    interval_upper: Finite | None = None
+    uncertainty_method: OpaqueRef | None = None
 
     @model_validator(mode="after")
     def no_fabricated_prediction(self) -> Self:
@@ -388,6 +391,8 @@ class EvaluationPrediction(FrozenModel):
             self.inverse_regression,
             self.evaluated_regression,
             self.fused_score,
+            self.interval_lower,
+            self.interval_upper,
         )
         if (self.role == "UNAVAILABLE" or self.prediction_status == "NO_PREDICTION") and any(
             value is not None for value in values
@@ -396,6 +401,15 @@ class EvaluationPrediction(FrozenModel):
         for probabilities in (self.raw_probabilities, self.calibrated_probabilities):
             if probabilities is not None and abs(sum(probabilities) - 1) > 1e-10:
                 raise ValueError("probabilities_must_sum_to_one")
+        if (self.interval_lower is None) != (self.interval_upper is None) or (
+            self.interval_lower is not None
+            and (
+                self.interval_upper is None
+                or self.interval_lower > self.interval_upper
+                or self.uncertainty_method is None
+            )
+        ):
+            raise ValueError("uncertainty_interval_invalid")
         return self
 
 

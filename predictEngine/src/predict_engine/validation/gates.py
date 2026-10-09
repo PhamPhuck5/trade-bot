@@ -133,40 +133,49 @@ def gate_horizon(
     evidence = [e for e in manifest.horizon_evidence if e.horizon_minutes == horizon_minutes]
     declared = set(evidence[0].supported_conditions) if len(evidence) == 1 else set()
     condition_rows = [r for r in _rows(conditions) if r.get("horizon_minutes") == horizon_minutes]
-    expected = {
-        (condition, material)
-        for condition in declared
-        for material in manifest.request.slices.mandatory_classes
-    }
+    expected = [("condition", condition) for condition in sorted(declared)] + [
+        ("material_class", material) for material in manifest.request.slices.mandatory_classes
+    ]
     check("fallback_declarations", bool(expected), "INSUFFICIENT_SLICE_SUPPORT", fallback=True)
-    for condition, material in sorted(expected):
-        matches = [
-            r
-            for r in condition_rows
-            if r.get("condition") == condition
-            and r.get("material_class") == material
-            and r.get("path_id") == "natural"
-        ]
-        r = matches[0] if len(matches) == 1 else {}
-        support = r.get("paired_examples", 0) >= gates.min_slice_examples
-        check(
-            f"fallback_support:{condition}:{material}",
-            support,
-            "INSUFFICIENT_SLICE_SUPPORT",
-            fallback=True,
-        )
-        degradation, calibration = r.get("degradation"), r.get("calibration_degradation")
-        check(
-            f"fallback_quality:{condition}:{material}",
-            support
-            and r.get("status") == "PASS"
-            and finite(degradation)
-            and finite(calibration)
-            and degradation <= gates.max_worst_slice_degradation
-            and calibration <= gates.max_calibration_degradation,
-            "FALLBACK_GATE_FAILED",
-            fallback=True,
-        )
+    for dimension, value in expected:
+        for task in ("direction", "forward_return", "realized_risk"):
+            matches = [
+                r
+                for r in condition_rows
+                if r.get(dimension) == value
+                and r.get("task") == task
+                and r.get("path_id") == "natural"
+                and r.get("paired_examples", 0) > 0
+            ]
+            support = (
+                bool(matches)
+                and max(r["paired_examples"] for r in matches) >= gates.min_slice_examples
+            )
+            check(
+                f"fallback_support:{dimension}:{value}:{task}",
+                support,
+                "INSUFFICIENT_SLICE_SUPPORT",
+                fallback=True,
+            )
+            quality = support and all(
+                r.get("status") == "PASS"
+                and finite(r.get("degradation"))
+                and r["degradation"] <= gates.max_worst_slice_degradation
+                and (
+                    task != "direction"
+                    or (
+                        finite(r.get("calibration_degradation"))
+                        and r["calibration_degradation"] <= gates.max_calibration_degradation
+                    )
+                )
+                for r in matches
+            )
+            check(
+                f"fallback_quality:{dimension}:{value}:{task}",
+                quality,
+                "FALLBACK_GATE_FAILED",
+                fallback=True,
+            )
     stress_rows = [r for r in _rows(stress) if r.get("horizon_minutes") == horizon_minutes]
     for scenario in manifest.request.stress.scenarios:
         selected = [r for r in stress_rows if r.get("scenario_id") == scenario.scenario_id]

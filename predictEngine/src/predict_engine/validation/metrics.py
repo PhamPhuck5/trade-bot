@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from math import sqrt
+from math import e, isfinite, sqrt
+from statistics import NormalDist
 from typing import Any
 
 import numpy as np
@@ -116,6 +117,7 @@ def _scores(rows: list[EvaluationPrediction], raw: bool = False) -> dict[str, An
         mae=avg(abs(residual)),
         rmse=sqrt(avg(residual**2)),
         bias=avg(residual),
+        median_bias=weighted_quantile(residual, w, 0.5),
         spearman=weighted_correlation(rankdata(y), rankdata(values), w),
         sign_accuracy=avg(np.sign(y) == np.sign(values)),
         residual_q05=weighted_quantile(residual, w, 0.05),
@@ -126,6 +128,24 @@ def _scores(rows: list[EvaluationPrediction], raw: bool = False) -> dict[str, An
     high = y >= weighted_quantile(y, w, 0.9)
     result["tail_mae"] = float(np.average(abs(residual[high]), weights=w[high]))
     result["underprediction_rate"] = avg(values < y)
+    result["overprediction_rate"] = avg(values > y)
+    interval_rows = [
+        i
+        for i, p in enumerate(rows)
+        if p.interval_lower is not None and p.interval_upper is not None
+    ]
+    if len(interval_rows) == len(rows):
+        covered = np.asarray(
+            [
+                p.interval_lower is not None
+                and p.target_value is not None
+                and p.interval_upper is not None
+                and p.interval_lower <= p.target_value <= p.interval_upper
+                for p in rows
+            ]
+        )
+        result["interval_coverage"] = avg(covered)
+        result["interval_status"] = "DESCRIPTIVE_FROZEN"
     # Fixed sign buckets do not introduce OOS-fitted boundaries.
     result["prediction_buckets"] = [
         dict(
@@ -199,6 +219,7 @@ def predictive_metrics(
                 slices[f"{dimension}={value}"] = (
                     [p for p in group if value in p.condition]
                     if dimension == "condition"
+                    or (dimension == "class" and value in manifest.request.slices.mandatory_classes)
                     else [p for p in group if getattr(p, attr) == value]
                 )
         for slice_id, selected in slices.items():
@@ -322,6 +343,14 @@ def economic_metrics(
     mean = float(np.mean(daily)) if daily else None
     complete = result["economic_complete"]
     annual = manifest.request.gates.annualization_days
+    search_count = (
+        manifest.request.candidate_experiment_count * manifest.request.policy_experiment_count
+    )
+    dsr = (
+        deflated_sharpe(tuple(daily), search_count)
+        if complete
+        else dict(value=None, status="INCOMPLETE_ECONOMIC_EVIDENCE")
+    )
     result.update(
         gross_pnl=replay.market_pnl,
         net_pnl=replay.net_pnl,
@@ -337,8 +366,12 @@ def economic_metrics(
         cost_gross_ratio=replay.cost / abs(replay.market_pnl)
         if complete and replay.market_pnl
         else None,
-        deflated_sharpe=None,
-        deflated_sharpe_status="MOMENT_SUPPORT_UNAVAILABLE",
+        fee_cost=None,
+        spread_cost=None,
+        slippage_cost=None,
+        cost_component_status="COMBINED_RESEARCH_COST_ONLY",
+        deflated_sharpe=dsr["value"],
+        deflated_sharpe_status=dsr["status"],
         experiment_count=manifest.request.candidate_experiment_count
         * manifest.request.policy_experiment_count,
     )
@@ -407,4 +440,58 @@ def economic_metrics(
             underwater_start = underwater_start or equity_row.event_time
             duration = max(duration, (equity_row.event_time - underwater_start).total_seconds())
     result["drawdown_duration_seconds"] = duration if complete else None
+    return result
+
+
+def deflated_sharpe(
+    daily: tuple[float, ...], experiment_count: int, *, trial_sharpe_variance: float | None = None
+) -> dict[str, Any]:
+    """Bailey/Lopez de Prado (2014), https://www.davidhbailey.com/dhbpapers/deflated-sharpe.pdf.
+
+    Search variance is distinct from daily return variance. Do not infer it from one
+    selected strategy. With multiple declared trials and absent variance, stay unavailable.
+    Counts represent independent trials; correlated tournament evidence needs its own freeze.
+    """
+    values = np.asarray(daily, dtype=float)
+    result: dict[str, Any] = dict(
+        value=None,
+        status="MOMENT_SUPPORT_UNAVAILABLE",
+        days=len(values),
+        experiment_count=experiment_count,
+        trial_sharpe_variance=trial_sharpe_variance,
+    )
+    if type(experiment_count) is not int or experiment_count < 1 or not np.isfinite(values).all():
+        raise EvaluationError("EVALUATION_MANIFEST_INVALID")
+    if len(values) < 4 or float(values.std()) == 0:
+        return result
+    if experiment_count > 1 and trial_sharpe_variance is None:
+        result["status"] = "TRIAL_SHARPE_VARIANCE_UNAVAILABLE"
+        return result
+    if trial_sharpe_variance is not None and (
+        not isfinite(trial_sharpe_variance) or trial_sharpe_variance < 0
+    ):
+        raise EvaluationError("EVALUATION_MANIFEST_INVALID")
+    normalized = (values - values.mean()) / values.std()
+    skew, kurtosis = float(np.mean(normalized**3)), float(np.mean(normalized**4))
+    sharpe = float(values.mean() / values.std(ddof=1))
+    benchmark = 0.0
+    normal = NormalDist()
+    if experiment_count > 1:
+        gamma = 0.5772156649015329
+        benchmark = sqrt(trial_sharpe_variance or 0.0) * (
+            (1 - gamma) * normal.inv_cdf(1 - 1 / experiment_count)
+            + gamma * normal.inv_cdf(1 - 1 / (experiment_count * e))
+        )
+    variance_term = 1 - skew * sharpe + (kurtosis - 1) * sharpe**2 / 4
+    if variance_term <= 0 or not isfinite(variance_term):
+        return result
+    probability = normal.cdf((sharpe - benchmark) * sqrt(len(values) - 1) / sqrt(variance_term))
+    result.update(
+        value=probability,
+        status="PASS",
+        skewness=skew,
+        kurtosis=kurtosis,
+        daily_sharpe=sharpe,
+        benchmark_daily_sharpe=benchmark,
+    )
     return result

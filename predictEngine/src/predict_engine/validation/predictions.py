@@ -151,6 +151,17 @@ def _record(
 
 
 def _populations(loaded: LoadedHorizon, rows: Any) -> tuple[dict[str, Any], list[tuple[str, ...]]]:
+    # Raw hiding can remove the final price anchor. Such rows have no model-relative
+    # age and must become explicit no-prediction before the assessor's strict age check.
+    valid = [i for i, anchor in enumerate(rows["anchor_time"].to_pylist()) if anchor is not None]
+    if len(valid) != rows.num_rows:
+        if not valid:
+            return {}, [() for _ in range(rows.num_rows)]
+        populations, available_conditions = _populations(loaded, rows.take(valid))
+        conditions: list[tuple[str, ...]] = [() for _ in range(rows.num_rows)]
+        for index, condition in zip(valid, available_conditions, strict=True):
+            conditions[index] = condition
+        return populations, conditions
     assessments = [
         assess_inputs(
             rows, loaded.models[t]["PRIMARY"].contract, loaded.models[t]["FALLBACK"].contract
@@ -284,6 +295,22 @@ def predict_candidate(
                         inverse_regression=raw[task]["inverse_prediction"][i].as_py(),
                         evaluated_regression=raw[task]["evaluated_prediction"][i].as_py(),
                     )
+                    uncertainty = loaded.metadata[task][active].get("uncertainty")
+                    if (
+                        uncertainty
+                        and uncertainty.get("method") == "development_oof_descriptive_v1"
+                    ):
+                        quantiles = uncertainty.get("signed_quantiles", {})
+                        if quantiles.get("0.05") is not None and quantiles.get("0.95") is not None:
+                            center = values["evaluated_regression"]
+                            lower, upper = center - quantiles["0.95"], center - quantiles["0.05"]
+                            if task == "realized_risk":
+                                lower, upper = max(0.0, lower), max(0.0, upper)
+                            values.update(
+                                interval_lower=lower,
+                                interval_upper=upper,
+                                uncertainty_method=uncertainty["method"],
+                            )
                 results.append(
                     _record(
                         row,
@@ -534,6 +561,9 @@ def _paired_rows(
                         inverse_regression=None,
                         evaluated_regression=None,
                         fused_score=None,
+                        interval_lower=None,
+                        interval_upper=None,
+                        uncertainty_method=None,
                         prediction_status="NO_PREDICTION",
                         signal_status="NO_PREDICTION",
                         reasons=(

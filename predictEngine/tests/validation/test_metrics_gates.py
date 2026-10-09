@@ -142,10 +142,24 @@ def test_status_matrix_and_missing_classes_fail_closed(primary, fallback, expect
             status="PASS" if fallback else "FAIL",
             degradation=0.0,
             calibration_degradation=0.0,
+            task=task,
         )
         for c in complete.request.slices.mandatory_classes
+        for task in ("direction", "forward_return", "realized_risk")
     ]
     stress = [dict(horizon_minutes=7, scenario_id="fixture", status="PASS", degradation=0.0)]
+    if primary:
+        assert (
+            gate_horizon(
+                complete,
+                7,
+                predictive,
+                economic,
+                [r for r in conditions if r["task"] == "direction"],
+                stress,
+            )["status"]
+            == "PRIMARY_ONLY_VALIDATED"
+        )
     assert gate_horizon(complete, 7, predictive, economic, conditions, stress)["status"] == expected
 
 
@@ -195,6 +209,50 @@ def test_missing_funding_keeps_all_daily_net_and_ratios_unavailable():
     assert result["net_pnl"] is None
     assert result["sharpe"] is None
     assert result["cost_gross_ratio"] is None
+
+
+def test_multiple_material_classes_each_retain_same_paired_evidence():
+    from predict_engine.validation.metrics import predictive_metrics
+
+    rows = tuple(
+        fixture_prediction(
+            comparator_id=c,
+            role="FALLBACK",
+            condition=("bounded_delay", "partial_core_window"),
+            material_class="multiple",
+        )
+        for c in ("candidate", "baseline")
+    )
+    result = predictive_metrics(rows, fixture_manifest()).to_pylist()
+    slices = {r["slice_id"]: r for r in result if r["comparator_id"] == "candidate"}
+    assert slices["class=bounded_delay"]["paired_examples"] == 1
+    assert slices["class=partial_core_window"]["paired_examples"] == 1
+
+
+def test_deflated_sharpe_requires_moments_and_declared_search_count():
+    from predict_engine.validation.metrics import deflated_sharpe
+
+    assert deflated_sharpe((0.1,), 5)["value"] is None
+    values = tuple((i % 7 - 2) / 100 for i in range(40))
+    one = deflated_sharpe(values, 1)
+    assert deflated_sharpe(values, 20)["value"] is None
+    many = deflated_sharpe(values, 20, trial_sharpe_variance=0.01)
+    assert 0 <= many["value"] <= one["value"] <= 1
+    assert many["experiment_count"] == 20
+
+
+def test_frozen_descriptive_risk_interval_coverage_is_weighted_and_explicit():
+    from predict_engine.validation.metrics import predictive_metrics
+    rows = tuple(fixture_prediction(task="realized_risk", comparator_id=c,
+        target_direction=None, target_value=.1, raw_probabilities=None,
+        calibrated_probabilities=None, raw_regression=.11, inverse_regression=.11,
+        evaluated_regression=.11, interval_lower=.09, interval_upper=.12,
+        uncertainty_method="development_oof_descriptive_v1")
+        for c in ("candidate", "baseline"))
+    result = next(r for r in predictive_metrics(rows, fixture_manifest()).to_pylist()
+        if r["comparator_id"] == "candidate" and r["slice_id"] == "combined")
+    assert result["interval_coverage"] == 1
+    assert result["interval_status"] == "DESCRIPTIVE_FROZEN"
 
 
 def test_economic_metrics_use_active_shared_accounting_and_daily_returns():

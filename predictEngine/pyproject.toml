@@ -29,6 +29,7 @@ predict-engine-prepare-dataset = "predict_engine.cli:main"
 predict-engine-baselines = "predict_engine.experiments.cli:main"
 predict-engine-candidates = "predict_engine.models.cli:main"
 predict-engine-simulate = "predict_engine.simulation.cli:main"
+predict-engine-validate = "predict_engine.validation.cli:main"
 
 [dependency-groups]
 dev = [

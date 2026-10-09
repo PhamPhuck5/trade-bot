@@ -128,7 +128,13 @@ def publication(root, completed=False):
 
 
 def make_eligible(
-    tmp_path, monkeypatch, *, dataset_rows=None, fixture_minimum_rows=None, native_root=None
+    tmp_path,
+    monkeypatch,
+    *,
+    dataset_rows=None,
+    fixture_minimum_rows=None,
+    native_root=None,
+    locked_window_minutes=None,
 ):
     # Reuse the native Phase 5 metadata fixture, then replace its mocked Phase 4
     # boundary with a real package. No production validator is mocked during checks.
@@ -146,7 +152,15 @@ def make_eligible(
     data["contracts"] = [c for c in data["contracts"] if c["horizon_minutes"] == 5]
     end = dataset.manifest.decision_end + timedelta(minutes=1)
     data["folds"].update(
-        locked_oos_start=(end - timedelta(days=30)).isoformat(), locked_oos_end=end.isoformat()
+        locked_oos_start=(
+            end
+            - (
+                timedelta(minutes=locked_window_minutes)
+                if locked_window_minutes is not None
+                else timedelta(days=30)
+            )
+        ).isoformat(),
+        locked_oos_end=end.isoformat(),
     )
     if fixture_minimum_rows is not None:
         data["folds"].update(
