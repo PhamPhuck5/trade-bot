@@ -1,6 +1,6 @@
 # Phase 6 locked-OOS engine acceptance
 
-Execution and continuation: 2026-10-09 (Asia/Saigon). Branch:
+Execution and continuation: 2026-10-09–10 (Asia/Saigon). Branch:
 `feature/predict-engine-phase-06-validation`. Implementation revision:
 `bae182dd685dbd72faa175227284b8d208731951`.
 
@@ -72,5 +72,10 @@ multi-year history.
 
 ## Closing verification
 
-Final full-suite result and independent branch-review verdict are pending the stable closing run.
-No merge or push is authorized by this acceptance record.
+Final code `728b025326f30d5d8db8d20a3a4f6ab0cdee1e2d`: **718 tests PASS** in 1493.80 seconds. Full Ruff, strict mypy (103 files), offline wheel/sdist build and installed CLI pass. Actual wheel preflight from a non-Git directory verifies explicit source-root and environment-lock.
+
+The single fresh whole-branch review found nine Important issues and no Critical. All nine were fixed in one RED→GREEN pass; genuine six-native first/exact-replay verification passed in 890.06 seconds, complete validation/simulation coverage passed 359 tests, active receipt-bound raw/funding cases passed, and final whole-suite verification passed as above. No second reviewer was dispatched, following executing-plans; final fixes are verified by regressions and the green full suite, not by an additional independent approval.
+
+Real preflight was repeated at this clean fixed revision. It still returned BLOCKED, SEALED/NOT_EVALUATED, zero scanner/fit/load/comparator-fit attempts, no registry, and unchanged source/seal/spec SHA. Audit: `D:/AIproject/predict-engine/validation/.operations/phase06-20261010/metadata-check-01/audit.json`. Actual worker affinity `[0]`; peak RSS 329,678,848 bytes; elapsed 233.60 seconds under 3 GiB/1800 seconds. Receipt: `preflight-b5f974033c961eac060f21dcd2ec4f3b7d342b81ecb4daa0991087fa234dfb04`.
+
+Phase 6 engine implementation and controlled verification are complete. Actual locked-OOS validation remains blocked by upstream eligibility/config/raw prerequisites; no profitability or production claim follows. Branch/worktree retained; no merge or push.

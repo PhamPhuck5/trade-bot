@@ -2,6 +2,8 @@
 
 ## Phase 6 locked-OOS validation
 
+Engine/fixture implementation complete on 2026-10-10; 718 full-suite tests PASS, full Ruff/mypy/offline build passed. One whole-branch review and one verified fix pass closed.
+
 `predict-engine-validate` provides checked local preflight/run/exact-replay, paired native/reference
 metrics, shared accounting, canonical raw stress and immutable 17-file reporting. Current real
 sources are blocked before fit/scan/unlock; OOS remains sealed. Controlled six-native-model fixtures
