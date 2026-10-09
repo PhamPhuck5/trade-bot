@@ -320,6 +320,16 @@ def paired_predictions(
     comparators: FrozenComparatorSet,
 ) -> tuple[EvaluationPrediction, ...]:
     rows = read_oos(checked, manifest, receipt, registry)
+    return _paired_rows(checked, manifest, comparators, rows)
+
+
+def _paired_rows(
+    checked: CheckedEvaluation,
+    manifest: EvaluationManifest,
+    comparators: FrozenComparatorSet,
+    rows: Any,
+) -> tuple[EvaluationPrediction, ...]:
+    """Inference on receipt-read rows or canonical raw rebuilt rows, used internally only."""
     if comparators != manifest.comparators:
         raise EvaluationError("COMPARATOR_NOT_FROZEN")
     references = load_comparators(comparators, checked.roots)
@@ -359,9 +369,9 @@ def paired_predictions(
                     )
                 )
             indices = [i for i, row in enumerate(source_rows) if _row_identity(row) in keys]
-            population = subset.take(indices)
             if not indices:
                 continue
+            population = subset.take(indices)
             weights = [keys[_row_identity(r)].sample_weight for r in population.to_pylist()]
             population = population.append_column(
                 "sample_weight", pa.array(weights, type=pa.float64())
