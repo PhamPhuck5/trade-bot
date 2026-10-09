@@ -12,9 +12,9 @@ from predict_engine.simulation.contracts import (
     SimulationError,
 )
 from predict_engine.simulation.inputs import (
+    _AuthenticatedReplay,
+    _validate_inputs,
     authenticate_replay,
-    guard_computed_times,
-    validate_inputs,
 )
 from predict_engine.simulation.ledger import EquityRow, LedgerRow, ReplayResult
 from predict_engine.simulation.policy import target_intent
@@ -23,8 +23,14 @@ from predict_engine.simulation.policy import target_intent
 def check_policy(
     inputs: ReplayInputs, policy: PolicyConfig, *, authorization: ReplayAuthorization | None = None
 ) -> None:
-    validate_inputs(inputs, authorization=authorization)
+    _check_policy(inputs, policy, authorization=authorization)
+
+
+def _check_policy(
+    inputs: ReplayInputs, policy: PolicyConfig, *, authorization: ReplayAuthorization | None = None
+) -> _AuthenticatedReplay:
     authenticate_replay(inputs, authorization, policy)
+    _validate_inputs(inputs)
     if (
         inputs.universe != policy.config.universe
         or inputs.horizon_minutes != policy.config.horizon_minutes
@@ -36,6 +42,7 @@ def check_policy(
         prior = market_types.setdefault(prediction.instrument, prediction.market_type)
         if prior != prediction.market_type:
             raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
+    return _AuthenticatedReplay(inputs)
 
 
 def funding_covered(inputs: ReplayInputs, instrument: str, start: datetime, end: datetime) -> bool:
@@ -50,11 +57,11 @@ def simulate(
     inputs: ReplayInputs, policy: PolicyConfig, *, authorization: ReplayAuthorization | None = None
 ) -> ReplayResult:
     """Replay canonical bar-end marks, fills, then payments, with fixed weighted exposure."""
-    check_policy(inputs, policy, authorization=authorization)
+    invocation = _check_policy(inputs, policy, authorization=authorization)
     cfg = policy.config
     minute = timedelta(minutes=1)
     start, end = inputs.fold.validation_start, inputs.fold.validation_end
-    if not guard_computed_times(inputs, (end,), authorization=authorization):
+    if not invocation.guard((end,)):
         raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
     weight = 1 / len(inputs.universe)
     bars = {(b.instrument, b.bar_start + minute): b for b in inputs.bars}

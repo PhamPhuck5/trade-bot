@@ -421,3 +421,83 @@ def test_verified_real_funding_payment_artifact_is_half_open_and_suppression_rec
     assert suppressed.funding == () and suppressed.funding_coverage == ()
     assert suppressed.lineage.model_dump()["funding_status"] == "INTENTIONALLY_SUPPRESSED_REQUIRED"
     assert suppressed.lineage.model_dump()["scenario_id"] == scenario.scenario_id
+
+
+def test_shared_entry_authenticates_once_independent_of_event_count(tmp_path, monkeypatch):
+    from predict_engine.simulation.event_study import event_study
+    from predict_engine.validation.source import (
+        _ReplayProof,
+        authorized_replay_inputs,
+        frozen_policy,
+        read_oos,
+        replay_authorization,
+    )
+    from tests.experiments.support import START, row_at
+    from tests.validation.support import fixture_prediction
+    from tests.validation.test_preflight_lifecycle import checked, make_eligible
+
+    eligible = make_eligible(
+        tmp_path,
+        monkeypatch,
+        dataset_rows=[
+            row_at(START, feature_variant_id="dev"),
+            *[
+                row_at(START + timedelta(days=247, minutes=i), feature_variant_id=f"oos-{i}")
+                for i in range(3)
+            ],
+        ],
+    )
+    manifest = frozen(eligible)
+    registry = tmp_path / "registry"
+    receipt = claim(manifest, registry)
+    checked_case = checked(eligible)
+    rows = read_oos(checked_case, manifest, receipt, registry).to_pylist()
+    # Source has a bounded controlled observation. Repeated API calls must each authenticate once.
+    predictions = tuple(
+        fixture_prediction(
+            base_example_id=r["base_example_id"],
+            feature_variant_id=r["feature_variant_id"],
+            variant_kind=r["variant_kind"],
+            instrument=r["symbol"],
+            symbol=r["symbol"],
+            exchange=r["exchange"],
+            market_type=r["market_type"],
+            decision_time=r["decision_time"],
+            available_time=r["decision_time"],
+            label_end_time=r["label_end_time"],
+            horizon_minutes=5,
+            target_direction=r["target_direction"],
+            prediction_status="AVAILABLE",
+            signal_status="PASS",
+        )
+        for r in rows
+    )
+    inputs = authorized_replay_inputs(
+        checked_case, manifest, receipt, registry, predictions, path_id="natural", horizon_minutes=5
+    )
+    policy = frozen_policy(manifest, 5)
+    auth = replay_authorization(manifest, receipt, registry, inputs, policy)
+    calls = []
+    original = _ReplayProof.verify
+
+    def spy(self, *args):
+        calls.append(1)
+        return original(self, *args)
+
+    monkeypatch.setattr(_ReplayProof, "verify", spy)
+    from predict_engine.simulation.inputs import guard_computed_times
+    from predict_engine.simulation.metrics import fold_metrics
+    from predict_engine.simulation.simulator import check_policy, simulate
+
+    validate_inputs(inputs, authorization=auth)
+    assert len(calls) == 1
+    check_policy(inputs, policy, authorization=auth)
+    assert len(calls) == 2
+    event_study(inputs, policy, authorization=auth)
+    assert len(calls) == 3
+    replay = simulate(inputs, policy, authorization=auth)
+    assert len(calls) == 4
+    fold_metrics(inputs, replay, policy, authorization=auth)
+    assert len(calls) == 5
+    guard_computed_times(inputs, (inputs.fold.validation_end,), authorization=auth)
+    assert len(calls) == 6

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import isfinite
 
@@ -34,6 +35,11 @@ def validate_inputs(
     Empty timelines are valid inputs; support eligibility is evaluated downstream.
     Sealed access takes priority over other timeline errors.
     """
+    authenticate_replay(inputs, authorization)
+    _validate_inputs(inputs)
+
+
+def _validate_inputs(inputs: ReplayInputs) -> None:
     fold = inputs.fold
     timestamps = [
         stamp
@@ -48,7 +54,6 @@ def validate_inputs(
         stamp for coverage in inputs.funding_coverage for stamp in (coverage.start, coverage.end)
     ]
     if isinstance(fold, LockedReplayWindow):
-        authenticate_replay(inputs, authorization)
         if not isinstance(inputs.lineage, EvaluationLineage):
             raise SimulationError("BUNDLE_MANIFEST_MISMATCH")
         if fold.start >= fold.end or not all(_aligned(t) for t in (fold.start, fold.end)):
@@ -164,8 +169,18 @@ def guard_computed_times(
 ) -> bool:
     """Development stays strictly sealed; OOS supports only actual bounded endpoints."""
     authenticate_replay(inputs, authorization)
-    if isinstance(inputs.fold, DevelopmentFold):
-        if any(t >= inputs.fold.sealed_start for t in times):
-            raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
-        return True
-    return all(inputs.fold.start <= t <= inputs.fold.end for t in times)
+    return _AuthenticatedReplay(inputs).guard(times)
+
+
+@dataclass(frozen=True)
+class _AuthenticatedReplay:
+    """Invocation-local state, issued only after the shared entry authenticates."""
+
+    inputs: ReplayInputs
+
+    def guard(self, times: tuple[datetime, ...]) -> bool:
+        if isinstance(self.inputs.fold, DevelopmentFold):
+            if any(t >= self.inputs.fold.sealed_start for t in times):
+                raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
+            return True
+        return all(self.inputs.fold.start <= t <= self.inputs.fold.end for t in times)

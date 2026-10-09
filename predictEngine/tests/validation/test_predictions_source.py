@@ -214,7 +214,7 @@ def test_missing_declared_strategy_ablation_blocks_before_fit(eligible):
     assert "COMPARATOR_NOT_FROZEN" in {i.code for i in result.issues}
 
 
-def integrated_source(tmp_path, monkeypatch, real_native):
+def integrated_source(tmp_path, monkeypatch, real_native, *, unsupported=False):
     from datetime import timedelta
 
     from tests.experiments.support import START, row_at
@@ -259,6 +259,8 @@ def integrated_source(tmp_path, monkeypatch, real_native):
             if role == "FALLBACK":
                 row.update(c__range_1m=0.8, anchor_time=time - timedelta(seconds=180))
             values.append(row)
+    if unsupported:
+        values[-1]["quality_tier"] = "unavailable"
     return make_eligible(
         tmp_path,
         monkeypatch,
@@ -456,3 +458,57 @@ def test_oos_scanner_strict_duplicate_variant_and_availability_guards(
     receipt = claim(manifest, registry)
     with pytest.raises(ValueError, match=code):
         read_oos(checked_case, manifest, receipt, registry)
+
+
+def test_valid_native_calibration_substitution_rejected_before_inference(real_native, monkeypatch):
+    from copy import deepcopy
+    from dataclasses import replace
+
+    from predict_engine.validation.predictions import predict_candidate
+
+    metadata = deepcopy(real_native.loaded.metadata)
+    metadata["direction"]["PRIMARY"]["calibration"]["temperature"] = 1.0
+    loaded = replace(real_native.loaded, metadata=metadata)
+    monkeypatch.setattr(
+        "predict_engine.models.adapters.predict",
+        lambda *a, **k: pytest.fail("native called before metadata authentication"),
+    )
+    with pytest.raises(ValueError, match="ARTIFACT_CHECKSUM_MISMATCH"):
+        predict_candidate(loaded, real_native.rows, real_native.manifest)
+
+
+def test_paired_unavailable_retains_all_selected_reference_counterparts(
+    tmp_path, monkeypatch, real_native
+):
+    from predict_engine.validation.comparators import freeze_comparators
+    from predict_engine.validation.predictions import paired_predictions
+    from predict_engine.validation.preflight import freeze_manifest
+
+    case = integrated_source(tmp_path, monkeypatch, real_native, unsupported=True)
+    checked_case = checked(case)
+    comparators = freeze_comparators(checked_case, tmp_path / "references")
+    manifest = freeze_manifest(checked_case, comparators)
+    registry = tmp_path / "registry"
+    receipt = claim(manifest, registry)
+    predictions = paired_predictions(checked_case, manifest, receipt, registry, comparators)
+    missing = [p for p in predictions if p.comparator_id == "candidate" and p.role == "UNAVAILABLE"]
+    assert len(missing) == 3
+    for native in missing:
+        expected = [r for r in comparators.comparators if r.selection.task == native.task]
+        counterparts = [
+            p
+            for p in predictions
+            if p.comparator_id in {r.comparator_id for r in expected}
+            and p.base_example_id == native.base_example_id
+            and p.feature_variant_id == native.feature_variant_id
+            and p.task == native.task
+        ]
+        assert len(counterparts) == len(expected)
+        assert all(
+            (p.target_direction, p.target_value, p.sample_weight)
+            == (native.target_direction, native.target_value, native.sample_weight)
+            and p.processing_ref is not None
+            and p.prediction_status == "NO_PREDICTION"
+            and "MISSING_PAIRED_PREDICTION" in p.reasons
+            for p in counterparts
+        )

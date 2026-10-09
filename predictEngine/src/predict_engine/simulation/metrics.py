@@ -14,9 +14,8 @@ from predict_engine.simulation.contracts import (
     ReplayInputs,
     SimulationError,
 )
-from predict_engine.simulation.inputs import guard_computed_times
 from predict_engine.simulation.ledger import ReplayResult
-from predict_engine.simulation.simulator import check_policy
+from predict_engine.simulation.simulator import _check_policy
 
 DAILY_ALLOCATION = "prior_interval_market_actual_time_cash_terminal_last_day_v1"
 AGGREGATION = "median_fold_median_daily_net_constant_notional_v1"
@@ -55,7 +54,7 @@ def fold_metrics(
 ) -> dict[str, Any]:
     """Report one reset capital path, with terminal cash assigned to its operating day."""
     config = policy.config
-    check_policy(inputs, policy, authorization=authorization)
+    invocation = _check_policy(inputs, policy, authorization=authorization)
     require_finite_pnl(replay.reconciliation_error)
     if abs(replay.reconciliation_error) > config.accounting_atol:
         raise SimulationError("ACCOUNTING_RECONCILIATION_FAILED")
@@ -65,7 +64,7 @@ def fold_metrics(
         for stamp in (row.event_time, row.expiry, row.affected_start, row.affected_end)
         if stamp is not None
     ) + tuple(row.event_time for row in replay.equity)
-    if not guard_computed_times(inputs, timestamps, authorization=authorization):
+    if not invocation.guard(timestamps):
         raise SimulationError("LOCKED_OOS_ACCESS_DENIED")
     start, end = inputs.fold.validation_start, inputs.fold.validation_end
     daily: dict[str, list[float]] = defaultdict(list)

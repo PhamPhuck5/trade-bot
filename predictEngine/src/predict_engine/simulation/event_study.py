@@ -11,10 +11,9 @@ from predict_engine.simulation.contracts import (
     ReplayInputs,
     SimulationError,
 )
-from predict_engine.simulation.inputs import guard_computed_times
 from predict_engine.simulation.ledger import Finite
 from predict_engine.simulation.policy import target_intent
-from predict_engine.simulation.simulator import check_policy, funding_covered
+from predict_engine.simulation.simulator import _check_policy, funding_covered
 
 
 class EventStudyRow(FrozenModel):
@@ -67,7 +66,7 @@ def event_study(
     inputs: ReplayInputs, policy: PolicyConfig, *, authorization: ReplayAuthorization | None = None
 ) -> EventStudyResult:
     """Independent signed event returns; overlapping events never form a capital curve."""
-    check_policy(inputs, policy, authorization=authorization)
+    invocation = _check_policy(inputs, policy, authorization=authorization)
     cfg = policy.config
     minute = timedelta(minutes=1)
     bars = {(b.instrument, b.bar_start): b for b in inputs.bars}
@@ -88,9 +87,7 @@ def event_study(
         entry_bar = event.decision_time + timedelta(minutes=cfg.execution_delay_minutes)
         exit_bar = entry_bar + timedelta(minutes=cfg.horizon_minutes)
         entry_time, exit_time = entry_bar + minute, exit_bar + minute
-        within_window = guard_computed_times(
-            inputs, (entry_time, exit_time), authorization=authorization
-        )
+        within_window = invocation.guard((entry_time, exit_time))
         gross = cost = funding = net = None
         if intent is None or intent == 0:
             abstentions += 1
