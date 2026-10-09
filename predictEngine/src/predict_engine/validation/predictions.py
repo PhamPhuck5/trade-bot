@@ -16,6 +16,7 @@ from predict_engine.experiments.contracts import canonical_id
 from predict_engine.experiments.populations import select_population
 from predict_engine.models import adapters, anomaly, calibration, fusion
 from predict_engine.models.bundles import LoadedHorizon, load_horizon, processing_manifest
+from predict_engine.simulation.replay_source import path_identity
 from predict_engine.validation.comparators import load_comparators, predict_comparator
 from predict_engine.validation.contracts import (
     CheckedEvaluation,
@@ -53,7 +54,7 @@ def _row_identity(row: dict[str, Any]) -> tuple[Any, ...]:
         row["symbol"],
         row["decision_time"],
         row["horizon_minutes"],
-        row.get("path_id", "natural"),
+        row.get("path_id") or path_identity(row),
     )
 
 
@@ -116,7 +117,7 @@ def _record(
         horizon_minutes=row["horizon_minutes"],
         task=task,
         comparator_id=comparator_id,
-        path_id=row.get("path_id", "natural"),
+        path_id=row.get("path_id") or path_identity(row),
         role=role,
         contract_id=None,
         condition=condition,

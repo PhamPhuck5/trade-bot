@@ -11,12 +11,20 @@ from predict_engine.simulation.event_study import event_study
 from predict_engine.simulation.simulator import simulate
 from predict_engine.validation.artifacts import (
     load_evaluation,
+    reserve_evaluation_destination,
     table_from_rows,
     write_evaluation,
     write_preflight_receipt,
 )
 from predict_engine.validation.comparators import freeze_comparators
-from predict_engine.validation.contracts import EvaluationError, EvaluationRequest, EvaluationResult
+from predict_engine.validation.contracts import (
+    CheckedEvaluation,
+    EvaluationError,
+    EvaluationManifest,
+    EvaluationRequest,
+    EvaluationResult,
+    LockedOOSReceipt,
+)
 from predict_engine.validation.gates import gate_horizon
 from predict_engine.validation.lifecycle import authorize_replay, check_unconsumed, unlock
 from predict_engine.validation.metrics import block_bootstrap, economic_metrics, predictive_metrics
@@ -69,13 +77,6 @@ def run_evaluation(
         check_unconsumed(checked, registry)  # Before ANY comparator fit.
         comparators = freeze_comparators(checked, output_root / f".comparators-{request_id}")
         manifest = freeze_manifest(checked, comparators)
-        receipt = unlock(
-            manifest,
-            registry,
-            current_revision=current_revision,
-            environment_checksum=environment_checksum,
-            revision_clean=revision_clean,
-        )
         provenance = "FIRST_LOCKED_OOS"
     else:
         original = load_evaluation(replay_artifact)
@@ -95,10 +96,36 @@ def run_evaluation(
         manifest = freeze_manifest(checked, comparators)
         if manifest.model_dump(mode="json") != original.manifest.model_dump(mode="json"):
             raise EvaluationError("LOCKED_OOS_ALREADY_CONSUMED")
-        receipt = authorize_replay(manifest, registry)
-        if receipt != original.receipt:
-            raise EvaluationError("ARTIFACT_CHECKSUM_MISMATCH")
         provenance = "EXACT_REPLAY"
+    with reserve_evaluation_destination(manifest, output_root):
+        if original is None:
+            receipt = unlock(
+                manifest,
+                registry,
+                current_revision=current_revision,
+                environment_checksum=environment_checksum,
+                revision_clean=revision_clean,
+            )
+        else:
+            receipt = authorize_replay(manifest, registry)
+            if receipt != original.receipt:
+                raise EvaluationError("ARTIFACT_CHECKSUM_MISMATCH")
+        return _execute_evaluation(
+            request, checked, manifest, receipt, registry, output_root, original, provenance
+        )
+
+
+def _execute_evaluation(
+    request: EvaluationRequest,
+    checked: CheckedEvaluation,
+    manifest: EvaluationManifest,
+    receipt: LockedOOSReceipt,
+    registry: Path,
+    output_root: Path,
+    original: EvaluationResult | None,
+    provenance: Literal["FIRST_LOCKED_OOS", "EXACT_REPLAY"],
+) -> Path:
+    comparators = manifest.comparators
     predictions = paired_predictions(checked, manifest, receipt, registry, comparators)
     predictive = predictive_metrics(predictions, manifest)
     canonical_rows = read_oos(checked, manifest, receipt, registry)

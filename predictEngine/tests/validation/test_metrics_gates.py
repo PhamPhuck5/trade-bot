@@ -7,6 +7,70 @@ import pytest
 from tests.validation.support import fixture_manifest, fixture_prediction
 
 
+@pytest.mark.parametrize("task", ["direction", "forward_return", "realized_risk"])
+def test_real_uncalibrated_reference_status_is_scored_without_refitting(task):
+    from predict_engine.validation.metrics import predictive_metrics
+
+    candidate = (
+        fixture_prediction(task=task)
+        if task == "direction"
+        else fixture_prediction(
+            task=task,
+            target_direction=None,
+            target_value=0.1,
+            raw_probabilities=None,
+            calibrated_probabilities=None,
+            raw_regression=0.11,
+            evaluated_regression=0.11,
+        )
+    )
+    reference = candidate.model_copy(
+        update=dict(
+            comparator_id="baseline",
+            prediction_status="AVAILABLE_RAW_UNCALIBRATED",
+            calibrated_probabilities=None,
+        )
+    )
+    rows = predictive_metrics((candidate, reference), fixture_manifest()).to_pylist()
+    combined = [r for r in rows if r["slice_id"] == "combined"]
+    assert all(r["paired_examples"] == 1 for r in combined)
+    assert all(r["log_loss" if task == "direction" else "mae"] is not None for r in combined)
+
+
+def test_expected_missing_funding_gate_accepts_only_observed_unavailable_behavior():
+    from predict_engine.validation.contracts import StressScenario
+    from predict_engine.validation.gates import stress_row_passes
+
+    missing = StressScenario(
+        scenario_id="missing",
+        kind="funding",
+        families=(),
+        raw_kinds=(),
+        collateral_families=(),
+        burst_minutes=None,
+        cost_multiplier=None,
+        delay_minutes=None,
+        funding_mode="required_missing",
+        failure_code=None,
+    )
+    row = dict(
+        status="PASS",
+        check_kind="EXPECTED_UNAVAILABLE",
+        failure_observed=True,
+        safety_pass=True,
+        observed_code="FUNDING_DATA_UNAVAILABLE",
+        net_pnl=None,
+        economic_complete=False,
+        degradation=None,
+    )
+    gates = fixture_manifest().request.gates
+    assert stress_row_passes(row, missing, gates)
+    assert not stress_row_passes(row | {"failure_observed": False}, missing, gates)
+    assert not stress_row_passes(row | {"net_pnl": 0}, missing, gates)
+    cost = missing.model_copy(update=dict(kind="cost", cost_multiplier=1.5, funding_mode=None))
+    assert not stress_row_passes(row, cost, gates)
+
+
 def test_weighted_paired_direction_retains_raw_and_calibrated_scores():
     from predict_engine.validation.metrics import predictive_metrics
 
@@ -143,10 +207,27 @@ def test_status_matrix_and_missing_classes_fail_closed(primary, fallback, expect
             degradation=0.0,
             calibration_degradation=0.0,
             task=task,
+            row_kind="marginal",
+            net_pnl=0.1,
+            baseline_net_pnl=0.09,
+            economic_complete=True,
+            completed_trades=1,
+            economic_paired_examples=1,
+            economic_degradation=0.0,
+            economic_max_drawdown=0.01,
+            economic_turnover=1.0,
+            economic_reconciliation_error=0.0,
         )
         for c in complete.request.slices.mandatory_classes
         for task in ("direction", "forward_return", "realized_risk")
     ]
+    conditions.extend(
+        [
+            conditions[0]
+            | dict(task=task, condition=None, material_class=None, row_kind="aggregate")
+            for task in ("direction", "forward_return", "realized_risk")
+        ]
+    )
     stress = [dict(horizon_minutes=7, scenario_id="fixture", status="PASS", degradation=0.0)]
     if primary:
         assert (
@@ -161,6 +242,12 @@ def test_status_matrix_and_missing_classes_fail_closed(primary, fallback, expect
             == "PRIMARY_ONLY_VALIDATED"
         )
     assert gate_horizon(complete, 7, predictive, economic, conditions, stress)["status"] == expected
+    if primary and fallback:
+        poisoned = [r | dict(net_pnl=-1000.0, economic_complete=False) for r in conditions]
+        assert (
+            gate_horizon(complete, 7, predictive, economic, poisoned, stress)["status"]
+            == "PRIMARY_ONLY_VALIDATED"
+        )
 
 
 def test_weighted_return_risk_metrics_pair_outcomes_and_tail_support():
@@ -243,14 +330,29 @@ def test_deflated_sharpe_requires_moments_and_declared_search_count():
 
 def test_frozen_descriptive_risk_interval_coverage_is_weighted_and_explicit():
     from predict_engine.validation.metrics import predictive_metrics
-    rows = tuple(fixture_prediction(task="realized_risk", comparator_id=c,
-        target_direction=None, target_value=.1, raw_probabilities=None,
-        calibrated_probabilities=None, raw_regression=.11, inverse_regression=.11,
-        evaluated_regression=.11, interval_lower=.09, interval_upper=.12,
-        uncertainty_method="development_oof_descriptive_v1")
-        for c in ("candidate", "baseline"))
-    result = next(r for r in predictive_metrics(rows, fixture_manifest()).to_pylist()
-        if r["comparator_id"] == "candidate" and r["slice_id"] == "combined")
+
+    rows = tuple(
+        fixture_prediction(
+            task="realized_risk",
+            comparator_id=c,
+            target_direction=None,
+            target_value=0.1,
+            raw_probabilities=None,
+            calibrated_probabilities=None,
+            raw_regression=0.11,
+            inverse_regression=0.11,
+            evaluated_regression=0.11,
+            interval_lower=0.09,
+            interval_upper=0.12,
+            uncertainty_method="development_oof_descriptive_v1",
+        )
+        for c in ("candidate", "baseline")
+    )
+    result = next(
+        r
+        for r in predictive_metrics(rows, fixture_manifest()).to_pylist()
+        if r["comparator_id"] == "candidate" and r["slice_id"] == "combined"
+    )
     assert result["interval_coverage"] == 1
     assert result["interval_status"] == "DESCRIPTIVE_FROZEN"
 

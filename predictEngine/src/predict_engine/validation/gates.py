@@ -3,7 +3,47 @@ from __future__ import annotations
 from math import isfinite
 from typing import Any, TypeGuard
 
-from predict_engine.validation.contracts import EvaluationError, EvaluationManifest
+from predict_engine.validation.contracts import (
+    EvaluationError,
+    EvaluationManifest,
+    StressScenario,
+    ValidationGateConfig,
+)
+
+
+def stress_row_passes(
+    row: dict[str, Any], scenario: StressScenario, gates: ValidationGateConfig
+) -> bool:
+    if row.get("status") != "PASS":
+        return False
+    expected = (
+        scenario.failure_code
+        if scenario.kind == "failure"
+        else "FUNDING_DATA_UNAVAILABLE"
+        if scenario.kind == "funding" and scenario.funding_mode == "required_missing"
+        else None
+    )
+    if expected is not None:
+        if (
+            row.get("failure_observed") is not True
+            or row.get("safety_pass") is not True
+            or row.get("observed_code") != expected
+        ):
+            return False
+        if expected in {"FUNDING_DATA_UNAVAILABLE", "EXECUTION_PRICE_MISSING"}:
+            return (
+                row.get("check_kind") == "EXPECTED_UNAVAILABLE"
+                and row.get("net_pnl") is None
+                and row.get("economic_complete") is False
+                and row.get("degradation") is None
+            )
+        return row.get("check_kind") == "EXPECTED_FAILURE" and row.get("degradation") is None
+    degradation = row.get("degradation")
+    return (
+        isinstance(degradation, (int, float))
+        and isfinite(degradation)
+        and degradation <= gates.max_stress_degradation
+    )
 
 
 def _rows(value: Any) -> list[dict[str, Any]]:
@@ -86,6 +126,8 @@ def gate_horizon(
     if days < gates.min_calendar_days:
         inconclusive = True
     check("calendar_support", days >= gates.min_calendar_days, "INSUFFICIENT_LOCKED_OOS_SUPPORT")
+    if economic.get("completed_trades", 0) < gates.min_executed_trades:
+        inconclusive = True
     check(
         "trade_support",
         economic.get("completed_trades", 0) >= gates.min_executed_trades,
@@ -145,6 +187,7 @@ def gate_horizon(
                 if r.get(dimension) == value
                 and r.get("task") == task
                 and r.get("path_id") == "natural"
+                and r.get("row_kind") == "marginal"
                 and r.get("paired_examples", 0) > 0
             ]
             support = (
@@ -176,15 +219,55 @@ def gate_horizon(
                 "FALLBACK_GATE_FAILED",
                 fallback=True,
             )
+            economically_supported = support and all(
+                r.get("economic_complete") is True
+                and r.get("economic_paired_examples", 0) >= gates.min_slice_examples
+                and r.get("completed_trades", 0) >= gates.min_executed_trades
+                for r in matches
+            )
+            economic_ok = economically_supported and all(
+                finite(r.get("net_pnl"))
+                and finite(r.get("baseline_net_pnl"))
+                and finite(r.get("economic_degradation"))
+                and r["economic_degradation"] <= gates.max_worst_slice_degradation
+                and finite(r.get("economic_max_drawdown"))
+                and r["economic_max_drawdown"] <= gates.max_drawdown
+                and finite(r.get("economic_turnover"))
+                and r["economic_turnover"] <= gates.max_turnover
+                and finite(r.get("economic_reconciliation_error"))
+                and abs(r["economic_reconciliation_error"]) <= gates.replay_tolerance
+                for r in matches
+            )
+            check(
+                f"fallback_economics:{dimension}:{value}:{task}",
+                economic_ok,
+                "FALLBACK_GATE_FAILED",
+                fallback=True,
+            )
+    aggregate = [
+        r
+        for r in condition_rows
+        if r.get("row_kind") == "aggregate"
+        and r.get("path_id") == "natural"
+        and r.get("task") == "direction"
+    ]
+    r = aggregate[0] if len(aggregate) == 1 else {}
+    aggregate_ok = (
+        r.get("economic_complete") is True
+        and r.get("economic_paired_examples", 0) >= gates.min_slice_examples
+        and r.get("completed_trades", 0) >= gates.min_executed_trades
+        and finite(r.get("net_pnl"))
+        and finite(r.get("baseline_net_pnl"))
+        and r["net_pnl"] > 0
+        and r["net_pnl"] - r["baseline_net_pnl"] >= gates.min_net_delta
+    )
+    check(
+        "fallback_aggregate_natural_economics", aggregate_ok, "FALLBACK_GATE_FAILED", fallback=True
+    )
     stress_rows = [r for r in _rows(stress) if r.get("horizon_minutes") == horizon_minutes]
     for scenario in manifest.request.stress.scenarios:
         selected = [r for r in stress_rows if r.get("scenario_id") == scenario.scenario_id]
-        ok = bool(selected) and all(
-            r.get("status") == "PASS"
-            and finite(r.get("degradation"))
-            and r["degradation"] <= gates.max_stress_degradation
-            for r in selected
-        )
+        ok = bool(selected) and all(stress_row_passes(r, scenario, gates) for r in selected)
         check(f"stress:{scenario.scenario_id}", ok, "STRESS_LIMIT_EXCEEDED", fallback=True)
     check("stress_evidence", bool(stress_rows), "INSUFFICIENT_SLICE_SUPPORT", fallback=True)
     status = (

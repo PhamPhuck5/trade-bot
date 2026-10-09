@@ -22,6 +22,28 @@ def test_development_inputs_remain_accepted():
     validate_inputs(inputs)
 
 
+def test_unavailable_reference_roles_form_one_no_exposure_capital_event():
+    from predict_engine.validation.source import capital_directions
+    from tests.validation.support import fixture_prediction
+
+    first = fixture_prediction(
+        comparator_id="baseline",
+        role="PRIMARY",
+        prediction_status="NO_PREDICTION",
+        signal_status="NO_PREDICTION",
+        raw_probabilities=None,
+        calibrated_probabilities=None,
+        fused_score=None,
+    )
+    second = first.model_copy(update={"role": "FALLBACK"})
+    actual = capital_directions((first, second))
+    assert len(actual) == 1
+    assert actual[0].role == "UNAVAILABLE"
+    assert actual[0].signal_status == "NO_PREDICTION"
+    with pytest.raises(ValueError, match="REPLAY_PATH_MIXED"):
+        capital_directions((fixture_prediction(), fixture_prediction(role="FALLBACK")))
+
+
 def test_source_api_is_separate_from_development_reader():
     assert find_spec("predict_engine.validation.source") is not None
 

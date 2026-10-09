@@ -7,6 +7,107 @@ import pytest
 
 from predict_engine.validation.contracts import EvaluationResult, LockedOOSReceipt
 from tests.validation.support import fixture_manifest, fixture_prediction, utc
+from tests.validation.test_preflight_lifecycle import eligible as eligible
+
+
+def test_final_destination_conflict_is_rejected_before_unlock_or_scan(
+    eligible, tmp_path, monkeypatch
+):
+    from predict_engine.validation import runner
+    from tests.validation.support import ENV_SHA, REVISION
+    from tests.validation.test_preflight_lifecycle import frozen
+
+    manifest = frozen(eligible)
+    output = tmp_path / "output"
+    (output / manifest.evaluation_id).mkdir(parents=True)
+    monkeypatch.setattr(runner, "freeze_comparators", lambda *a, **k: eligible.comparators)
+    monkeypatch.setattr(
+        runner, "unlock", lambda *a, **k: pytest.fail("known publication conflict consumed OOS")
+    )
+    with pytest.raises(ValueError, match="ARTIFACT_ALREADY_EXISTS"):
+        runner.run_evaluation(
+            eligible.request,
+            eligible.roots,
+            tmp_path / "registry",
+            output,
+            current_revision=REVISION,
+            environment_checksum=ENV_SHA,
+            revision_clean=True,
+        )
+
+
+def test_installed_environment_identity_uses_explicit_lock_not_module_ancestor(
+    tmp_path, monkeypatch
+):
+    from predict_engine.validation import cli
+
+    lock = tmp_path / "uv.lock"
+    lock.write_bytes(b"declared-test-lock")
+    monkeypatch.setattr(
+        cli, "__file__", str(tmp_path / "site-packages/predict_engine/validation/cli.py")
+    )
+    assert len(cli.current_environment(lock)) == 64
+
+
+def test_wheel_cli_preflight_from_non_git_directory_checks_explicit_source_and_lock(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from tests.validation.support import fixture_request
+
+    project = Path(__file__).resolve().parents[2]
+    distribution = tmp_path / "dist"
+    built = subprocess.run(
+        ["uv", "build", "--offline", "--wheel", "--out-dir", str(distribution)],
+        cwd=project,
+        capture_output=True,
+        text=True,
+    )
+    assert built.returncode == 0, built.stderr
+    (wheel,) = distribution.glob("*.whl")
+    target = tmp_path / "installed"
+    installed = subprocess.run(
+        ["uv", "pip", "install", "--offline", "--no-deps", "--target", str(target), str(wheel)],
+        capture_output=True,
+        text=True,
+    )
+    assert installed.returncode == 0, installed.stderr
+    config = tmp_path / "request.json"
+    config.write_text(fixture_request().model_dump_json())
+    environment = dict(os.environ, PYTHONPATH=str(target))
+    command = [
+        sys.executable,
+        "-m",
+        "predict_engine.validation.cli",
+        "--stage",
+        "preflight",
+        "--dataset",
+        str(tmp_path / "dataset"),
+        "--phase04",
+        str(tmp_path / "p4"),
+        "--phase05",
+        str(tmp_path / "p5"),
+        "--policy",
+        str(tmp_path / "policy"),
+        "--config",
+        str(config),
+        "--registry",
+        str(tmp_path / "registry"),
+        "--output-root",
+        str(tmp_path / "outputs"),
+        "--source-root",
+        str(project),
+        "--environment-lock",
+        str(project / "uv.lock"),
+    ]
+    completed = subprocess.run(
+        command, cwd=tmp_path, env=environment, capture_output=True, text=True
+    )
+    assert completed.returncode == 1, completed.stderr
+    assert json.loads(completed.stdout)["status"] == "BLOCKED"
+    assert list((tmp_path / "outputs").glob("preflight-*/preflight.json"))
 
 
 def result_fixture():

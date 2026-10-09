@@ -13,6 +13,27 @@ from tests.validation.test_preflight_lifecycle import checked, claim, frozen
 from tests.validation.test_preflight_lifecycle import eligible as eligible
 
 
+def test_observed_and_simulated_variants_have_distinct_stable_pair_and_replay_paths():
+    from predict_engine.validation.predictions import _record, _row_identity
+    from tests.experiments.support import row_at
+    from tests.validation.support import fixture_manifest, utc
+
+    natural = row_at(utc(2), horizon_minutes=7, feature_variant_id="original")
+    simulated = natural | dict(
+        variant_kind="simulated_gap",
+        feature_variant_id="masked",
+        missingness_scenario_id="raw-missing",
+    )
+    manifest = fixture_manifest()
+    p = _record(natural, manifest, "direction", "UNAVAILABLE", "candidate", ())
+    q = _record(simulated, manifest, "direction", "UNAVAILABLE", "candidate", ())
+    assert p.path_id == "natural"
+    assert q.path_id != p.path_id
+    assert _row_identity(simulated)[-1] == q.path_id
+    repeated = _record(simulated, manifest, "direction", "UNAVAILABLE", "candidate", ())
+    assert repeated.path_id == q.path_id
+
+
 def test_frozen_comparator_adapter_exists():
     assert find_spec("predict_engine.validation.comparators") is not None
 

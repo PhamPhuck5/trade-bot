@@ -34,12 +34,21 @@ def _identity(p: EvaluationPrediction) -> tuple[Any, ...]:
 
 
 def _available(p: EvaluationPrediction, manifest: EvaluationManifest) -> bool:
+    reference = (
+        p.comparator_id in {c.comparator_id for c in manifest.comparators.comparators}
+        or p.comparator_id == "baseline"
+    )
+    raw_reference = reference and p.prediction_status == "AVAILABLE_RAW_UNCALIBRATED"
     return (
-        p.prediction_status == "AVAILABLE"
+        (p.prediction_status == "AVAILABLE" or raw_reference)
         and p.role != "UNAVAILABLE"
         and p.label_end_time <= manifest.locked_oos.end
         and (
-            p.calibrated_probabilities is not None
+            (
+                p.raw_probabilities is not None
+                if raw_reference
+                else p.calibrated_probabilities is not None
+            )
             if p.task == "direction"
             else p.evaluated_regression is not None
         )
@@ -54,7 +63,13 @@ def _scores(rows: list[EvaluationPrediction], raw: bool = False) -> dict[str, An
 
     if rows[0].task == "direction":
         probs = np.asarray(
-            [p.raw_probabilities if raw else p.calibrated_probabilities for p in rows], dtype=float
+            [
+                p.raw_probabilities
+                if raw or p.prediction_status == "AVAILABLE_RAW_UNCALIBRATED"
+                else p.calibrated_probabilities
+                for p in rows
+            ],
+            dtype=float,
         )
         if probs.shape != (len(rows), 3) or not np.isfinite(probs).all():
             raise EvaluationError("EVALUATION_MANIFEST_INVALID")
@@ -358,6 +373,7 @@ def economic_metrics(
         funding_pnl=replay.funding_pnl,
         reconciliation_error=replay.reconciliation_error,
         accounting_status=replay.accounting_status,
+        failure_reason_counts=dict(replay.reason_counts),
         annualization_days=annual,
         sharpe=mean / std * sqrt(annual) if complete and mean is not None and std > 0 else None,
         sortino=mean / downside * sqrt(annual)

@@ -12,6 +12,7 @@ from predict_engine.validation.artifacts import load_evaluation, write_preflight
 from predict_engine.validation.contracts import (
     ArtifactRef,
     ComparatorSelection,
+    EvaluationError,
     EvaluationRequest,
     SliceConfig,
     StressConfig,
@@ -21,18 +22,34 @@ from predict_engine.validation.preflight import preflight
 from predict_engine.validation.runner import run_evaluation
 
 
-def current_environment() -> str:
-    lock = Path(__file__).resolve().parents[3] / "uv.lock"
+def current_environment(lock: Path | None = None) -> str:
+    if lock is None:
+        lock = Path(__file__).resolve().parents[3] / "uv.lock"
+    if not lock.is_file():
+        raise EvaluationError("ENVIRONMENT_CHECKSUM_MISMATCH")
     return sha256(lock.read_bytes() + sys.version.encode()).hexdigest()
 
 
-def _git() -> tuple[str, bool]:
+def _git(source_root: Path | None = None) -> tuple[str, bool]:
     def run(*args: str) -> str:
         return subprocess.run(
-            ["git", *args], check=True, capture_output=True, text=True
+            ["git", *args], cwd=source_root, check=True, capture_output=True, text=True
         ).stdout.strip()
 
     return run("rev-parse", "HEAD"), not bool(run("status", "--porcelain"))
+
+
+def _source_root(requested: Path | None) -> Path:
+    root = requested.resolve() if requested is not None else Path(__file__).resolve().parents[3]
+    source = root / "src/predict_engine"
+    runtime = Path(__file__).resolve().parents[1]
+    if not (root / "pyproject.toml").is_file() or not source.is_dir():
+        raise EvaluationError("DIRTY_REVISION_NOT_CANONICAL")
+    expected = {p.relative_to(source).as_posix(): file_digest(p) for p in source.rglob("*.py")}
+    actual = {p.relative_to(runtime).as_posix(): file_digest(p) for p in runtime.rglob("*.py")}
+    if actual != expected:
+        raise EvaluationError("DIRTY_REVISION_NOT_CANONICAL")
+    return root
 
 
 def build_request(
@@ -170,12 +187,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--horizon", type=int, action="append")
     parser.add_argument("--code-revision")
     parser.add_argument("--environment-checksum")
+    parser.add_argument(
+        "--environment-lock", type=Path, help="Explicit environment lock to checksum"
+    )
+    parser.add_argument(
+        "--source-root",
+        type=Path,
+        help="Clean predictEngine checkout; required for wheel-installed execution",
+    )
     args = parser.parse_args(argv)
     if args.stage == "replay" and args.artifact is None:
         parser.error("--artifact is required for replay")
     try:
-        revision, clean = _git()
-        environment = current_environment()
+        source_root = _source_root(args.source_root)
+        revision, clean = _git(source_root)
+        environment = current_environment(args.environment_lock or source_root / "uv.lock")
         args.artifact_roots = json.loads(args.roots.read_bytes()) if args.roots else {}
         request, roots = build_request(
             args, args.code_revision or revision, args.environment_checksum or environment

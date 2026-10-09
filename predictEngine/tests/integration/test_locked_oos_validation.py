@@ -8,7 +8,7 @@ import pytest
 from tests.validation.test_predictions_source import real_native as real_native
 
 
-def eligible_runtime(tmp_path, monkeypatch, real_native):
+def eligible_runtime(tmp_path, monkeypatch, real_native, *, include_simulated=False):
     import pyarrow.parquet as pq
 
     from predict_engine.data.contracts import CandleRecord, MarketDataBatch
@@ -31,6 +31,19 @@ def eligible_runtime(tmp_path, monkeypatch, real_native):
             "PRIMARY" if int(r["feature_variant_id"].split("-")[1]) % 2 == 0 else "FALLBACK"
         )
     ]
+    if include_simulated:
+        values.extend(
+            [
+                r
+                | dict(
+                    feature_variant_id="simulated-gap",
+                    variant_kind="simulated_gap",
+                    missingness_scenario_id="frozen-source-gap",
+                )
+                for r in list(values)
+                if r["feature_variant_id"].startswith("oos-")
+            ]
+        )
     (tmp_path / "runtime").mkdir()
     case = make_eligible(
         tmp_path / "runtime",
@@ -102,7 +115,7 @@ def test_real_native_first_locked_execution_and_exact_replay_without_refit(
     from predict_engine.validation.runner import run_evaluation
     from tests.validation.support import ENV_SHA, REVISION
 
-    case = eligible_runtime(tmp_path, monkeypatch, real_native)
+    case = eligible_runtime(tmp_path, monkeypatch, real_native, include_simulated=True)
     arguments = dict(
         request=case.request,
         roots=case.roots,
@@ -128,3 +141,85 @@ def test_real_native_first_locked_execution_and_exact_replay_without_refit(
     for name in actual.tables:
         assert actual.tables[name].to_pylist() == repeated.tables[name].to_pylist()
     assert actual.tables["stress_results"].num_rows == len(case.request.stress.scenarios)
+    assert any(
+        row["path_id"].startswith("scenario-")
+        for row in actual.tables["oos_predictions"].to_pylist()
+    )
+
+    combined = [
+        r
+        for r in actual.tables["predictive_metrics"].to_pylist()
+        if r["slice_id"] == "combined"
+        and r["comparator_id"] == "candidate"
+        and r["path_id"] == "natural"
+    ]
+    assert {r["task"] for r in combined if r["paired_examples"] > 0} == {
+        "direction",
+        "forward_return",
+        "realized_risk",
+    }
+    comparison = actual.tables["contracted_degradation_comparison"].to_pylist()
+    assert any(
+        r["row_kind"] == "marginal" and r["economic_paired_examples"] > 0
+        for r in comparison
+        if r["comparator_id"] == "candidate" and r["path_id"] == "natural"
+    )
+
+
+def test_every_native_comparator_capital_stream_is_unique_before_stress(
+    tmp_path, monkeypatch, real_native
+):
+    from predict_engine.validation.comparators import freeze_comparators
+    from predict_engine.validation.predictions import paired_predictions
+    from predict_engine.validation.preflight import freeze_manifest
+    from predict_engine.validation.source import capital_directions
+    from tests.validation.test_preflight_lifecycle import checked, claim
+
+    case = eligible_runtime(tmp_path, monkeypatch, real_native, include_simulated=True)
+    checked_case = checked(case)
+    references = freeze_comparators(checked_case, tmp_path / "references")
+    manifest = freeze_manifest(checked_case, references)
+    registry = tmp_path / "registry"
+    receipt = claim(manifest, registry)
+    predictions = paired_predictions(checked_case, manifest, receipt, registry, references)
+    reference_ids = {r.comparator_id for r in references.comparators}
+    for path in {p.path_id for p in predictions}:
+        groups = {
+            c: tuple(p for p in predictions if p.path_id == path and p.comparator_id == c)
+            for c in (
+                "candidate",
+                "direction_only",
+                "return_only",
+                "diagnostic_primary",
+                "NO_PREDICTION",
+            )
+        }
+        groups["baseline"] = tuple(
+            p.model_copy(update={"comparator_id": "baseline"})
+            for p in predictions
+            if p.path_id == path and p.comparator_id in reference_ids
+        )
+        for name, selected in groups.items():
+            try:
+                actual = capital_directions(selected)
+            except ValueError:
+                pytest.fail(
+                    str(
+                        (
+                            name,
+                            path,
+                            [
+                                (
+                                    p.base_example_id,
+                                    p.feature_variant_id,
+                                    p.role,
+                                    p.prediction_status,
+                                    p.path_id,
+                                )
+                                for p in selected
+                                if p.task == "direction"
+                            ],
+                        )
+                    )
+                )
+            assert len({(p.decision_time, p.symbol) for p in actual}) == len(actual)

@@ -3,10 +3,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from tempfile import mkdtemp
 from typing import Any
+from uuid import uuid4
 
 import pyarrow as pa  # type: ignore[import-untyped]
 import pyarrow.parquet as pq  # type: ignore[import-untyped]
@@ -47,6 +50,33 @@ EXPECTED_FILES = {
     *CARD_NAMES,
     *(f"{n}.parquet" for n in TABLE_NAMES),
 }
+
+
+@contextmanager
+def reserve_evaluation_destination(
+    manifest: EvaluationManifest, output_root: Path
+) -> Iterator[None]:
+    root = _safe(output_root)
+    root.mkdir(parents=True, exist_ok=True)
+    destination = _safe(root / manifest.evaluation_id)
+    if destination.exists():
+        raise EvaluationError("ARTIFACT_ALREADY_EXISTS")
+    lock = root / f".{manifest.evaluation_id}.evaluation-lock"
+    token = uuid4().hex.encode()
+    try:
+        with lock.open("xb") as stream:
+            stream.write(token)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except FileExistsError as exc:
+        raise EvaluationError("ARTIFACT_ALREADY_EXISTS") from exc
+    try:
+        if destination.exists():
+            raise EvaluationError("ARTIFACT_ALREADY_EXISTS")
+        yield
+    finally:
+        if lock.is_file() and lock.read_bytes() == token:
+            lock.unlink()
 
 
 def table_from_rows(rows: list[dict[str, Any]]) -> Any:

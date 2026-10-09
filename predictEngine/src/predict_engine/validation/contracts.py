@@ -413,6 +413,12 @@ class EvaluationPrediction(FrozenModel):
         return self
 
 
+class RawOOSAuthorization(FrozenModel):
+    _proof: Any = PrivateAttr(default=None)
+    evaluation_id: Sha256
+    receipt_id: Sha256
+
+
 class EvaluationResult(FrozenModel):
     manifest: EvaluationManifest
     receipt: LockedOOSReceipt

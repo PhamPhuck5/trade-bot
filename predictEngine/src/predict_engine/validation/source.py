@@ -79,6 +79,8 @@ def replay_policy(
         if scenario.funding_mode == "present" and manifest.request.funding_artifact is None:
             raise EvaluationError("FUNDING_DATA_UNAVAILABLE")
         changes["funding_required"] = True
+    elif scenario.kind == "failure" and scenario.failure_code == "FUNDING_DATA_UNAVAILABLE":
+        changes["funding_required"] = True
     # Raw/failure scenarios preserve every policy control.
     return PolicyConfig(config=policy.config.model_copy(update=changes), threshold=policy.threshold)
 
@@ -276,6 +278,38 @@ def _funding_oos(
     return payments, tuple(spans)
 
 
+def capital_directions(
+    predictions: tuple[EvaluationPrediction, ...],
+) -> tuple[EvaluationPrediction, ...]:
+    grouped: dict[tuple[Any, ...], list[EvaluationPrediction]] = {}
+    for p in predictions:
+        if p.task == "direction":
+            grouped.setdefault((p.decision_time, p.symbol), []).append(p)
+    result = []
+    for group in grouped.values():
+        if len(group) == 1:
+            result.append(group[0])
+            continue
+        if len(
+            {(p.base_example_id, p.feature_variant_id, p.path_id, p.comparator_id) for p in group}
+        ) != 1 or any(
+            p.prediction_status != "NO_PREDICTION"
+            or p.fused_score is not None
+            or p.signal_status != "NO_PREDICTION"
+            for p in group
+        ):
+            raise EvaluationError("REPLAY_PATH_MIXED")
+        result.append(
+            group[0].model_copy(
+                update={
+                    "role": "UNAVAILABLE",
+                    "reasons": tuple(sorted({r for p in group for r in p.reasons})),
+                }
+            )
+        )
+    return tuple(sorted(result, key=lambda p: (p.decision_time, p.symbol)))
+
+
 def authorized_replay_inputs(
     checked: CheckedEvaluation,
     manifest: EvaluationManifest,
@@ -354,6 +388,7 @@ def authorized_replay_inputs(
     ]
     if len({(p.comparator_id) for p in selected}) > 1:
         raise EvaluationError("REPLAY_PATH_MIXED")
+    selected = list(capital_directions(tuple(selected)))
     events = tuple(
         PredictionEvent(
             decision_time=p.decision_time,
@@ -392,6 +427,18 @@ def authorized_replay_inputs(
         if scenario.kind == "funding" and scenario.funding_mode == "required_missing":
             funding, coverage = (), ()
             funding_status = "INTENTIONALLY_SUPPRESSED_REQUIRED"
+        elif scenario.kind == "failure":
+            failure_at = start + (end - start) / 2
+            if scenario.failure_code == "EXECUTION_PRICE_MISSING":
+                bars = {key: bar for key, bar in bars.items() if bar.bar_start < failure_at}
+            elif scenario.failure_code == "FUNDING_DATA_UNAVAILABLE":
+                funding = tuple(f for f in funding if f.event_time < failure_at)
+                coverage = tuple(
+                    c.model_copy(update={"end": min(c.end, failure_at)})
+                    for c in coverage
+                    if c.start < failure_at
+                )
+                funding_status = "INTENTIONALLY_SUPPRESSED_REQUIRED"
     (evidence,) = [e for e in manifest.horizon_evidence if e.horizon_minutes == horizon_minutes]
     lineage = EvaluationLineage(
         evaluation_id=manifest.evaluation_id,
