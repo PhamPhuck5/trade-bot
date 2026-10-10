@@ -135,15 +135,35 @@ class LocalHorizonBundle:
     def capabilities(self) -> HorizonBundleCapabilities:
         return self._capabilities
 
+    def _verify_native_identity(self, task: TaskName, role: ModelRole) -> Path:
+        """Verify against admission-time references, never a newly edited local checksum file."""
+        reference = self._manifest["tasks"][task][role]
+        relative = str(reference["path"])
+        directory = self._root / relative
+        _safe(self._root)
+        _safe(directory)
+        checksums = reference["checksums"]
+        header = _json(
+            resolve_file(self._root, f"{relative}/native.json", checksums["native.json"])
+        )
+        version = self.capabilities.bindings[task][role].model_version
+        if header["sha256"] != version or checksums[header["model_file"]] != version:
+            raise ValueError("ARTIFACT_CHECKSUM_MISMATCH")
+        for name, digest in checksums.items():
+            resolve_file(self._root, f"{relative}/{name}", digest)
+        return directory
+
     def predict_task(
         self, task: TaskName, role: ModelRole, predictors: tuple[float, ...]
     ) -> TaskOutput:
         binding = self.capabilities.bindings[task][role]
         key = (task, role)
         if key not in self._models:
-            directory = self._root / self._manifest["tasks"][task][role]["path"]
             try:
+                directory = self._verify_native_identity(task, role)
                 model = adapters.load_native(directory)
+                # An ordinary replacement during loading must not enter the validated cache.
+                self._verify_native_identity(task, role)
             except (OSError, ValueError, KeyError) as exc:
                 raise ArtifactRuntimeError("MODEL_ARTIFACT_UNAVAILABLE") from exc
             if model.contract != binding.contract:
