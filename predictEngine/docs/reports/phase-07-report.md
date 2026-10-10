@@ -1,7 +1,7 @@
 # Phase 7 — passive inference runtime
 
 Date: 2026-10-10. Branch: `feature/predict-engine-phase-07-runtime`.
-Base: completed Phase-6 HEAD `11e0e85`. Implementation/full verification complete; fresh review pending;
+Base: completed Phase-6 HEAD `11e0e85`. Implementation, fresh review and one fix pass complete;
 real candidate admission remains **BLOCKED**.
 
 ## Verified prior work and reuse
@@ -51,7 +51,7 @@ metadata tests software behavior, not OOS performance or deployment readiness.
   trade activity, canonical condition serialization and registered task-specific pipelines.
 - Final current-code Phase-7 matrix: **88 PASS** in 146.18s, no skips.
 - Full strict mypy: 116 source files PASS. Ruff PASS. Offline wheel/sdist build and editable
-  CLI smoke PASS. Full suite: **806 PASS** in 2547.74s (42m27s), no skips; fresh review pending.
+  CLI smoke PASS. Before review: **806 PASS** in 2547.74s (42m27s), no skips.
 
 The installed-wheel smoke also passes from a separate environment with asserted wheel module
 origin and locked dependencies bridged from the existing environment. Fresh offline dependency
@@ -59,4 +59,62 @@ resolution is limited by absent cached LightGBM index metadata, not by a failed 
 An initial full-suite run was interrupted too early; the retained diagnostic rerun identifies
 the inherited Phase-6 57-scenario first/exact-replay test, previously measured at about 890s.
 
-Execution ledger and complete logs are scoped to this plan's `.superpowers/sdd` directory.
+Execution ledger, task briefs, review, fix diffs and complete logs are preserved in the
+[local execution archive](../../.operations/phase07-20261010/phase07-execution-record.zip)
+inside this retained worktree (git-ignored). SHA-256:
+`9509629bc6eaccf9802faa17bd09c1d03b5bff5df61a503f630404f8e34dd715`.
+Archive CRC, 32 entries, 814-test outcome and 116 final source digests were verified before
+deleting only this plan's scratch workspace; sibling plan workspaces are preserved.
+
+## Final closure
+
+Final code `cb184e330a47026f9b0e50b13119d95d879fee8b`: **814 PASS** in **2280.69s (38m)**,
+no skips. Full Ruff and strict mypy (116 source files), rebuilt offline wheel/sdist, CLI help,
+and installed-wheel smoke with asserted origin/source digest PASS. Locked dependencies are
+bridged for that installed-wheel check; fresh offline installation remains unverified.
+
+One fresh review found I1 and no Critical/Minor findings. The loader could use changed native
+metadata/weights at first use under previously admitted lineage. The fix verifies admitted
+references before and after lazy loading, binds native header/binary to the original model
+version and caches only after verification. Eight actual-file/service regressions cover both
+roles and metadata/model changes before or during load; mismatches return artifact failure,
+do not retry another role, and preserve another valid horizon. All eight failed first and pass
+after the fix. The initial replacement fixture needed byte-exact LF writing on Windows;
+text newline translation was corrected before the valid RED run.
+
+No second independent review was dispatched: the one fix pass is verified by regressions and
+the final full suite. See [historical review and fix record](../acceptance/2026-10-10-phase-07-review-and-fix-record.md).
+No deferred Minor findings. Branch/worktree retained; no merge/push or real OOS activity.
+
+## Execution rulings and costs
+
+1. Preserve implemented canonical contracts/uppercase roles/IDs, with pipeline bindings alongside:
+   changing trained semantics would require new generations; wrong adaptation would cause adapter mismatch.
+2. Bind admission to receipt metadata, with explicit primary-only diagnostics and real inputs BLOCKED:
+   wrong binding would admit an unvalidated candidate, covered by negative loader tests.
+3. Preserve material-class sets/intersections, including combinations, rather than invent conditions:
+   wrong mapping would change availability, covered by routing regressions.
+4. Isolate programming faults as explicit INTERNAL_RUNTIME_ERROR with traceback; adapter errors stay typed:
+   wrong isolation could require log inspection, covered by two-horizon regression.
+5. Runtime bundle_paths point to activation descriptor JSON, because plain directories lack Phase-6
+   binding: callers must migrate configuration paths; README/CLI tests document the change.
+6. One internal result builder replaces duplicate sample-only public helpers: undocumented helper
+   imports are unsupported; public API fields/behavior are verified.
+7. The completed stable-snapshot full command was recorded without repeating solely for task-done:
+   stale evidence would be the cost; source did not change during that run. I1 subsequently triggered
+   a new complete 814-test verification on the fixed code.
+
+All fourteen review scope rulings are retained in the archived ledger and historical review.
+Real quality/profitability/OOS/deployment, real-data reconstruction, and retraining/calibration/
+uncertainty fitting/unlock/re-evaluation are not certified by this software task: their cost is
+separate authorized empirical work. Coherent hostile publications, syscall-level hostile writers,
+and malicious private Python state are outside trusted-local scope: no adversarial security
+guarantee follows from the identity fix. New providers/market_v2/non-native transforms and
+family-coverage-only contract redesign need new versioned implementations; formal intervals or
+numeric uncertainty correction are not implied by descriptive metadata lineage. Best-effort audit
+does not certify transactional/multiprocess/crash/rotation/retention guarantees; traces can be lost.
+Production throughput/scheduling/resource/network integration needs independent evidence, with no
+live SLA here. Standalone offline installation/cross-machine portability needs dependency cache
+metadata. The reviewer did not independently rerun heavyweight controller tests, so that independent
+test scope remains narrow. Dormant fallback files were retained in immutable publications, costing
+disk space/admission hashing while avoiding unauthorized receipt-breaking repair.
