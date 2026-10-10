@@ -11,7 +11,9 @@ thể trình bày trung thực trong CV/portfolio.
 **Kiến trúc:** `predictEngine` là một subsystem input-driven. Model/bundle công bố input contract;
 orchestrator materialize dataset hoặc feature/data batch phù hợp rồi gọi engine. Engine không chủ
 động gọi Historian, Risk, OMS hay broker. Mỗi `task × horizon` có model riêng; mỗi model/version
-có input contract cấu hình được và dùng chung validation, calibration cùng `PredictionEnvelope`.
+có input contract cấu hình được và cùng `PredictionEnvelope`. Primary/fallback là hai
+processing/model pipelines riêng với projection, preprocessing, train population, model,
+calibration và uncertainty riêng; dùng chung canonical inputs/PIT khi phù hợp.
 
 **Tech stack dự kiến:** Python 3.13, PyArrow/Parquet, Pydantic, scikit-learn, LightGBM,
 XGBoost, MLflow local, pytest. CPU là đường production mặc định; NVIDIA RTX 4050 Laptop
@@ -36,6 +38,9 @@ XGBoost, MLflow local, pytest. CPU là đường production mặc định; NVIDI
 - Chỉ trả `UNAVAILABLE` khi không còn observation neo giá/thời gian hợp lệ hoặc input không
   đủ để tạo bất kỳ feature vector có nghĩa nào. Các trường hợp còn lại trả prediction kèm
   trạng thái `DEGRADED` và uncertainty/quality metadata.
+- Wording trên mô tả feature availability, không hứa prediction cho mọi gap: model/router
+  còn yêu cầu contract pass và validated condition. Unsupported degradation trả NO_PREDICTION;
+  full V1 phải có cả hai validated pipelines cho operating envelope đã khai báo trước.
 - Historian hiện không sở hữu model cadence, label hoặc strategy. Bất kỳ thay đổi nào để
   lưu prediction trong Historian phải là phase riêng và không được đưa model logic vào
   Historian.
@@ -155,19 +160,46 @@ verification và coverage limitations. Gate materialization không chứng minh 
 đủ 5 files, source lineage, coverage/omission evidence, không vượt 25 GiB và không chứa model routing.
 Real-data acceptance là gate cuối trước Phase 4.
 
+Snapshot limitations: source span 246.69 days, missing funding/OI features and
+global-cutoff-delayed core returns remain explicit; materialization PASS does not
+certify model/fold readiness.
+
+## Phase 3.6 — Manual ModelInputContract research/design
+
+**Mục tiêu:** Nghiên cứu semantics/model compatibility và đề xuất concrete candidate inputs
+trước experiment, có thể giao thêm nhiệm vụ cho data/feature/downstream phases.
+
+**Phạm vi:** [Research dossier](../research/phase-03-6-model-input-contracts/README.md)
+và [spec](../specs/2026-09-29-phase-03-6-model-input-contract-research-design.md).
+Design tương đối độc lập với 3.5: dùng implemented catalog để đề xuất V1 ngay; không
+train/code/đọc targets hoặc locked OOS. Feature/source mới vào backlog V2 đúng owner,
+ghi độ khó/vấn đề, không trở thành prerequisite V1.
+
+Revision p36-r2 thiết kế primary CORE14/CORE21 và fallback ROBUST8 riêng từ catalog hiện
+có, không chỉ đổi model. Starting profiles không là fixed allowlist. Pipeline execution
+thuộc Phase 4/5/7; primary-only là partial/restricted progress, không hoàn thiện V1 hai nhánh.
+
+**Exit gate:** DESIGN_REVIEW_READY: source register, đủ family assessment và candidate
+dispositions/ordered inputs/health rules, V1 path và V2 backlogs. Thiếu coverage không
+chặn semantic research; DATA_CONFIRMED_FOR_FREEZE là gate riêng của Phase 4 sau export thật.
+RESEARCH_ACCEPTANCE_PASS cần review/audit receipt của revision hiện tại; r1 receipt không
+tự chứng nhận r2. Xem [current receipt](../acceptance/2026-10-04-phase-03-6-dual-pipeline-design.md).
+
 ## Phase 4 — Baseline và experiment lineage
 
 2026-10-06: implementation tasks và real snapshot run/replay đã có evidence;
 [receipt](../acceptance/2026-10-06-phase-04-baseline-experiment.md) /
 [Phase-5 handoff](../reports/phase-04-report.md). Fresh review + one TDD fix pass complete;
 303 tests PASS; fixed real run 62cc731ed40ac53f86d513ea + independent replay PASS, OOS sealed.
-Code nằm ở branch `feature/predict-engine-phase-04-baselines`, chưa merge main.
+Code đã được tích hợp vào main ngày 2026-10-10.
 Protocol 2026 đã duyệt dùng 90/14/14 ngày + last-30-day sealed OOS; minimum 8 folds không giảm.
 
 **Mục tiêu:** Có mốc so sánh đơn giản, tái tạo được trước khi tối ưu model phức tạp.
 
 **Phạm vi:**
 
+- Review Phase-3.6 proposals cùng actual Phase-3.5 dataset/development-only evidence trước
+  freeze; có quyền sửa/bác và persist decision. Không auto-promote dossier thành contract.
 - Naive/no-change baseline, Logistic Regression và Ridge/Elastic Net cho primary/fallback
   populations được derive từ contract đã freeze của từng candidate.
 - Walk-forward harness dùng cùng dataset, folds và cost assumptions cho mọi candidate.
@@ -200,6 +232,18 @@ train, validation và locked OOS.
 
 **Exit gate:** Candidate beat baseline theo predictive metric và không suy giảm nghiêm trọng
 ở các missingness scenarios; probability calibration được kiểm tra ngoài mẫu.
+Full V1 development candidate cần paired processing/model artifacts và support/evidence cho
+predeclared mandatory operating classes; thiếu fallback thì report partial/pending.
+
+## Phase 5.5 — Research strategy simulation
+
+**Mục tiêu:** Khóa một strategy simulation research protocol để Phase 6 đánh giá cost-aware
+trên locked OOS; không biến engine thành Risk/OMS hoặc executor.
+
+**Phạm vi/exit gate:** Theo [Phase-5.5 spec](../specs/2026-09-25-phase-05-5-research-strategy-simulation-design.md).
+Chỉ dùng development evidence và candidate artifacts đã version; policy/cost/funding
+accounting phải được khai báo trước locked-OOS evaluation. Funding predictor không được
+chọn trong V1 không có nghĩa funding payment cost được bỏ qua hoặc mặc định bằng zero.
 
 ## Phase 6 — Validation, backtest và báo cáo CV/portfolio
 
@@ -220,6 +264,8 @@ train, validation và locked OOS.
 
 **Exit gate:** Không promote nếu chỉ tốt hơn in-sample; phải có OOS lift, kết quả sau cost,
 missing-data report và artifact tái tạo được.
+Full V1 requires validated primary/fallback pipelines and mandatory degradation scope.
+PRIMARY_ONLY_VALIDATED is a partial result, not completion of gap-resilient V1.
 
 ## Phase 7 — Passive inference runtime và prediction audit log
 
@@ -243,6 +289,8 @@ orchestrator.
 - Chạy data-health/anomaly gate độc lập trước model router. Router deterministic theo
   model-relative assessment: primary contract pass -> primary; primary fail nhưng fallback
   contract support -> fallback; còn lại `NO_PREDICTION`.
+- Execute selected role's processing/model/calibration artifacts, không dùng primary fitted
+  state cho fallback. Primary-only admission chỉ restricted diagnostics, không full V1 readiness.
 - Fallback chỉ xử lý feature gaps; primary inference error, missing/corrupt artifact và schema
   mismatch phải trả lỗi/fail closed, không âm thầm route sang fallback.
 - Idempotency theo instrument, `as_of`, horizon, feature-set version và model-bundle version.
@@ -296,6 +344,9 @@ bao nhiêu độ chính xác ở từng loại gap và có rollback model bundle
   `MINIMAL` có thể có prediction khi health pass nhưng không mặc nhiên được phép trade.
 - Đo slippage, fill assumptions và cost thực để thay cost proxy nghiên cứu.
 - Drill stale prediction, duplicate request, delayed event, degraded prediction và kill switch.
+- Define explicit consumer policy for validated fallback prediction vs NO_PREDICTION,
+  including existing positions and new entries; neither valid prediction nor fallback role
+  automatically permits trading. No production OMS implementation is moved into Phase 3.6.
 - Không cho predictEngine giữ quantity/leverage/order instruction.
 
 **Exit gate:** Paper PnL/risk/latency pass tiêu chí được định nghĩa từ OOS baseline; cost
@@ -338,9 +389,11 @@ latency, reproducibility và operational risk.
   -> 1 Dataset adapter
   -> 2 PIT features + missingness
   -> 3 Multi-horizon labels
-  -> 4 Baselines
+       ├─> 3.5 Real-data materialization ─┐
+       └─> 3.6 Input design research ───┴─> 4 Review + data confirmation + freeze + baselines
   -> 5 GBDT/calibration/fusion
-  -> 6 OOS backtest/report
+  -> 5.5 Research strategy simulation (theo spec riêng)
+  -> 6 Locked-OOS backtest/report
   -> 7 Passive runtime
   -> 9 Shadow
   -> 10 Paper + Risk/OMS integration
@@ -349,6 +402,10 @@ latency, reproducibility và operational risk.
 8 Historian prediction persistence: bắt đầu sau Phase 7, có thể chạy song song Phase 9
 12 GPU/DL/extensions: chỉ bắt đầu sau Phase 6 cho baseline tương ứng
 ```
+
+Phase 3.6 có thể khởi đầu semantics từ Phase-2/3 contracts mà không chờ Phase 3.5
+real-data acceptance. Hai nhánh chỉ hội tụ trước Phase-4 freeze/train; không biến
+coverage pending thành lý do chặn nghiên cứu hoặc V2 thành dependency của V1.
 
 ## Review focus khi viết implementation plan chi tiết
 

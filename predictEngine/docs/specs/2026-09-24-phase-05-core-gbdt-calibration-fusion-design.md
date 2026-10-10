@@ -21,6 +21,11 @@ artifacts và một fusion policy deterministic. Mỗi role bundle đóng gói i
 `ModelInputContract` và generated integration interface. LightGBM là core candidate, XGBoost là
 challenger; mọi artifact chỉ mang trạng thái `PRODUCTION_CANDIDATE` cho đến khi Phase 6/9 pass.
 
+**Phase-3.6 r2 amendment (2026-10-04):** mỗi role là một processing/model pipeline riêng,
+theo [design](../research/phase-03-6-model-input-contracts/dual-pipeline-design.md).
+Full V1 candidate completion cần cả hai pipelines và development evidence cho intended
+mandatory degradation classes; primary-only artifacts là partial progress, không full bundle.
+
 ## 1. Mục tiêu
 
 - Chứng minh GBDT có lift ổn định so với Phase 4 reference baseline trên cùng development folds,
@@ -90,6 +95,11 @@ Không được dùng làm predictor:
 LightGBM/XGBoost dùng native missing-value handling. Phase 5 không median-impute tree inputs và
 không tự tạo feature schema khác cho từng gap condition. Ordered columns là subset explicit trong
 contract của candidate, không tự động lấy mọi cột có prefix hợp lệ.
+
+Primary và fallback có thể có feature subsets/projection/config khác nhau. Freeze/persist
+role-specific processing manifests và explicit native-NaN/identity transforms; không copy
+primary fitted state/calibration. Feature derivation must match the Phase-4 frozen version/
+config. New unimplemented formula/provider is V2 work, not an implicit missing-value fix.
 
 ## 4. Kiến trúc tổng thể
 
@@ -317,6 +327,12 @@ Research defaults:
 Unsupported condition không được ghi vào routing capabilities. Runtime không được route sang
 fallback khi condition đó chưa được fallback contract hỗ trợ; nó cũng không được ép row quay về
 primary nếu primary contract đã fail.
+
+Nếu supported set rỗng: persist insufficient-support result, không retrain empty population
+và không vacuous PASS. Nếu set bỏ sót predeclared mandatory operating class: report partial
+progress, không complete V1 pair. Có thể tiếp tục primary study nhưng không xuất paired
+PRODUCTION_CANDIDATE cho scope đó. Điều chỉnh intended scope phải là reviewed generation
+mới; không nới gates/drop required classes sau khi nhìn kết quả cùng generation.
 
 ## 8. Hyperparameter optimization
 
@@ -560,10 +576,14 @@ TaskModelBundle
 ├── primary_calibration_or_identity       # direction only
 ├── primary_uncertainty_metadata
 ├── primary_model_input_contract
+├── primary_processing_manifest          # features/projection/transform policy + checksums
+├── primary_transform_or_identity        # role-owned fitted state / native-NaN identity
 ├── fallback_model
 ├── fallback_calibration_or_identity      # direction only
 ├── fallback_uncertainty_metadata
 ├── fallback_model_input_contract
+├── fallback_processing_manifest
+├── fallback_transform_or_identity
 ├── generated_input_interface             # canonical JSON + human-readable document
 └── task_bundle_manifest
 ```
@@ -596,6 +616,8 @@ hoặc thay bằng baseline.
 - task/horizon/model role/model family;
 - native model format/version/checksum;
 - primary/fallback `ModelInputContract` ID, schema version và checksum;
+- paired role-processing manifest IDs/config/checksums, input/output orders, preprocessing
+  state-or-identity and role compatibility, intended mandatory degradation classes;
 - generated integration-interface JSON/document references và checksums;
 - ordered predictor columns, type/shape/null/time/freshness semantics và feature implementation
   versions theo từng role;

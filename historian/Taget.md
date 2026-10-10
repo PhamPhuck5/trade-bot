@@ -175,9 +175,11 @@ GET /v1/datasets/exports/{id}/manifest
 GET /v1/datasets/exports/{id}/artifacts/{artifact_id}
 ```
 
-Latest price lấy từ indexed trade/candle hoặc optional coherent RAM cache with DB fallback. Không có snapshot endpoint ghép bốn feed giả cùng interval. Raw trades chỉ phục vụ retained range và trả `raw_retained_from` từ `raw_trade_retention_state`; statistics trả `statistics_retained_from` từ `statistics_retention_state.eol_through` theo instrument/duration/schema. Không boundary nào được suy từ `MIN(series_time)`. Long history ngoài statistics retention không tự rebuild qua query; raw archive export vẫn là flow riêng.
+Public query kiểm tra candle interval, OI native resolution, statistics duration và schema theo allowlist cấu hình trước khi chạm repository; allowlist chỉ được là subset không rỗng của capability pipeline thực sự tạo. Không endpoint nào đổi interval/resolution/duration/schema/source, nội suy hoặc làm tròn range để cố trả dữ liệu. Mọi range là UTC half-open `[start,end)` tùy ý; membership lần lượt theo `event_time`, `open_time`, `funding_time`, `sample_time`, `start_time`.
 
-Signed keyset cursor gồm version, query fingerprint, snapshot cutoff, last tuple; HMAC-SHA256, constant-time compare, không OFFSET. HTTP chỉ bounded event-time, không giả MVCC snapshot.
+Latest price chỉ lấy newest retained aggTrade; tuyệt đối không fallback sang closed candle. Batch nhiều symbol là all-or-nothing và phân biệt instrument không tồn tại, aggTrade stream chưa current và current stream chưa có retained observation. Không có snapshot endpoint ghép bốn feed giả cùng interval. Raw trades chỉ phục vụ retained range và trả `raw_retained_from` từ `raw_trade_retention_state`; statistics trả `statistics_retained_from` từ `statistics_retention_state.eol_through` theo instrument/duration/schema. Không boundary nào được suy từ `MIN(series_time)`. Long history ngoài statistics retention không tự rebuild qua query. Historian không export raw aggTrade; consumer cần raw history dùng trực tiếp Binance public archive.
+
+Signed keyset cursor gồm version, query fingerprint, snapshot cutoff, effective start, observed retention boundary và last tuple; HMAC-SHA256, constant-time compare, không OFFSET. Retention tiến qua effective start giữa các page làm cursor hết hiệu lực, không âm thầm clip lại. Instrument keyset dùng `(exchange,market_type,symbol)`, không dùng surrogate ID. HTTP chỉ bounded event-time, không giả MVCC snapshot.
 
 MCP: `server_info`, `server_status`, `get_latest_prices`, `get_candles`, `get_trades`, `get_funding_history`, `get_open_interest`, `get_market_statistics`, `get_instruments`, `check_data_freshness`, `find_data_gaps`, `request_training_export`, `request_training_export_profile`, `get_training_export`. REST/MCP dùng chung services/serialization. Không register `compare_assets`.
 
@@ -185,14 +187,13 @@ MCP: `server_info`, `server_status`, `get_latest_prices`, `get_candles`, `get_tr
 
 ```text
 exports/{id}/manifest.json
-exports/{id}/trades/market_type=.../symbol=.../date=.../part-*.parquet
-exports/{id}/market_statistics/duration=.../symbol=.../year=.../month=.../part-*.parquet
-exports/{id}/candles/interval=60/symbol=.../year=.../month=.../part-*.parquet
-exports/{id}/funding/...
-exports/{id}/open_interest/resolution=.../...
+exports/{id}/market_statistics/exchange=.../market_type=.../symbol=.../duration=.../year=.../month=.../part-*.parquet
+exports/{id}/candles/exchange=.../market_type=.../symbol=.../interval=60/year=.../month=.../part-*.parquet
+exports/{id}/funding/exchange=.../market_type=.../symbol=.../year=.../month=.../part-*.parquet
+exports/{id}/open_interest/exchange=.../market_type=.../symbol=.../resolution=.../year=.../month=.../part-*.parquet
 ```
 
-DB export dùng read-only `REPEATABLE READ`, ghi `snapshot_started_at`. Historical raw aggTrade stream trực tiếp verified archives sang Parquet, không rehydrate DB. Export theo dõi download trong `dataset_exports.progress`; completed statistics import không làm raw export skip source vì ZIP đã được xóa. Manifest giữ schemas/units/source semantics/archive URL+hash/splits/artifacts/rows/ranges/gaps/SHA. Publish atomic; failure không lộ partial.
+Một job nhận subset bất kỳ của `market_statistics`, `candles`, `funding`, `open_interest` và dùng chung một read-only `REPEATABLE READ` snapshot, ghi `snapshot_started_at`; raw aggTrade không thuộc export contract. Candle chỉ xuất closed row, funding chỉ có settlement, OI giữ đúng native resolution, statistics chỉ xuất final row và không fallback capability. Known gaps không làm job fail nhưng phải hiện đầy đủ trong manifest; non-final row trong range làm job bị từ chối. Manifest giữ request, instrument metadata snapshot, schemas/units/source semantics, logical chronological splits, artifacts/rows/ranges/gaps/SHA. Publish theo staging-directory atomic rename rồi DB completion transaction; failure không lộ partial.
 
 `training_full_v1` mặc định tạo đúng 15 selections cho BTCUSDT target và ETHUSDT/SOLUSDT context trên USD-M: candle 60s, statistics `PT1M` schema 1, funding, OI 60s và OI 300s cho mỗi instrument. Profile request/manifest version 2 freeze evaluation time, common static cutoff, per-selection cutoff và policy durations; version 1 cũ vẫn đọc được. Export không chứa raw aggTrade hoặc candle derived 5m/15m. Query REST/MCP hỗ trợ `{60,300,900}`, nhưng export candle capability chỉ `{60}`.
 
@@ -205,7 +206,7 @@ Host data root là `${AI_PROJECT_DATA_ROOT:-D:/AIproject}` và chứa durable Po
 - Statistics TTL cấu hình riêng theo duration, mặc định tất cả `null` để phục vụ training. Production deployment profile khuyến nghị `PT1M=90 ngày`, `PT1H=730 ngày`, `P1D/P1W/P1M/P1Y=null`; đây không phải runtime mode.
 - Statistics EOL xóa finalized row khỏi DB bằng bounded `DELETE`, không tạo recovery Parquet. Child chỉ xóa sau khi direct parent cần giữ đã final. Product không tự rebuild EOL range; nếu operator mở rộng retention rồi restart, desired-coverage planner mới tải lại Binance archive và rebuild phần thiếu.
 - Không CAGG/columnstore trước benchmark.
-- `/health/live`: process; `/health/ready`: runtime + required-provider hot catch-up; `/health/data`: startup progress, optional feeds, gaps, archive/statistics/retention/worker và lifecycle public-safe gồm active profile, raw collector state, `static_cutoff_status=pending|current|unavailable`, common/per-selection static cutoff và archive grace. Cutoff refresh thất bại xóa snapshot cũ và phát `static_cutoff_unavailable`; `intentionally_disabled` không phải worker failure.
+- `/health/live`: process; `/health/ready`: runtime + required-provider hot catch-up; `/health/data`: startup progress, optional feeds, gaps, archive/statistics/retention/worker và lifecycle public-safe gồm active profile, raw collector state, `static_cutoff_status=pending|current|unavailable`, common/per-selection static cutoff và archive grace. Health public chỉ trả stable aggregate code/count, `Cache-Control: no-store`; trước lần ready đầu là `degraded`, còn required stream đã current rồi stale/fail quá grace hoặc required runtime/critical worker hỏng là `failed`. Cutoff refresh thất bại xóa snapshot cũ và phát `static_cutoff_unavailable`; `intentionally_disabled` không phải worker failure. MVP không có `/metrics`.
 
 ## 8. Implementation order
 
@@ -217,8 +218,8 @@ Host data root là `${AI_PROJECT_DATA_ROOT:-D:/AIproject}` và chứa durable Po
 6. Complete trade pipeline: adaptive archive, hot aggTrade, trade statistics, reconciliation và retention.
 7. Candles, funding, OI và unified multi-duration statistics.
 8. Shared queries cùng REST/MCP data interfaces.
-9. Durable DB/archive-backed exports.
-10. Operations, health và deterministic Compose soak.
+9. Durable DB-backed exports cho candles/funding/OI/market statistics; raw aggTrade dùng public archive trực tiếp.
+10. Operational conformance, health projection và tám deterministic Compose acceptance scenarios; không dựng lại subsystem đã pass phase trước.
 11. Training runtime, static lifecycle/profile export và derived candle 5m/15m.
 
 Mỗi phase chỉ bắt đầu sau gate trước pass. Mark/index/BBO và microstructure nằm trong backlog, không đánh số như MVP phase. Chi tiết tại [`document/README.md`](./document/README.md).
@@ -227,7 +228,7 @@ Mỗi phase chỉ bắt đầu sau gate trước pass. Mark/index/BBO và micros
 
 - Compose/auth/MCP/lifecycle smoke pass.
 - Metadata observation không giả validity interval.
-- Rolling-daily/cold-adaptive archive, dynamic scratch floor, checksum/timestamp/retry/cleanup và direct export đúng.
+- Rolling-daily/cold-adaptive archive, dynamic scratch floor, checksum/timestamp/retry/cleanup đúng; raw aggTrade archive chỉ phục vụ statistics ingestion, không đi qua training-export subsystem.
 - Bootstrap 2020 không đưa raw trades hoặc expired fine statistics vào DB; live/recent repair không duplicate và archive replacement không double-count.
 - Statistics math/alignment/coverage đúng, gồm Monday UTC và calendar month/year.
 - Funding/OI option-C sparse semantics đúng.

@@ -59,11 +59,11 @@ OOS remains `SEALED/NOT_EVALUATED`; Phase 6 owns locked evaluation.
 ## Phase 4 offline baseline experiments
 
 Real snapshot run/replay, fresh whole-branch review and one TDD fix pass complete on 2026-10-06.
-303 tests PASS; current acceptance experiment is 62cc731ed40ac53f86d513ea. No merge/push yet.
+303 tests PASS; current acceptance experiment is 62cc731ed40ac53f86d513ea. Code integrated into main on 2026-10-10.
 See [acceptance](docs/acceptance/2026-10-06-phase-04-baseline-experiment.md) and
 [Phase-5 artifact handoff](docs/reports/phase-04-report.md). No production promotion or OOS evaluation.
 
-Run from the project environment, not the main checkout's older environment:
+Run from the synchronized project environment:
 
 ```powershell
 python -m predict_engine.experiments.cli --stage review-inputs `
@@ -93,9 +93,9 @@ growth. Low space/budget requires cleanup, not silent data truncation; no residu
 baseline-support.json requires >=8 evaluable folds for every required non-diagnostic baseline,
 not only the selected reference. corruption_v2 reports distinct mutations and affected support.
 
-`predictEngine` là subsystem input-driven. Caller bên ngoài chọn một trong hai nguồn dữ liệu
-và truyền input vào adapter; engine không tự tải archive, không polling Historian và không đọc
-database của Historian.
+`predictEngine` là subsystem input-driven. Engine công bố input contract của model/bundle;
+caller/orchestrator materialize dữ liệu phù hợp rồi truyền payload vào adapter. Engine không
+tự tải archive, không polling Historian và không đọc database của Historian.
 
 ## Archive file flow
 
@@ -121,7 +121,8 @@ batches = ArchiveFileSource().iter_batches(
 
 ## Historian service flow
 
-External orchestrator lấy payload từ Historian rồi truyền payload đó vào adapter:
+External orchestrator lấy payload theo interface do predictEngine công bố rồi truyền payload đó
+vào adapter:
 
 ```python
 from predict_engine.data.sources import HistorianServiceSource

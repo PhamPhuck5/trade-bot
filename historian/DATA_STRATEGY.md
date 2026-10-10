@@ -1,6 +1,6 @@
 # Chiến lược thu thập market data cho Historian
 
-> Tài liệu này giải thích rationale/domain. Khi khác với [`Taget.md`](./Taget.md), `Taget.md` thắng. Thiết kế chốt hiện chỉ giữ raw aggTrade nóng; archive history đi vào `market_statistics` hoặc direct Parquet export.
+> Tài liệu này giải thích rationale/domain. Khi khác với [`Taget.md`](./Taget.md), `Taget.md` thắng. Thiết kế chốt hiện chỉ giữ raw aggTrade nóng; archive history đi vào `market_statistics`. Historian không export raw aggTrade; consumer dùng trực tiếp Binance public archive khi cần raw history.
 
 ## Tóm tắt điều hành
 
@@ -9,7 +9,7 @@ Với MVP, tôi không khuyến nghị lưu mọi thứ theo cùng một mô hì
 | Dữ liệu | Bản chất | MVP nên ingest | Persist khuyến nghị |
 |---|---|---|---|
 | **Ticker / latest price** | state dẫn xuất từ trades | derive từ trade/candle | optional RAM cache; không có bảng latest riêng |
-| **Trades** | event | WebSocket | raw aggTrade nóng 1–7 ngày; archive stream thành statistics/export |
+| **Trades** | event | WebSocket | raw aggTrade nóng 1–7 ngày; archive chỉ stream thành statistics, raw history do consumer lấy trực tiếp từ Binance |
 | **OHLCV 1m** | aggregate state theo window | WS candle + REST reconcile | một row/candle đóng |
 | **Funding rate** | event định kỳ + current estimate | REST history; tùy chọn WS mark-price | lưu settlement; estimate nếu cần |
 | **Open interest** | state | REST polling 1–5 phút | sampled time-series |

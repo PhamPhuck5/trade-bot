@@ -15,6 +15,15 @@ Không triển khai các mục này trong MVP khi chưa có use case/benchmark v
 
 Chỉ thêm sau benchmark. Raw trade retention 1–7 ngày không mặc định columnstore.
 
+## DatasetV2 — yêu cầu upstream từ PredictEngine Phase 3.6
+
+Xem [datasetV2 model-input data packet](2026-10-04-dataset-v2-model-input-data.md):
+OI archive feasibility, aggregate-event moments, funding cadence evidence, durable
+mark/index/BBO và PIT metadata. Mỗi mục có độ khó, vấn đề, điều kiện mở và storage
+boundary. Không tự triển khai, không sửa contract V1, không chặn PredictEngine V1.
+Revision p36-r2 bổ sung optional availability/delivery/revision evidence (H-V2-06);
+không cần upstream feature mới để thiết kế ROBUST8 fallback V1.
+
 ## Market data — mark/index/BBO
 
 Chỉ tạo historical hypertable khi cadence/use case đã chốt. RAM latest cache không là durable contract.
