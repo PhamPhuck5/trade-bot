@@ -4,7 +4,10 @@ import json
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from predict_engine.runtime.loading import LocalHorizonBundle
 
 from predict_engine.datasets.artifacts import _json_bytes
 from predict_engine.experiments.assessment import assess_inputs
@@ -180,6 +183,17 @@ def load_horizon(root: Path) -> LoadedHorizon:
     if any(gates[role]["contract"]["role"] != role for role in gates):
         raise ExperimentError("MODEL_INPUT_CONTRACT_MISMATCH")
     return LoadedHorizon(manifest, models, metadata, gates)
+
+
+def load_horizon_bundle(
+    activation_path: Path, *, allow_primary_only_diagnostics: bool = False
+) -> LocalHorizonBundle:
+    """Phase-7 boundary: admit Phase-6 evidence before loading any selected estimator."""
+    from predict_engine.runtime.loading import load_runtime_bundle
+
+    return load_runtime_bundle(
+        activation_path, allow_primary_only_diagnostics=allow_primary_only_diagnostics
+    )
 
 
 def common_conditions(units: list[dict[str, Any]]) -> list[str]:
