@@ -14,6 +14,13 @@ task contracts, còn horizon router chỉ chọn fallback khi primary fail vì c
 mọi fallback task contract đều pass và condition thuộc validated intersection. Runtime không tự
 gọi Historian, exchange, broker hoặc Risk/OMS.
 
+**Binding Phase-3.6 r2 amendment (2026-10-04):** implement two role-specific end-to-end
+processing/model pipelines, following
+[design](../research/phase-03-6-model-input-contracts/dual-pipeline-design.md).
+Pure feature/PIT work may be shared; projection, transform state, estimator, calibration
+and uncertainty follow the selected task/horizon/role manifest. This amendment is a plan
+requirement, not a claim runtime already implements it.
+
 **Tech Stack:** Python 3.13, Pydantic 2, standard-library
 `argparse`/`hashlib`/`json`/`math`/`pathlib`/`time`, Phase 1–3 data/feature contracts, Phase 5
 native model/bundle adapters, pytest, Ruff, mypy strict.
@@ -27,8 +34,34 @@ native model/bundle adapters, pytest, Ruff, mypy strict.
 
 ## Global Constraints
 
+### Execution amendment — 2026-10-10
+
+Execute the seven tasks inline on `feature/predict-engine-phase-07-runtime`, based on
+Phase-6 HEAD `11e0e85`. The approved design and user's instruction authorize implementation
+and adaptation; this amendment preserves its routing/admission semantics.
+
+- Reuse `experiments.contracts.ModelInputContract` verbatim, including uppercase roles,
+  canonical IDs, mandatory classes and predictor order. The older illustrative contract
+  definitions below are superseded by the implemented Phase-4/5 contract.
+- Add runtime processing bindings alongside canonical contracts, never rewrite trained
+  contracts. Native identity transforms, calibration, anomaly and fusion reuse Phase-5
+  adapters; only the selected role executes these artifacts.
+- Reuse the canonical partial-window/bounded-delay material classes and their intersections,
+  including combined conditions; do not collapse a combination into an invented condition.
+- Local activation descriptors bind Phase-5 bundles to immutable Phase-6 metadata receipts.
+  Metadata admission precedes native model loading. `describe` reads verified metadata only;
+  it does not read prediction tables, raw batches, datasets or model binaries into estimators.
+- PRIMARY_ONLY_VALIDATED requires explicit restricted diagnostic admission. Real source
+  handoff is currently BLOCKED; controlled fixture evidence certifies runtime software only.
+  No retraining, OOS unlock, repair of old publications or automatic promotion is authorized.
+- Existing PIT/processing/loaders are reused, with focused regression coverage. The inherited
+  Phase-6 full suite already passed 718 tests; Phase-7 final verification reruns the full suite.
+
 - Phase 7 chỉ bắt đầu sau khi Phase 5 tạo loadable `HorizonPredictionBundle` và Phase 6 gắn
   `OOS_VALIDATED_CANDIDATE` hoặc `PRIMARY_ONLY_VALIDATED` theo horizon.
+- Full V1 serving requires a validated primary/fallback pair and the required operating
+  classes. PRIMARY_ONLY_VALIDATED admission is explicitly restricted diagnostic/research
+  mode, not full acceptance or implicit deployment/promotion approval.
 - `predictEngine` sở hữu model input semantics; orchestrator chỉ transport/materialize payload
   theo generated interface.
 - Không có Historian/exchange/broker/database client, polling, scheduler hoặc archive-path reader.
@@ -96,6 +129,29 @@ predictEngine/
 4. Future `as_of` trong clock-skew tolerance: effective cutoff clamp về `received_at`.
 5. Một horizon input/bundle/model lỗi: horizon đó fail closed, horizon khác vẫn chạy; primary error
    không gọi fallback.
+6. CORE14/21 primary and ROBUST8 fallback use independent processing/fitted state; invalid
+   role swaps fail closed. Reusing pure market_v1 builders does not merge model pipelines.
+7. Known negative/NaN/Inf ages, invalid/null masks or nonfinite/out-of-range coverage are
+   INVALID, not degradation; no fallback activation to hide structural corruption.
+
+## r2 task deltas — mandatory additions to the implementation steps below
+
+- Task 1/2: bind each role processing manifest/checksum to contract/task/horizon/role;
+  validate input/output projection and transform-or-identity references. Publish full typed
+  input union without making primary-only diagnostic admission count as paired completion.
+- Task 3: test and implement distinct primary/fallback projections/configs (14/21 vs 32 is
+  a proposed fixture, not fixed allowlist). Cache only identical pure derivations keyed by
+  complete PipelineSpec; preserve original health through numerical transforms.
+- Task 3 Step 5: before freshness/coverage comparison, validate masks/value consistency,
+  finite observed values, finite/nonnegative known ages, finite [0,1] coverage and observed
+  age presence. Missing map keys are INVALID, not coverage=0 degradation. The evaluator
+  example below predates r2; these guards must be added with failing tests before reuse.
+- Task 4/5: primary→fallback only for validated data degradation; primary/fallback→primary
+  recovery at next eligible decision. Execute only selected role models/transforms/calibrators;
+  malformed/incompatible artifacts or model errors remain errors, never cross-role recovery.
+- Final integration/acceptance: demonstrate both pipelines, supported window-gap and bounded
+  delay cases, role recovery, output/replay parity and restricted primary-only admission.
+  Primary-only tests below are negative/partial-mode coverage, not full V1 completion tests.
 
 ---
 
@@ -1967,6 +2023,8 @@ git commit -m "feat(predict-engine): publish task-aware passive runtime"
 - [ ] Fallback cần contracted degradation, validated condition intersection và tất cả fallback task
   contracts pass.
 - [ ] `PRIMARY_ONLY_VALIDATED` hoạt động khi hoàn toàn không có fallback artifact.
+- [ ] Full V1 acceptance requires both validated role pipelines; the primary-only case above
+  is restricted diagnostic coverage only, not complete gap-resilient serving readiness.
 - [ ] Primary error/artifact/schema mismatch không gọi fallback; fallback error không gọi primary.
 - [ ] Anomaly có projection contract/version riêng; `SUSPICIOUS` warning, `UNSAFE` block.
 - [ ] Direction probabilities, return, risk và fused score đều finite/validated.
