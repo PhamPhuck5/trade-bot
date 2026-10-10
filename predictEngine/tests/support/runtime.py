@@ -6,6 +6,7 @@ from predict_engine.runtime.bundles import (
     AnomalyBinding,
     AnomalyDecision,
     HorizonBundleCapabilities,
+    ModelInferenceError,
     ProcessingBinding,
 )
 from predict_engine.runtime.contracts import (
@@ -115,7 +116,7 @@ class FixtureBundle:
     def predict_task(self, task, role, predictors):
         self.calls.append((task, role, predictors))
         if self.throw_task == task:
-            raise RuntimeError("controlled model exception")
+            raise ModelInferenceError("controlled model exception")
         if task == TaskName.DIRECTION:
             return DirectionTaskOutput(probabilities=(0.2, 0.3, 0.5))
         if task == TaskName.FORWARD_RETURN:

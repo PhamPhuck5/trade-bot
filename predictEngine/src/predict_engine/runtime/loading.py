@@ -19,7 +19,9 @@ from predict_engine.models.artifacts import resolve_file
 from predict_engine.runtime.bundles import (
     AnomalyBinding,
     AnomalyDecision,
+    ArtifactRuntimeError,
     HorizonBundleCapabilities,
+    ModelInferenceError,
     ProcessingBinding,
     payload_checksum,
 )
@@ -140,7 +142,10 @@ class LocalHorizonBundle:
         key = (task, role)
         if key not in self._models:
             directory = self._root / self._manifest["tasks"][task][role]["path"]
-            model = adapters.load_native(directory)
+            try:
+                model = adapters.load_native(directory)
+            except (OSError, ValueError, KeyError) as exc:
+                raise ArtifactRuntimeError("MODEL_ARTIFACT_UNAVAILABLE") from exc
             if model.contract != binding.contract:
                 raise ValueError("MODEL_INPUT_CONTRACT_MISMATCH")
             self._models[key] = model
@@ -150,7 +155,10 @@ class LocalHorizonBundle:
                 for name, value in zip(binding.contract.predictor_columns, predictors, strict=True)
             }
         )
-        result = adapters.predict(self._models[key], rows)
+        try:
+            result = adapters.predict(self._models[key], rows)
+        except Exception as exc:
+            raise ModelInferenceError("native_inference_failed") from exc
         if task == TaskName.DIRECTION:
             result = calibration.apply(result, dict(binding.calibration))
             return DirectionTaskOutput(

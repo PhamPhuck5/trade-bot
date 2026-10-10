@@ -24,6 +24,18 @@ def payload_checksum(payload: object) -> str:
     return sha256(_json_bytes(payload)).hexdigest()
 
 
+class BundleRuntimeError(RuntimeError):
+    pass
+
+
+class ModelInferenceError(BundleRuntimeError):
+    pass
+
+
+class ArtifactRuntimeError(BundleRuntimeError):
+    pass
+
+
 class ProcessingBinding(FrozenModel):
     contract: ModelInputContract
     pipeline: PipelineSpec
