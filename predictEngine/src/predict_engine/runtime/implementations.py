@@ -2,11 +2,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from math import ceil
 from typing import Any
+
+from pydantic import JsonValue
 
 from predict_engine.data.contracts import InstrumentKey, MarketType
 from predict_engine.experiments.contracts import ModelInputContract
 from predict_engine.features import FeaturePipeline, FeatureSetConfig, PointInTimeView
+from predict_engine.features.trade_activity import NAMES as TRADE_ACTIVITY_NAMES
 from predict_engine.runtime.contracts import InputRequirementSpec, PipelineSpec
 
 type PipelineFactory = Callable[[dict[str, Any]], FeaturePipeline]
@@ -54,6 +58,7 @@ class FeaturePipelineRegistry:
         self.validate(spec, contract)
         config = self.create(spec).config
         names = {r.name for r in contract.rules}
+        required_names: list[JsonValue] = [name for name in sorted(names)]
         specs = [
             InputRequirementSpec(
                 requirement_id="price-anchor-and-bars",
@@ -61,7 +66,10 @@ class FeaturePipelineRegistry:
                 schema_version="market_data_batch_v1",
                 parameters={
                     "instrument_binding": "request",
-                    "data_types_any_of": ["agg_trade", "candle", "market_statistics"],
+                    "data_types_any_of": ["agg_trade", "market_statistics"]
+                    if names.intersection(TRADE_ACTIVITY_NAMES)
+                    else ["agg_trade", "candle", "market_statistics"],
+                    "required_feature_names": required_names,
                     "lookback_minutes": config.maximum_lookback_minutes + 1,
                     "availability_policy": contract.source_time_policy,
                 },
@@ -81,7 +89,11 @@ class FeaturePipelineRegistry:
                         parameters={
                             "instrument_binding": "request",
                             "data_types_any_of": [kind],
-                            "lookback_minutes": config.maximum_lookback_minutes + 1,
+                            "lookback_minutes": max(
+                                config.maximum_lookback_minutes + 1,
+                                ceil(max(r.maximum_age_seconds for r in contract.rules) / 60) + 1,
+                            ),
+                            "include_last_observation_before_start": True,
                             "availability_policy": contract.source_time_policy,
                         },
                     )

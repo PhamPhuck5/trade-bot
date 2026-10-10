@@ -203,3 +203,50 @@ def test_malformed_task_output_fails_closed_before_fusion():
     result = engine.predict_without_audit(request(), received_at=NOW).results[0]
     assert result.reason == "FUSION_UNAVAILABLE"
     assert result.predictions is None
+
+
+def test_role_and_task_specific_pipeline_versions_are_executable():
+    from predict_engine.features import FeaturePipeline, FeatureSetConfig
+    from predict_engine.runtime.bundles import HorizonBundleCapabilities
+    from predict_engine.runtime.contracts import PipelineSpec
+    from predict_engine.runtime.features import FeaturePipelineRegistry
+    from tests.support.runtime import binding, contract
+
+    bundle = FixtureBundle()
+    payload = bundle.capabilities.model_dump(mode="json")
+    spec = PipelineSpec(
+        implementation_id="fixture",
+        version="test_market_v2",
+        config={"version": "test_market_v2", "return_windows_minutes": [1, 5]},
+    )
+    primary = contract(task="forward_return", names=("range_1m",)).model_copy(
+        update={"feature_version": "test_market_v2"}
+    )
+    fallback = contract(task="forward_return", role="FALLBACK", names=("range_1m",)).model_copy(
+        update={
+            "feature_version": "test_market_v2",
+            "paired_primary_id": binding(primary, spec).contract_id,
+        }
+    )
+    payload["bindings"]["forward_return"] = {
+        "PRIMARY": binding(primary, spec).model_dump(mode="json"),
+        "FALLBACK": binding(fallback, spec).model_dump(mode="json"),
+    }
+    bundle.capabilities = HorizonBundleCapabilities.model_validate(payload)
+    registry = FeaturePipelineRegistry(
+        {
+            ("market", "market_v1"): lambda cfg: FeaturePipeline(
+                FeatureSetConfig.model_validate(cfg)
+            ),
+            ("fixture", "test_market_v2"): lambda cfg: FeaturePipeline(
+                FeatureSetConfig.model_validate(cfg)
+            ),
+        }
+    )
+    catalog = BundleCatalog.from_loaded((bundle,), registry=registry)
+    engine = InferenceRuntime(catalog, registry=registry)
+    result = engine.predict_without_audit(request(), received_at=NOW).results[0]
+    assert result.status == PredictionStatus.PREDICTED
+    assert [len(v) for _, _, v in bundle.calls] == [2, 1, 2]
+    assert result.task_lineage[1].pipeline_version == "test_market_v2"
+    assert len(result.feature_diagnostics) == 2

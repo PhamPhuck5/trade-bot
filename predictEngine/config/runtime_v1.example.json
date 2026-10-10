@@ -1,0 +1,12 @@
+{
+  "bundle_paths": {},
+  "policy": {
+    "maximum_request_delay_seconds": null,
+    "late_request_action": "warn",
+    "maximum_future_skew_seconds": 0,
+    "block_unknown_health": false,
+    "audit_enabled": true,
+    "allow_primary_only_diagnostics": false
+  },
+  "audit_jsonl_path": null
+}

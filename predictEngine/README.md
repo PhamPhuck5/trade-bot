@@ -253,3 +253,56 @@ Deferred Minor limits are extreme finite arithmetic overflow and omitted prefix/
 gap-summary spans; see the report for their scope.
 See [acceptance evidence](docs/acceptance/2026-10-07-phase-05-5-strategy-simulation.md) and
 [operator report](docs/reports/phase-05-5-report.md) for receipts, limits and verification scope.
+
+## Phase 7: passive inference runtime
+
+Active bundles publish the unchanged canonical `ModelInputContract` for every
+`task × horizon × role`, alongside processing bindings and deterministic input requirements.
+The external caller materializes normalized observations and supplies `MarketDataBatch` payloads.
+Runtime owns the PIT cutoff, exact projection, role-specific processing/models/calibration,
+anomaly gate and frozen fusion. It never queries Historian, an exchange or a broker.
+
+Primary runs only when all primary task contracts pass. Dedicated fallback runs only for
+validated data degradation when all fallback task contracts pass and every material class
+belongs to the validated horizon intersection. Global feature tier/profile is diagnostic.
+Malformed health, schema/artifact errors and inference exceptions fail closed. The next
+healthy request returns to primary. A failed horizon preserves the others.
+
+Late arrival is configurable. Future clock skew is rejected or clamped to `received_at`;
+records unavailable at that effective cutoff stay excluded. Optional append-only JSONL audit
+includes payload fingerprint, contract assessments, role/model/processing/calibration/uncertainty
+lineage and latency. Audit failure adds a warning without rerunning models or losing predictions.
+No audit sink means `disabled`, rather than a fictitious write acknowledgment.
+
+```python
+from pathlib import Path
+from predict_engine.models.bundles import load_horizon_bundle
+from predict_engine.runtime import BundleCatalog, InferenceRuntime, JsonlAuditSink, PredictionRequest
+
+bundle = load_horizon_bundle(Path("artifacts/activation-h5.json"))
+runtime = InferenceRuntime(BundleCatalog.from_loaded((bundle,)),
+                           audit_sink=JsonlAuditSink(Path("artifacts/predictions.jsonl")))
+request = PredictionRequest.model_validate_json(Path("request.json").read_bytes())
+prediction = runtime.predict(request)
+```
+
+```powershell
+uv run predict-engine-runtime describe --runtime-config config/runtime_v1.example.json --instrument binance:usd_m_perpetual:BTCUSDT --horizons 5,60
+uv run predict-engine-runtime predict --runtime-config runtime-config.json --request request.json
+```
+
+`bundle_paths` in runtime config point to local activation **descriptor JSON files**, not an
+unvalidated model directory. Descriptor fields: `schema_version: 1`, `bundle_root`,
+`evaluation_root`, `evaluation_checksums_sha256`, and `feature_manifest_path`. Relative paths
+resolve from the containing descriptor/config. Admission verifies the frozen Phase-6 candidate
+digest, canonical consumption receipt, gate decision and feature configuration reference before
+loading any estimator. `describe` verifies local publication hashes and reads metadata; it does
+not deserialize native estimators or open raw market batches/dataset/prediction tables.
+`predict` loads only selected role estimators. Publications are trusted, immutable local artifacts.
+
+`PRIMARY_ONLY_VALIDATED` requires `policy.allow_primary_only_diagnostics: true` and is reported
+as restricted diagnostics, with no active fallback. It does not establish paired V1 readiness.
+The supplied example has no active bundles: the real Phase-6 handoff is still **BLOCKED** and
+real OOS remains sealed. Runtime fixture tests do not promote those rejected research artifacts.
+CLI JSON records individual activation failures; exit `0` means a request/description was
+processed, while invalid config/request JSON exits `2`. Consumers inspect each prediction status.

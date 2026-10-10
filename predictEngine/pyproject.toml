@@ -30,6 +30,7 @@ predict-engine-baselines = "predict_engine.experiments.cli:main"
 predict-engine-candidates = "predict_engine.models.cli:main"
 predict-engine-simulate = "predict_engine.simulation.cli:main"
 predict-engine-validate = "predict_engine.validation.cli:main"
+predict-engine-runtime = "predict_engine.runtime.cli:entrypoint"
 
 [dependency-groups]
 dev = [

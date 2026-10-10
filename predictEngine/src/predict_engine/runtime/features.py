@@ -5,6 +5,8 @@ from enum import StrEnum
 from math import isfinite, isnan
 from typing import Any
 
+from pydantic import field_serializer
+
 from predict_engine.data.contracts import FrozenModel, InstrumentKey, MarketDataBatch
 from predict_engine.experiments.assessment import _role_health
 from predict_engine.experiments.contracts import ModelInputContract
@@ -87,6 +89,10 @@ class ContractAssessment(FrozenModel):
     conditions: frozenset[str] = frozenset()
     reasons: tuple[str, ...] = ()
     health: dict[str, Any] = {}
+
+    @field_serializer("conditions")
+    def serialize_conditions(self, value: frozenset[str]) -> list[str]:
+        return sorted(value)
 
 
 def _invalid(reason: str) -> ContractAssessment:

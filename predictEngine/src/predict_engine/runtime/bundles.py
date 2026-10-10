@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from hashlib import sha256
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from predict_engine.runtime.implementations import FeaturePipelineRegistry
 
 from pydantic import Field, model_validator
 
@@ -152,8 +155,18 @@ class LoadedHorizonBundle(Protocol):
 
 
 class BundleCatalog:
-    def __init__(self, bundles: dict[int, LoadedHorizonBundle]) -> None:
+    def __init__(
+        self,
+        bundles: dict[int, LoadedHorizonBundle],
+        *,
+        activation_failures: dict[int, str] | None = None,
+        registry: FeaturePipelineRegistry | None = None,
+    ) -> None:
+        from predict_engine.runtime.implementations import FeaturePipelineRegistry
+
         self._bundles = dict(bundles)
+        self._activation_failures = dict(activation_failures or {})
+        self._registry = registry or FeaturePipelineRegistry.default()
 
     @classmethod
     def from_loaded(
@@ -161,10 +174,11 @@ class BundleCatalog:
         values: tuple[LoadedHorizonBundle, ...],
         *,
         allow_primary_only_diagnostics: bool = False,
+        registry: FeaturePipelineRegistry | None = None,
     ) -> BundleCatalog:
         from predict_engine.runtime.implementations import FeaturePipelineRegistry
 
-        registry = FeaturePipelineRegistry.default()
+        registry = registry or FeaturePipelineRegistry.default()
         bundles: dict[int, LoadedHorizonBundle] = {}
         for bundle in values:
             c = HorizonBundleCapabilities.model_validate(bundle.capabilities.model_dump())
@@ -178,7 +192,14 @@ class BundleCatalog:
             for gate in c.anomaly_bindings.values():
                 registry.validate(gate.pipeline, gate.contract)
             bundles[c.horizon_minutes] = bundle
-        return cls(bundles)
+        return cls(bundles, registry=registry)
 
     def get_optional(self, horizon_minutes: int) -> LoadedHorizonBundle | None:
         return self._bundles.get(horizon_minutes)
+
+    def activation_failure(self, horizon_minutes: int) -> str | None:
+        return self._activation_failures.get(horizon_minutes)
+
+    @property
+    def registry(self) -> FeaturePipelineRegistry:
+        return self._registry

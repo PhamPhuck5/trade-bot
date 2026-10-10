@@ -18,7 +18,9 @@ def test_union_preserves_canonical_contracts_and_deduplicates_bound_series():
     assert manifest.contracts[5][TaskName.DIRECTION][ModelRole.PRIMARY] == (
         bundle.capabilities.bindings[TaskName.DIRECTION][ModelRole.PRIMARY].contract
     )
-    assert len(manifest.materialization_union) == 1
+    # Three identical primary contracts and three identical fallback contracts each deduplicate.
+    assert len(manifest.materialization_union) == 2
+    assert len({r.resolved_requirement_id for r in manifest.materialization_union}) == 2
     assert manifest.materialization_union[0].instrument == BTC
     assert manifest.materialization_union[0].parameters["lookback_minutes"] == 61
 
@@ -60,3 +62,49 @@ def test_unknown_pipeline_rejected_before_activation():
                 )(),
             )
         )
+
+
+def test_sparse_funding_requirement_preserves_last_observation_and_age_budget():
+    from predict_engine.runtime.implementations import FeaturePipelineRegistry
+    from tests.support.runtime import binding, contract
+
+    c = contract(names=("funding_rate",))
+    c = c.model_copy(
+        update={
+            "rules": tuple(r.model_copy(update={"maximum_age_seconds": 21600}) for r in c.rules)
+        }
+    )
+    requirements = FeaturePipelineRegistry.default().requirements(binding(c).pipeline, c)
+    funding = next(r for r in requirements if r.requirement_id == "funding")
+    assert funding.parameters["lookback_minutes"] >= 361
+    assert funding.parameters["include_last_observation_before_start"] is True
+
+
+def test_trade_activity_requirement_cannot_offer_candle_as_sufficient_source():
+    from predict_engine.runtime.implementations import FeaturePipelineRegistry
+    from tests.support.runtime import binding, contract
+
+    c = contract(names=("log_agg_event_count_1m",))
+    requirements = FeaturePipelineRegistry.default().requirements(binding(c).pipeline, c)
+    requirement = next(r for r in requirements if r.requirement_id == "price-anchor-and-bars")
+    assert "candle" not in requirement.parameters["data_types_any_of"]
+    assert requirement.parameters["required_feature_names"] == ("log_agg_event_count_1m",)
+
+
+def test_explicit_context_binding_and_unknown_requirement_kind():
+    from predict_engine.runtime.contracts import InputRequirementSpec
+    from predict_engine.runtime.requirements import resolve_requirement
+
+    item = InputRequirementSpec(
+        requirement_id="context",
+        kind="market_series_v1",
+        schema_version="market_data_batch_v1",
+        parameters={
+            "instrument_binding": "explicit",
+            "instrument": {**BTC.model_dump(mode="json"), "symbol": "ETHUSDT"},
+        },
+    )
+    resolved = resolve_requirement(item, BTC)
+    assert resolved.instrument.symbol == "ETHUSDT"
+    with pytest.raises(ValueError, match="MODEL_INPUT_IMPLEMENTATION_UNAVAILABLE"):
+        resolve_requirement(item.model_copy(update={"kind": "unknown"}), BTC)

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development
 > (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use
-> checkbox (`- [ ]`) syntax for tracking.
+> checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Xây runtime inference thụ động, task-aware cho `predictEngine`: bundle công bố chính xác
 input từng model cần, orchestrator cung cấp payload, engine đánh giá primary/fallback contract,
@@ -170,7 +170,7 @@ predictEngine/
 - Produces: `TaskName`, `ModelRole`, `ModelInputContract`, `PredictionRequest`,
   `TaskPredictions`, `HorizonPredictionResult`, `PredictionEnvelope`, `RuntimePolicy`.
 
-- [ ] **Step 1: Viết failing contract tests**
+- [x] **Step 1: Viết failing contract tests**
 
 ```python
 def model_contract(*, task, horizon, role) -> ModelInputContract:
@@ -248,7 +248,7 @@ def test_runtime_default_allows_late_request_but_not_future_cutoff() -> None:
     assert policy.maximum_future_skew_seconds == 0
 ```
 
-- [ ] **Step 2: Chạy test để xác nhận RED**
+- [x] **Step 2: Chạy test để xác nhận RED**
 
 ```bash
 cd predictEngine
@@ -257,7 +257,7 @@ uv run pytest tests/unit/runtime/test_contracts.py -v
 
 Expected: FAIL vì package runtime chưa tồn tại.
 
-- [ ] **Step 3: Implement canonical contract identity, requirements và rules**
+- [x] **Step 3: Implement canonical contract identity, requirements và rules**
 
 Create `runtime/contracts.py` với các types sau:
 
@@ -368,7 +368,7 @@ class ModelInputContract(FrozenModel):
         return self
 ```
 
-- [ ] **Step 4: Implement request and finite output contracts**
+- [x] **Step 4: Implement request and finite output contracts**
 
 Append to `runtime/contracts.py`:
 
@@ -507,7 +507,7 @@ class PredictionEnvelope(FrozenModel):
     warnings: tuple[str, ...] = ()
 ```
 
-- [ ] **Step 5: Implement availability-oriented config**
+- [x] **Step 5: Implement availability-oriented config**
 
 Create `runtime/config.py`:
 
@@ -532,7 +532,7 @@ class RuntimePolicy(FrozenModel):
     audit_enabled: bool = True
 ```
 
-- [ ] **Step 6: Chạy tests và commit**
+- [x] **Step 6: Chạy tests và commit**
 
 ```bash
 cd predictEngine
@@ -561,7 +561,7 @@ Expected: tests/static checks PASS.
 - Produces: `LoadedHorizonBundle`, `HorizonBundleCapabilities`, `BundleCatalog`,
   `RequirementRequest`, `InputRequirementManifest`, `RequirementPlanner.describe()`.
 
-- [ ] **Step 1: Viết failing bundle/requirement tests**
+- [x] **Step 1: Viết failing bundle/requirement tests**
 
 ```python
 def test_bundle_preserves_contract_per_task_and_role() -> None:
@@ -593,7 +593,7 @@ def test_unknown_requirement_kind_rejects_bundle_before_activation() -> None:
         BundleCatalog.from_loaded((fake_bundle(requirement_kind="unknown_v9"),))
 ```
 
-- [ ] **Step 2: Chạy test để xác nhận RED**
+- [x] **Step 2: Chạy test để xác nhận RED**
 
 ```bash
 cd predictEngine
@@ -602,7 +602,7 @@ uv run pytest tests/unit/runtime/test_bundles_requirements.py -v
 
 Expected: FAIL vì catalog/requirement planner chưa tồn tại.
 
-- [ ] **Step 3: Implement bundle topology và loader boundary**
+- [x] **Step 3: Implement bundle topology và loader boundary**
 
 Create `runtime/bundles.py`:
 
@@ -743,7 +743,7 @@ class BundleCatalog:
 `models.bundles.load_horizon_bundle(path)` phải verify bundle/contract/model/anomaly/fusion
 checksums trước khi trả `LoadedHorizonBundle`; loader không query network hoặc tự thay artifact.
 
-- [ ] **Step 4: Implement requirement publication và union**
+- [x] **Step 4: Implement requirement publication và union**
 
 Create `runtime/requirements.py` với exact public types/functions:
 
@@ -801,7 +801,7 @@ def resolve_requirement(requirement, instrument):
 deduplicate theo `resolved_requirement_id`, sort ID trước khi tạo tuple và giữ nguyên nested
 contract map trong manifest.
 
-- [ ] **Step 5: Chạy tests và commit**
+- [x] **Step 5: Chạy tests và commit**
 
 ```bash
 cd predictEngine
@@ -827,7 +827,7 @@ Expected: PASS; manifest không chứa Historian endpoint/query/cursor/retry.
 - Produces: `FeaturePipelineRegistry`, `RuntimeFeatureAssembler`, `PredictorProjector`,
   `ContractEvaluator`, `HorizonInputAssessor`, `HorizonInputAssessment`.
 
-- [ ] **Step 1: Viết failing tests cho task-specific pipelines và model-relative assessment**
+- [x] **Step 1: Viết failing tests cho task-specific pipelines và model-relative assessment**
 
 ```python
 def test_three_tasks_can_build_and_project_different_vectors() -> None:
@@ -880,7 +880,7 @@ def test_global_tier_does_not_override_contract_result() -> None:
     assert result.all_primary_passed is True
 ```
 
-- [ ] **Step 2: Chạy tests để xác nhận RED**
+- [x] **Step 2: Chạy tests để xác nhận RED**
 
 ```bash
 cd predictEngine
@@ -892,7 +892,7 @@ Expected: FAIL vì `runtime.features` chưa tồn tại.
 Các unit test dùng registry inject hai deterministic factories `market_v1` và
 `test_market_v2`; không yêu cầu implement production `market_v2` trong Phase 7.
 
-- [ ] **Step 3: Implement pipeline registry và request-local feature cache**
+- [x] **Step 3: Implement pipeline registry và request-local feature cache**
 
 Create `runtime/features.py`:
 
@@ -972,7 +972,7 @@ class RuntimeFeatureAssembler:
 Imports thực tế phải gồm `json` và `datetime`. Registry hiện chỉ đăng ký `market_v1`; thêm pipeline
 sau này là thêm factory + tests, không sửa contract envelope hoặc router.
 
-- [ ] **Step 4: Implement exact predictor projection**
+- [x] **Step 4: Implement exact predictor projection**
 
 ```python
 class PredictorProjector:
@@ -1005,7 +1005,7 @@ class PredictorProjector:
         return tuple(output)
 ```
 
-- [ ] **Step 5: Implement contract evaluator with degradation/invalid separation**
+- [x] **Step 5: Implement contract evaluator with degradation/invalid separation**
 
 ```python
 class ContractFailureKind(StrEnum):
@@ -1099,7 +1099,7 @@ class ContractEvaluator:
 `allow_missing=True` chỉ hợp lệ khi corresponding mask/value columns đã có trong fallback
 predictor contract; bundle validation ở Task 2 phải reject contract vi phạm invariant này.
 
-- [ ] **Step 6: Implement horizon assessor**
+- [x] **Step 6: Implement horizon assessor**
 
 ```python
 class HorizonInputAssessment(FrozenModel):
@@ -1179,7 +1179,7 @@ class HorizonInputAssessor:
         )
 ```
 
-- [ ] **Step 7: Chạy tests và commit**
+- [x] **Step 7: Chạy tests và commit**
 
 ```bash
 cd predictEngine
@@ -1208,7 +1208,7 @@ Expected: PASS; global tier/profile không xuất hiện trong eligibility logic
 - Produces: `RequestTimeDecision`, `GateDecision`, `RouteDecision`, `evaluate_request_time()`,
   `evaluate_advisory_health()`, `route_model()`.
 
-- [ ] **Step 1: Viết failing time/health tests**
+- [x] **Step 1: Viết failing time/health tests**
 
 ```python
 def test_late_request_warns_without_changing_as_of() -> None:
@@ -1248,7 +1248,7 @@ def test_unknown_health_warns_but_unsafe_blocks() -> None:
     assert evaluate_advisory_health(HealthState.UNSAFE, RuntimePolicy()).allowed is False
 ```
 
-- [ ] **Step 2: Viết failing routing matrix tests**
+- [x] **Step 2: Viết failing routing matrix tests**
 
 ```python
 def test_all_primary_contracts_pass_routes_primary() -> None:
@@ -1295,7 +1295,7 @@ def test_unsupported_or_fallback_failed_condition_abstains() -> None:
     assert failed.reason == "FALLBACK_CONTRACT_FAILED"
 ```
 
-- [ ] **Step 3: Chạy tests để xác nhận RED**
+- [x] **Step 3: Chạy tests để xác nhận RED**
 
 ```bash
 cd predictEngine
@@ -1304,7 +1304,7 @@ uv run pytest tests/unit/runtime/test_health_routing.py -v
 
 Expected: FAIL vì gates/router chưa tồn tại.
 
-- [ ] **Step 4: Implement request-time and advisory-health gates**
+- [x] **Step 4: Implement request-time and advisory-health gates**
 
 Create `runtime/health.py`:
 
@@ -1375,7 +1375,7 @@ def evaluate_advisory_health(state, policy):
 Advisory health không thay `ModelInputContract` assessment. Hard-invalid anchor nằm trong
 `ContractEvaluator`; global tier/profile không được đọc trong file này.
 
-- [ ] **Step 5: Implement pure router**
+- [x] **Step 5: Implement pure router**
 
 Create `runtime/routing.py`:
 
@@ -1425,7 +1425,7 @@ def route_model(assessment, capabilities):
     )
 ```
 
-- [ ] **Step 6: Chạy tests và commit**
+- [x] **Step 6: Chạy tests và commit**
 
 ```bash
 cd predictEngine
@@ -1454,7 +1454,7 @@ Expected: PASS; future tolerance không mở future-data window.
   `InferenceRuntime.predict_without_audit()`, typed per-task outputs and fused
   `HorizonPredictionResult`.
 
-- [ ] **Step 1: Add adapter-specific runtime errors**
+- [x] **Step 1: Add adapter-specific runtime errors**
 
 `LoadedHorizonBundle.predict_task()` đã dùng `TaskOutput` từ Task 1. Add adapter-specific
 exceptions trong `runtime/bundles.py`:
@@ -1475,7 +1475,7 @@ class ArtifactRuntimeError(BundleRuntimeError):
 Runtime chỉ catch các errors trên cùng `ValueError` từ output validation; không catch broad
 `Exception` để che programming bug.
 
-- [ ] **Step 2: Viết failing service tests**
+- [x] **Step 2: Viết failing service tests**
 
 ```python
 def test_service_projects_and_calls_each_task_separately_before_fusion() -> None:
@@ -1533,7 +1533,7 @@ def test_input_fingerprint_changes_when_normalized_batch_content_changes() -> No
     assert first.input_fingerprint != second.input_fingerprint
 ```
 
-- [ ] **Step 3: Chạy tests để xác nhận RED**
+- [x] **Step 3: Chạy tests để xác nhận RED**
 
 ```bash
 cd predictEngine
@@ -1542,7 +1542,7 @@ uv run pytest tests/unit/runtime/test_service.py -v
 
 Expected: FAIL vì service chưa tồn tại.
 
-- [ ] **Step 4: Implement canonical input fingerprint và result helpers**
+- [x] **Step 4: Implement canonical input fingerprint và result helpers**
 
 Create `runtime/service.py` với fingerprint loại transport-only `next_cursor` nhưng giữ toàn bộ
 normalized records, gaps, coverage, source cutoff và opaque source refs:
@@ -1612,7 +1612,7 @@ def no_prediction_result(
 `HorizonPredictionResult.bundle_id` là `str | None` từ Task 1 để horizon chưa active có stable
 result mà không tạo bundle ID giả.
 
-- [ ] **Step 5: Implement per-horizon orchestration in this exact order**
+- [x] **Step 5: Implement per-horizon orchestration in this exact order**
 
 `InferenceRuntime.predict_without_audit()` phải thực hiện:
 
@@ -1700,7 +1700,7 @@ Exception mapping:
 | task output/fusion invalid | `FAILED/FUSION_UNAVAILABLE` |
 | anomaly unsafe | `NO_PREDICTION/ANOMALY_GATE_BLOCKED` |
 
-- [ ] **Step 6: Chạy service/model-adapter tests và commit**
+- [x] **Step 6: Chạy service/model-adapter tests và commit**
 
 ```bash
 cd predictEngine
@@ -1728,7 +1728,7 @@ Expected: PASS; spies chứng minh không có cross-role fallback sau inference 
 - Produces: `AuditSink`, `NullAuditSink`, `JsonlAuditSink`, `BestEffortAuditRecorder`,
   `InferenceRuntime.predict()`.
 
-- [ ] **Step 1: Viết failing audit tests**
+- [x] **Step 1: Viết failing audit tests**
 
 ```python
 def test_jsonl_record_contains_final_written_status_and_input_lineage(tmp_path) -> None:
@@ -1758,7 +1758,7 @@ def test_disabled_audit_does_not_touch_sink() -> None:
     assert sink.calls == 0
 ```
 
-- [ ] **Step 2: Chạy tests để xác nhận RED**
+- [x] **Step 2: Chạy tests để xác nhận RED**
 
 ```bash
 cd predictEngine
@@ -1767,7 +1767,7 @@ uv run pytest tests/unit/runtime/test_audit.py -v
 
 Expected: FAIL vì audit module chưa tồn tại.
 
-- [ ] **Step 3: Implement sink and recorder**
+- [x] **Step 3: Implement sink and recorder**
 
 Create `runtime/audit.py`:
 
@@ -1830,7 +1830,7 @@ class BestEffortAuditRecorder:
 `InferenceRuntime.predict()` gọi `predict_without_audit()` đúng một lần rồi đưa kết quả vào
 recorder; audit failure không rerun model. Không thêm retry, WAL, SQLite hoặc background queue.
 
-- [ ] **Step 4: Chạy tests và commit**
+- [x] **Step 4: Chạy tests và commit**
 
 ```bash
 cd predictEngine
@@ -1860,7 +1860,7 @@ Expected: PASS; persisted success record có `audit_status=written`, không còn
 - Produces: stable Python imports, `predict-engine-runtime describe`,
   `predict-engine-runtime predict`, replay/partial-horizon evidence.
 
-- [ ] **Step 1: Viết public API and CLI tests**
+- [x] **Step 1: Viết public API and CLI tests**
 
 ```python
 def test_phase_seven_public_api_is_importable() -> None:
@@ -1899,7 +1899,7 @@ def test_cli_describe_prints_task_contracts_and_union(tmp_path, capsys) -> None:
     assert payload["materialization_union"]
 ```
 
-- [ ] **Step 2: Implement explicit local runtime configuration and CLI**
+- [x] **Step 2: Implement explicit local runtime configuration and CLI**
 
 Runtime config JSON:
 
@@ -1937,7 +1937,7 @@ Add package entrypoint:
 predict-engine-runtime = "predict_engine.runtime.cli:entrypoint"
 ```
 
-- [ ] **Step 3: Add end-to-end integration matrix**
+- [x] **Step 3: Add end-to-end integration matrix**
 
 `test_phase_seven_runtime.py` phải chạy trong một deterministic fixture:
 
@@ -1967,7 +1967,7 @@ def replay_projection(envelope: PredictionEnvelope) -> dict[str, object]:
     return payload
 ```
 
-- [ ] **Step 4: Update README ownership and semantics**
+- [x] **Step 4: Update README ownership and semantics**
 
 README phải nói rõ:
 
@@ -1988,7 +1988,7 @@ relaxed: future clock skew is either rejected or clamped to `received_at`. Audit
 best-effort and includes input fingerprint plus per-task model/contract lineage.
 ```
 
-- [ ] **Step 5: Run complete Phase 7 verification**
+- [x] **Step 5: Run complete Phase 7 verification**
 
 ```bash
 cd predictEngine
@@ -2002,7 +2002,7 @@ uv run predict-engine-runtime --help
 Expected: all commands exit `0`; no routing/replay/audit tests skipped; CLI help chỉ có `describe`
 và `predict`, không có network/source-service operations.
 
-- [ ] **Step 6: Commit Task 7**
+- [x] **Step 6: Commit Task 7**
 
 ```bash
 git add src/predict_engine/runtime/__init__.py src/predict_engine/runtime/cli.py pyproject.toml README.md tests/unit/runtime/test_cli.py tests/integration/test_phase_seven_runtime.py
@@ -2011,27 +2011,27 @@ git commit -m "feat(predict-engine): publish task-aware passive runtime"
 
 ## Phase 7 Acceptance Checklist
 
-- [ ] Bundle giữ canonical contract riêng cho từng `task × horizon × role`.
-- [ ] Requirement manifest giữ nested task contracts và deterministic union của task/anomaly
+- [x] Bundle giữ canonical contract riêng cho từng `task × horizon × role`.
+- [x] Requirement manifest giữ nested task contracts và deterministic union của task/anomaly
   inputs; không chứa Historian/exchange transport internals.
-- [ ] Contract/provider/pipeline mới mở rộng qua versioned registry, không qua global fixed list.
-- [ ] Request instrument được bind lúc `describe()`; explicit context instrument vẫn giữ nguyên.
-- [ ] Runtime build/cache theo unique pipeline spec và project exact ordered vector cho từng task.
-- [ ] Eligibility kiểm tra values/masks/ages/coverage/freshness/anchor theo model contract.
-- [ ] Global tier/profile chỉ xuất diagnostics và không chọn role.
-- [ ] Primary cần tất cả primary task contracts pass.
-- [ ] Fallback cần contracted degradation, validated condition intersection và tất cả fallback task
+- [x] Contract/provider/pipeline mới mở rộng qua versioned registry, không qua global fixed list.
+- [x] Request instrument được bind lúc `describe()`; explicit context instrument vẫn giữ nguyên.
+- [x] Runtime build/cache theo unique pipeline spec và project exact ordered vector cho từng task.
+- [x] Eligibility kiểm tra values/masks/ages/coverage/freshness/anchor theo model contract.
+- [x] Global tier/profile chỉ xuất diagnostics và không chọn role.
+- [x] Primary cần tất cả primary task contracts pass.
+- [x] Fallback cần contracted degradation, validated condition intersection và tất cả fallback task
   contracts pass.
-- [ ] `PRIMARY_ONLY_VALIDATED` hoạt động khi hoàn toàn không có fallback artifact.
-- [ ] Full V1 acceptance requires both validated role pipelines; the primary-only case above
+- [x] `PRIMARY_ONLY_VALIDATED` hoạt động khi hoàn toàn không có fallback artifact.
+- [x] Full V1 acceptance requires both validated role pipelines; the primary-only case above
   is restricted diagnostic coverage only, not complete gap-resilient serving readiness.
-- [ ] Primary error/artifact/schema mismatch không gọi fallback; fallback error không gọi primary.
-- [ ] Anomaly có projection contract/version riêng; `SUSPICIOUS` warning, `UNSAFE` block.
-- [ ] Direction probabilities, return, risk và fused score đều finite/validated.
-- [ ] Request late configurable; future skew bị reject hoặc clamp, không tạo future leakage.
-- [ ] Một horizon fail không làm mất horizon khác.
-- [ ] Envelope có input fingerprint, opaque source refs, per-task contract/model/pipeline lineage,
+- [x] Primary error/artifact/schema mismatch không gọi fallback; fallback error không gọi primary.
+- [x] Anomaly có projection contract/version riêng; `SUSPICIOUS` warning, `UNSAFE` block.
+- [x] Direction probabilities, return, risk và fused score đều finite/validated.
+- [x] Request late configurable; future skew bị reject hoặc clamp, không tạo future leakage.
+- [x] Một horizon fail không làm mất horizon khác.
+- [x] Envelope có input fingerprint, opaque source refs, per-task contract/model/pipeline lineage,
   anomaly/fusion versions và không có order semantics.
-- [ ] Audit success persist final `written` status; audit disabled/failure không chặn prediction.
-- [ ] CLI/in-process API không có Historian/exchange/broker/network path.
-- [ ] Full pytest, Ruff, mypy, package build và CLI smoke test pass.
+- [x] Audit success persist final `written` status; audit disabled/failure không chặn prediction.
+- [x] CLI/in-process API không có Historian/exchange/broker/network path.
+- [x] Full pytest, Ruff, mypy, package build và CLI smoke test pass.

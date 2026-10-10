@@ -110,3 +110,19 @@ def test_primary_only_valid_degradation_returns_no_fallback_assessment():
     assert result.primary_failure_kind == ContractFailureKind.DEGRADATION
     assert not result.all_fallback_passed
     assert result.reasons[-1] == "fallback_not_present"
+
+
+def test_condition_serialization_is_canonical_for_process_replay():
+    from predict_engine.runtime.features import ContractAssessment
+
+    result = ContractAssessment(
+        passed=False,
+        failure_kind=ContractFailureKind.DEGRADATION,
+        conditions=frozenset({"bounded_delay", "partial_core_window", "a_custom", "z_custom"}),
+    )
+    assert result.model_dump(mode="json")["conditions"] == [
+        "a_custom",
+        "bounded_delay",
+        "partial_core_window",
+        "z_custom",
+    ]

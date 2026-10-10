@@ -81,7 +81,7 @@ class RequirementPlanner:
         self, catalog: BundleCatalog, registry: FeaturePipelineRegistry | None = None
     ) -> None:
         self._catalog = catalog
-        self._registry = registry or FeaturePipelineRegistry.default()
+        self._registry = registry or catalog.registry
 
     def describe(self, request: RequirementRequest) -> InputRequirementManifest:
         bundles: dict[int, str] = {}
@@ -95,6 +95,11 @@ class RequirementPlanner:
             bundle = self._catalog.get_optional(horizon)
             if bundle is None:
                 unavailable.append(horizon)
+                validation[str(horizon)] = {
+                    "status": "UNAVAILABLE",
+                    "reason": self._catalog.activation_failure(horizon)
+                    or "HORIZON_BUNDLE_NOT_ACTIVE",
+                }
                 continue
             c = bundle.capabilities
             bundles[horizon], contracts[horizon] = c.bundle_id, c.contracts

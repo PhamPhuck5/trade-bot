@@ -32,6 +32,7 @@ from predict_engine.runtime.contracts import (
 )
 from predict_engine.runtime.features import (
     ContractEvaluator,
+    FeaturePipelineRegistry,
     HorizonInputAssessor,
     PredictorProjector,
     RuntimeFeatureAssembler,
@@ -82,10 +83,12 @@ class InferenceRuntime:
         policy: RuntimePolicy | None = None,
         assembler: RuntimeFeatureAssembler | None = None,
         audit_sink: AuditSink | None = None,
+        registry: FeaturePipelineRegistry | None = None,
     ) -> None:
         self._catalog = catalog
         self._policy = policy or RuntimePolicy()
-        self._assembler = assembler or RuntimeFeatureAssembler()
+        self._registry = registry or catalog.registry
+        self._assembler = assembler or RuntimeFeatureAssembler(self._registry)
         self._assessor = HorizonInputAssessor()
         self._projector = PredictorProjector()
         # No configured persistence path means disabled audit, never a fictitious write receipt.
@@ -100,7 +103,7 @@ class InferenceRuntime:
         return self._audit.record(self.predict_without_audit(request, received_at=received_at))
 
     def describe_requirements(self, request: RequirementRequest) -> InputRequirementManifest:
-        return RequirementPlanner(self._catalog).describe(request)
+        return RequirementPlanner(self._catalog, self._registry).describe(request)
 
     def predict_without_audit(
         self, request: PredictionRequest, *, received_at: datetime | None = None
@@ -168,7 +171,10 @@ class InferenceRuntime:
         try:
             bundle = self._catalog.get_optional(horizon)
             if bundle is None:
-                return result(PredictionStatus.FAILED, "HORIZON_BUNDLE_NOT_ACTIVE")
+                return result(
+                    PredictionStatus.FAILED,
+                    self._catalog.activation_failure(horizon) or "HORIZON_BUNDLE_NOT_ACTIVE",
+                )
             c = bundle.capabilities
             fields.update(
                 bundle_id=c.bundle_id,
