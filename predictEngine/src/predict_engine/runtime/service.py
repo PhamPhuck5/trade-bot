@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from predict_engine.runtime.audit import AuditSink, BestEffortAuditRecorder, NullAuditSink
 from predict_engine.runtime.bundles import (
     ArtifactRuntimeError,
     BundleCatalog,
@@ -80,12 +81,23 @@ class InferenceRuntime:
         *,
         policy: RuntimePolicy | None = None,
         assembler: RuntimeFeatureAssembler | None = None,
+        audit_sink: AuditSink | None = None,
     ) -> None:
         self._catalog = catalog
         self._policy = policy or RuntimePolicy()
         self._assembler = assembler or RuntimeFeatureAssembler()
         self._assessor = HorizonInputAssessor()
         self._projector = PredictorProjector()
+        # No configured persistence path means disabled audit, never a fictitious write receipt.
+        self._audit = BestEffortAuditRecorder(
+            audit_sink or NullAuditSink(),
+            enabled=self._policy.audit_enabled and audit_sink is not None,
+        )
+
+    def predict(
+        self, request: PredictionRequest, *, received_at: datetime | None = None
+    ) -> PredictionEnvelope:
+        return self._audit.record(self.predict_without_audit(request, received_at=received_at))
 
     def describe_requirements(self, request: RequirementRequest) -> InputRequirementManifest:
         return RequirementPlanner(self._catalog).describe(request)
