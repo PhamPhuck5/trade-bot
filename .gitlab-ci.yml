@@ -5,11 +5,9 @@ workflow:
 
 stages: [validate, deploy]
 
-default:
-  tags: [historian-gce]
-
 validate_historian:
   stage: validate
+  image: docker:28-cli
   script:
     - >
       AI_PROJECT_DATA_ROOT=/srv/trade-bot-data
@@ -20,23 +18,14 @@ validate_historian:
 
 deploy_historian:
   stage: deploy
+  image: gcr.io/google.com/cloudsdktool/google-cloud-cli:slim
   when: manual
   allow_failure: false
   resource_group: historian-backfill
+  timeout: 45 minutes
+  id_tokens:
+    GCP_ID_TOKEN:
+      aud: https://gitlab.com
   script:
-    - mountpoint -q /srv/trade-bot-data || { echo "Mount the data disk at /srv/trade-bot-data before deploying"; exit 1; }
-    - mkdir -p "$HOME/historian-releases"
-    - release_dir="$(mktemp -d "$HOME/historian-releases/release.XXXXXXXX")"
-    - git archive --output="$release_dir/historian.tar" "$CI_COMMIT_SHA" historian
-    - tar -xf "$release_dir/historian.tar" -C "$release_dir"
-    - rm "$release_dir/historian.tar"
-    - cd "$release_dir/historian"
-    - |
-      compose() {
-        docker compose -p historian-training --env-file /srv/trade-bot/historian.env \
-          -f compose.yaml -f compose.training.yaml -f compose.gce.yaml --profile app "$@"
-      }
-      compose build historian
-      compose run --rm --no-deps --user 0 --entrypoint chown historian \
-        historian:historian /data/archive-tmp /data/exports
-      compose up -d --wait --wait-timeout 240 timescaledb historian
+    - bash -n .gitlab/deploy-on-vm.sh
+    - bash .gitlab/deploy-via-iap.sh
