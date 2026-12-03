@@ -1,0 +1,15 @@
+services:
+  timescaledb:
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    ports: !reset []
+    volumes: !override
+      - type: bind
+        source: /srv/trade-bot-data/db
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false
+
+  historian:
+    restart: unless-stopped
