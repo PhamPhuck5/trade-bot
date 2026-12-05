@@ -58,6 +58,15 @@ exposure_min/max/mean_abs and complete. Trace=False may omit row lists but must
 retain complete summary. Datetimes timezone-aware UTC; no forecast from the future.
 
 - [ ] Write failing policy tests: below-cost edge stays flat; economic HOLD differs from neutral CLOSE; changing edge/risk gives different fractional targets; oracle dense-grid comparison of objective; risk cap/drawdown constraint dominates HOLD.
+
+```python
+t = datetime(2026, 4, 1, tzinfo=UTC)
+cfg = PolicyConfig("balanced", 20., .02, .10)
+state = AccountState(1000., 0., 100., 1000.)
+assert choose_target(Forecast(t,t,.0001,.01,60),state,cfg).target_exposure == 0.
+target = choose_target(Forecast(t,t,.002,.01,60),state,cfg).target_exposure
+assert 0. < target < 1. and not isclose(target,.25)
+```
 - [ ] Write failing account tests: add, partial reduce, reverse, sign-correct fees/slippage/funding; weighted entry; no leverage at full cap; independent signed-fill cashflow reconciliation.
 - [ ] Write failing simulation tests: next-bar-only fills, stale forecasts, latched drawdown stop, no forced fold reset, no duplicate same-side resize without a new decision, funding half-open timing, terminal flatten and no future availability.
 - [ ] Implement only the public dataclasses, exact concave optimizer, general account and deterministic simulator required by the spec. Show action names and dynamic sizes in traces; do not replace sizing with a finite exposure grid.
@@ -79,6 +88,17 @@ Reports go to `C:/Users/ADMIN/Documents/Codex/2026-12-05/referenced-chatgpt-conv
 Scratch/cache goes below the original chat's `work/action-model-v2`; never below user source datasets.
 
 - [ ] Write failing tests for whitelist exclusion of outcomes/IDs, strict train/label cutoffs, inner 14-day purged temporal split, train-only preprocessing and no validation targets in fit/calibration. Use tiny actual numeric arrays rather than mocks of arithmetic.
+
+Expose `feature_columns(names: Sequence[str]) -> tuple[str, ...]` in data.py to
+freeze the ordered whitelist before any estimator sees a matrix. First test:
+
+```python
+assert feature_columns(("f__return_1m","entry_price","target_forward_return","base_example_id")) == ("f__return_1m",)
+```
+
+Temporal tests construct training/label-end timestamps on both sides of the
+cutoff and assert future-ending labels are excluded, and changing only the
+outer-validation targets cannot change fitted model/calibration outputs.
 - [ ] Implement guarded source verification with `verify_dataset`, existing frozen fold/seal metadata and `DevelopmentReader`. Cache checked development inputs once; never raw-read OOS rows. Source feature whitelist is f__/m__ and a__/c__ for return_1m,vol_5m,range_1m,log_quote_volume_1m only.
 - [ ] Implement deterministic 5-minute training sampling/max 60000 rows, every-minute outer predictions, horizons 5/15/60 and Ridge/HGB/LightGBM mean+quantile candidates with the exact parameters in the spec. Shared learned risk head and inner-only bias/shrinkage/quantile calibration are allowed, with metadata. Final fits see outer train only.
 - [ ] Add integration tests using real small fitted estimators and simulated prices, including no-trade not presented as profitable, continuous account across fold changes, and accounting/timestamp lineage.

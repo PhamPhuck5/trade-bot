@@ -81,6 +81,13 @@ initial + sum(-delta_units*fill_price-fee) + funding equals final wallet. Audit
 all actions, fills, costs, sizes, exposure and equity. Fractional units are a
 research approximation; no claim of order-book/partial-fill or liquidation fidelity.
 
+Forecasts with available_time after decision_time are invalid, not delayed into
+a different decision. If an explicit account end has no observable terminal
+execution bar, do not retrospectively close at the last earlier price: retain
+the live position, last-known equity and an incomplete result (current final
+equity/net may be unavailable). Funding uses [start,end) and the quantity after
+fills at an identical timestamp.
+
 ## Model experiment
 
 Use only f__ and m__ columns plus a__/c__ for return_1m,vol_5m,range_1m,
@@ -96,6 +103,16 @@ strict label_end_time cutoff. Learn imputation/scaling/calibration only there or
 in the earlier inner train, as appropriate. Final model refits use only outer
 train; freeze processing/config before outer validation. Fixed seed 42, one CPU
 thread; save fit/calibration counts, cutoffs, parameters, environment and hashes.
+
+Train selection also preserves prior embargo windows and the 61-minute gap.
+Prediction features cover each full outer validation window; do not create an
+artificial 61-minute forecast outage at every fold boundary just because a
+label ends outside that fold. Score forecasting diagnostics only where labels
+have matured inside their evaluation bound. Those future labels never enter
+model fitting or action selection. Use anchor_time/health for prediction
+eligibility, not future execution/outcome prices. Financial comparison ends at
+2026-08-01 00:00 Asia/Saigon, matching the previous complete-funding report; the
+last validation window is consequently partial and must be labeled as such.
 
 Ridge alpha=100; train-only median imputation with missing indicators and scaling.
 HGB squared_error: 80 iterations, rate .05, 15 leaves, min leaf 100, L2=10,
