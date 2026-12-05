@@ -191,3 +191,41 @@ def test_fresh_hold_decision_does_not_send_another_order():
         (t(4), "CLOSE_LONG"),
     ]
     assert [r["event_time"] for r in result["fills"]] == [t(1), t(4)]
+
+
+def test_minute_forecasts_preserve_orders_for_late_bars():
+    market = [MarketBar(t(i), t(i, 5), 100) for i in range(6)]
+    result = simulate([forecast(i) for i in range(5)], market, [], CONFIG)
+    opening, closing = result["fills"]
+    assert (opening["decision_time"], opening["event_time"]) == (t(0), t(1, 5))
+    assert (closing["position_qty"], closing["event_time"]) == (0, t(5, 5))
+    intervening = next(row for row in result["actions"] if row["event_time"] == t(1))
+    assert intervening["action"] == "WAIT"
+    assert intervening["reason"] == "order_pending"
+
+
+def test_pending_order_expires_under_newer_valid_forecasts():
+    market = [
+        MarketBar(t(0), t(0), 100),
+        MarketBar(t(2), t(2, 5), 100),
+        MarketBar(t(4), t(4, 5), 100),
+        MarketBar(t(5), t(5, 5), 100),
+    ]
+    forecasts = [forecast(0, horizon=2), forecast(1, -0.01), forecast(3, -0.01)]
+    result = simulate(forecasts, market, [], CONFIG)
+    opening, closing = result["fills"]
+    assert opening["action"] == "OPEN_SHORT"
+    assert (opening["decision_time"], opening["event_time"]) == (t(3), t(4, 5))
+    assert closing["event_time"] == t(5, 5)
+
+
+def test_gross_limit_recovery_cannot_add_to_existing_position():
+    config = PolicyConfig("test", 20, 0.20, 0.90)
+    result = simulate([forecast(0, -0.01)], bars(100, 100, 110, 95, 95), [], config)
+    opening, closing = result["fills"]
+    assert opening["action"] == "OPEN_SHORT"
+    assert closing["action"] == "CLOSE_SHORT" and closing["reason"] == "terminal"
+    breach, recovered = result["equity"][2:4]
+    assert breach["exposure"] < -1 < recovered["exposure"]
+    assert recovered["position_qty"] == breach["position_qty"] == opening["position_qty"]
+    assert result["summary"]["reason_counts"]["gross_limit"] == 1

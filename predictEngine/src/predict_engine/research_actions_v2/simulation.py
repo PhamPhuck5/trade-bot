@@ -21,11 +21,14 @@ from .contracts import (
 )
 from .policy import choose_target, position_action
 
+_GROSS_TOLERANCE = 1e-12
+
 
 @dataclass(frozen=True, slots=True)
 class _Order:
     time: datetime
     decision: Decision
+    expires_at: datetime | None = None
 
 
 class _Replay:
@@ -100,15 +103,26 @@ class _Replay:
             return
 
         self.expires_at = time + timedelta(minutes=forecast.horizon_minutes)
+        if self.order is not None:
+            decision = Decision(self.order.decision.target_exposure, "WAIT", "order_pending", 0.0)
+            self._record_decision(time, decision, forecast)
+            return
+
         decision = choose_target(forecast, self.account.state(), self.config)
         self._record_decision(time, decision, forecast)
-        self.order = _Order(time, decision) if decision.action not in {"HOLD", "WAIT"} else None
+        if decision.action not in {"HOLD", "WAIT"}:
+            self.order = _Order(time, decision, self.expires_at)
 
     def _fill(self, order: _Order, bar: MarketBar) -> None:
         before = self.account.position_qty
-        fill, trade = self.account.fill_to_exposure(
-            order.decision.target_exposure, bar.available_time, self.config
-        )
+        target = order.decision.target_exposure
+        if order.decision.reason == "gross_limit":
+            exposure = self.account.exposure
+            if exposure is None or abs(exposure) <= self.config.max_gross + _GROSS_TOLERANCE:
+                return
+            target = copysign(self.config.max_gross, exposure)
+
+        fill, trade = self.account.fill_to_exposure(target, bar.available_time, self.config)
         if fill is None:
             return
         self.fill_count += 1
@@ -121,7 +135,7 @@ class _Replay:
                 action=position_action(before, fill.position_qty),
                 requested_action=order.decision.action,
                 reason=order.decision.reason,
-                target_exposure=order.decision.target_exposure,
+                target_exposure=target,
                 exposure=self.account.exposure,
             )
             self.fills.append(row)
@@ -143,6 +157,12 @@ class _Replay:
     ) -> None:
         if self.expires_at is not None and time > self.expires_at:
             self.expire()
+        if (
+            self.order is not None
+            and self.order.expires_at is not None
+            and time > self.order.expires_at
+        ):
+            self.order = None
 
         observed = bar is not None and (
             self.last_bar_end is None or bar.end_time > self.last_bar_end
@@ -172,6 +192,9 @@ class _Replay:
         exposure = self.account.exposure
         if not terminal:
             self._check_stop(time)
+            # Allow a fill observed at the expiry instant before a new forecast acts.
+            if self.order is not None and self.order.expires_at == time:
+                self.order = None
             if forecast is not None:
                 self._choose(time, forecast)
             if self.expires_at is not None and time == self.expires_at:
@@ -179,7 +202,7 @@ class _Replay:
             if (
                 self.order is None
                 and exposure is not None
-                and abs(exposure) > self.config.max_gross + 1e-12
+                and abs(exposure) > self.config.max_gross + _GROSS_TOLERANCE
             ):
                 target = copysign(self.config.max_gross, exposure)
                 self.order = self._force(time, target, "gross_limit")
