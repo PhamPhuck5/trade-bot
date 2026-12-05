@@ -1,0 +1,15 @@
+{
+  "dataset_id": "0aa3e6db161885506c93509b",
+  "financial_end": "2026-07-31T17:00:00+00:00",
+  "expected_seal_sha256": "7958c8f4004fff549069302f838669d9f2695902914e90a2a0f58cec58938a99",
+  "horizons_minutes": [5, 15, 60],
+  "initial_cash": 1000.0,
+  "fee_rate": 0.0005,
+  "slippage": 0.0001,
+  "stress_slippage": 0.0003,
+  "profiles": [
+    {"name": "conservative", "risk_aversion": 80, "daily_vol_target": 0.01, "drawdown_stop": 0.05},
+    {"name": "balanced", "risk_aversion": 20, "daily_vol_target": 0.02, "drawdown_stop": 0.10},
+    {"name": "opportunistic", "risk_aversion": 5, "daily_vol_target": 0.04, "drawdown_stop": 0.20}
+  ]
+}

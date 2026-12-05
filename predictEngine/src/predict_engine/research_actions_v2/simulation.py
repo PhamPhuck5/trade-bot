@@ -1,7 +1,7 @@
 """Deterministic replay of observations, next-bar orders and funding."""
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from heapq import merge
@@ -12,6 +12,7 @@ from typing import Any
 
 from .account import Account
 from .contracts import (
+    AccountState,
     Decision,
     Forecast,
     FundingPayment,
@@ -22,6 +23,7 @@ from .contracts import (
 from .policy import choose_target, position_action
 
 _GROSS_TOLERANCE = 1e-12
+type DecisionPolicy = Callable[[Forecast, AccountState, PolicyConfig], Decision]
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,10 +34,17 @@ class _Order:
 
 
 class _Replay:
-    def __init__(self, config: PolicyConfig, initial_cash: float, trace: bool) -> None:
+    def __init__(
+        self,
+        config: PolicyConfig,
+        initial_cash: float,
+        trace: bool,
+        decision_policy: DecisionPolicy,
+    ) -> None:
         self.config = config
         self.initial_cash = initial_cash
         self.trace = trace
+        self.decision_policy = decision_policy
         self.account = Account(initial_cash)
         self.order: _Order | None = None
         self.expires_at: datetime | None = None
@@ -108,7 +117,7 @@ class _Replay:
             self._record_decision(time, decision, forecast)
             return
 
-        decision = choose_target(forecast, self.account.state(), self.config)
+        decision = self.decision_policy(forecast, self.account.state(), self.config)
         self._record_decision(time, decision, forecast)
         if decision.action not in {"HOLD", "WAIT"}:
             self.order = _Order(time, decision, self.expires_at)
@@ -294,11 +303,14 @@ def simulate(
     start: datetime | None = None,
     end: datetime | None = None,
     trace: bool = True,
+    decision_policy: DecisionPolicy = choose_target,
+    opening_target: float | None = None,
 ) -> dict[str, Any]:
     """Replay one account across the half-open decision and funding window.
 
     A terminal price may be used at the right endpoint. For a scheduled end,
     it must be the end bar itself and be available at that time.
+    An explicit passive opening target is an order at start, without a forecast.
     """
     if not isfinite(initial_cash) or initial_cash <= 0:
         raise ValueError("initial_cash must be positive and finite")
@@ -309,7 +321,12 @@ def simulate(
     if start is not None and end is not None and start > end:
         raise ValueError("simulation start must not be after end")
 
-    replay = _Replay(config, initial_cash, trace)
+    replay = _Replay(config, initial_cash, trace, decision_policy)
+    if opening_target is not None:
+        if start is None or not isfinite(opening_target) or abs(opening_target) > config.max_gross:
+            raise ValueError("opening target requires an explicit start and feasible exposure")
+        if opening_target:
+            replay.order = replay._force(start, opening_target, "passive_open")
     book = sorted(
         (
             bar

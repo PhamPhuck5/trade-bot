@@ -83,11 +83,13 @@ assert 0. < target < 1. and not isclose(target,.25)
 
 **Interfaces consumed:** All Task-1 dataclasses, `choose_target`, `simulate` as specified above.
 Inputs are local immutable dataset and Phase-4 metadata; source paths explicit CLI arguments.
-CLI: `python -m predict_engine.research_actions_v2 --dataset <path> --phase04 <path> --output <new-path> --cache <work-path>`.
+CLI: `python -m predict_engine.research_actions_v2 --dataset <path> --phase04 <path> --historian <path> --prior <results.json> --output <new-path> --cache <work-path>`.
+Use `--additional-seal <path>` to verify the prior h5 generation's seal and
+`--fit-only` to prepare the prediction cache before the capital replay.
 Reports go to `C:/Users/ADMIN/Documents/Codex/2026-12-05/referenced-chatgpt-conversation-this-is-an/outputs/action-model-v2`.
 Scratch/cache goes below the original chat's `work/action-model-v2`; never below user source datasets.
 
-- [ ] Write failing tests for whitelist exclusion of outcomes/IDs, strict train/label cutoffs, inner 14-day purged temporal split, train-only preprocessing and no validation targets in fit/calibration. Use tiny actual numeric arrays rather than mocks of arithmetic.
+- [x] Write failing tests for whitelist exclusion of outcomes/IDs, strict train/label cutoffs, inner 14-day purged temporal split, train-only preprocessing and no validation targets in fit/calibration. Use tiny actual numeric arrays rather than mocks of arithmetic.
 
 Expose `feature_columns(names: Sequence[str]) -> tuple[str, ...]` in data.py to
 freeze the ordered whitelist before any estimator sees a matrix. First test:
@@ -99,10 +101,10 @@ assert feature_columns(("f__return_1m","entry_price","target_forward_return","ba
 Temporal tests construct training/label-end timestamps on both sides of the
 cutoff and assert future-ending labels are excluded, and changing only the
 outer-validation targets cannot change fitted model/calibration outputs.
-- [ ] Implement guarded source verification with `verify_dataset`, existing frozen fold/seal metadata and `DevelopmentReader`. Cache checked development inputs once; never raw-read OOS rows. Source feature whitelist is f__/m__ and a__/c__ for return_1m,vol_5m,range_1m,log_quote_volume_1m only.
-- [ ] Implement deterministic 5-minute training sampling/max 60000 rows, every-minute outer predictions, horizons 5/15/60 and Ridge/HGB/LightGBM mean+quantile candidates with the exact parameters in the spec. Shared learned risk head and inner-only bias/shrinkage/quantile calibration are allowed, with metadata. Final fits see outer train only.
-- [ ] Add integration tests using real small fitted estimators and simulated prices, including no-trade not presented as profitable, continuous account across fold changes, and accounting/timestamp lineage.
-- [ ] Execute all nine outer folds, three model families and three risk profiles under identical fee/slippage/funding assumptions. Include cash/passive-long and the prior frozen h5 report as labeled references. Add matched fixed-allocation reference solely for attribution, not as the new action constraint.
-- [ ] Produce `results.json`, HTML report, standalone PNG, per-month/fold metrics, forecast error/calibration diagnostics, action/size distributions, cost stress and an audit trace for representative active cases. Report every candidate; preserve the 1x ceiling, no policy auto-promotion and no OOS read.
-- [ ] Run new tests, relevant existing simulation/runtime tests and appropriate Ruff/mypy checks once covering changes. Independently reconcile active-case fills and funding to equity, verify source seal hashes unchanged, and inspect the rendered plot.
-- [ ] Commit source/tests/config/docs, write report with real command outcomes and artifact paths. Do not merge/push. Controller owns final whole-branch review and user delivery.
+- [x] Implement guarded source verification with `verify_dataset`, existing frozen fold/seal metadata and `DevelopmentReader`. Cache checked development inputs once; never raw-read OOS rows. Source feature whitelist is f__/m__ and a__/c__ for return_1m,vol_5m,range_1m,log_quote_volume_1m only.
+- [x] Implement deterministic 5-minute training sampling/max 60000 rows, every-minute outer predictions, horizons 5/15/60 and Ridge/HGB/LightGBM mean+quantile candidates with the exact parameters in the spec. Shared learned risk head and inner-only bias/shrinkage/quantile calibration are allowed, with metadata. Final fits see outer train only.
+- [x] Add integration tests using real small fitted estimators and simulated prices, including no-trade not presented as profitable, continuous account across fold changes, and accounting/timestamp lineage.
+- [x] Execute all nine outer folds, three model families and three risk profiles under identical fee/slippage/funding assumptions. Include cash/passive-long and the prior frozen h5 report as labeled references. Add matched fixed-allocation reference solely for attribution, not as the new action constraint.
+- [x] Produce `results.json`, HTML report, standalone PNG, per-month/fold metrics, forecast error/calibration diagnostics, action/size distributions, cost stress and an audit trace for representative active cases. Report every candidate; preserve the 1x ceiling, no policy auto-promotion and no OOS read.
+- [x] Run new tests, relevant existing simulation/runtime tests and appropriate Ruff/mypy checks once covering changes. Independently reconcile active-case fills and funding to equity, verify source seal hashes unchanged, and inspect the rendered plot.
+- [x] Commit source/tests/config/docs and document the run. The spec records the commands, environment, output identities, results and limitations. The controller owns final whole-branch review and user delivery.

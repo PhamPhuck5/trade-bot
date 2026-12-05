@@ -144,3 +144,108 @@ chat's `outputs/action-model-v2`. Preserve the previous report for comparison.
 - https://web.stanford.edu/~boyd/papers/cvx_portfolio.html (return/risk/trading costs)
 - https://scikit-learn.org/1.7/modules/generated/sklearn.ensemble.HistGradientBoostingRegressor.html
 - https://lightgbm.readthedocs.io/en/stable/Parameters.html
+
+## Development replay execution
+
+Run from the `predictEngine` directory. The four checked inputs are the
+published dataset, the Phase-4 handoff, the original Historian export and
+the previous capital report. The additional seal is from the prior h5
+generation.
+
+```powershell
+$RunRoot = 'C:/Users/ADMIN/Documents/Codex/2026-12-05/referenced-chatgpt-conversation-this-is-an'
+$env:OMP_NUM_THREADS = '1'
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:MKL_NUM_THREADS = '1'
+.venv/Scripts/python.exe -m predict_engine.research_actions_v2 `
+  --dataset 'D:/AIproject/predict-engine/datasets/0aa3e6db161885506c93509b' `
+  --phase04 'D:/AIproject/predict-engine/experiments/62cc731ed40ac53f86d513ea' `
+  --historian 'D:/AIproject/historian/exports/198d7990-de7b-4866-b472-a33c206e8b01' `
+  --prior "$RunRoot/outputs/local-capital-backtest/results.json" `
+  --additional-seal 'D:/AIproject/predict-engine/candidates/230e7ba05b273b73106f0220/oos-seal.json' `
+  --cache "$RunRoot/work/action-model-v2" `
+  --output "$RunRoot/outputs/action-model-v2"
+```
+
+The run used `--fit-only` first, followed by the full command using the same
+cache. Set a new output directory for additional replays. The guarded reader
+projected one development-only pass in 14-day chunks, wrote one Parquet
+file per horizon, and kept execution observations in a separate projection.
+The fit checkpoints contain one prediction Parquet and one SHA-256 receipt
+per model, horizon and fold. Their keys cover the checked development
+projection, fold manifest, configuration, data and model code, and package
+environment.
+
+Each available validation minute receives predictions from its own fold.
+Eligibility uses a feature anchor no later than the decision and no more
+than 120 seconds old, plus an available feature quality tier. A missing source
+row produces no forecast. Forecast diagnostics require a healthy input and
+strict label maturity at the evaluation cutoff. Forecasts and diagnostics are
+stored for all nine complete Phase-4 windows, with a separate mask for the
+financial window. The ninth financial fold stops July 31 at 17:00 UTC.
+V2 processing uses the frozen dataset's forward VWAP return before costs.
+The fitted risk output is already in horizon-return units. Ridge scaling and
+median imputation, temporal bias and shrinkage and LightGBM interval offsets
+use only the prescribed training populations.
+
+V2, cash, passive long and the fixed-allocation controls share the
+same checked 175,140 minute VWAP observations and the same fee, adverse
+slippage and historical funding assumptions. The fixed control follows the
+optimizer's direction on its own state, uses a 25% target on fresh
+entries/reversals, and retains units for same-direction actions. The
+control still exits on closures, stale signals and drawdown stops. The
+passive reference starts with an explicit 1× opening order. It retains
+units subject to a reduction-only correction when gross exposure drifts
+past 1×. The cash reference stays flat. The older frozen report applies its
+original threshold and fold-boundary liquidation conventions.
+
+The four BTCUSDT funding shards match the dataset's original Historian
+manifest. They contain 366 April–July settlement slots, 365 of which enter
+the replay window. Source settlement time, price, rate and receipt time
+are preserved in the audit. Settlement events are supplied only after
+forecasts have been computed. The fixed fee is a research assumption.
+Fractional BTC and completed-minute VWAP are execution approximations.
+Exchange queue, partial fills, lot constraints, actual fee tier and
+liquidation are outside this replay.
+
+The deliverables are `report.html` in Vietnamese, `equity.png`,
+`results.json`, `audit-traces.json` and `period-metrics.csv`. Account
+equity and funding are independently reconstructed from signed fill deltas.
+Cash and zero-trade outcomes are excluded from profitable-strategy counts.
+Neither OOS nor paper or live operation is part of this evaluation.
+
+### Observed outcome
+
+All 81 forecast units completed with 20,160 outer rows per unit. Outer
+training samples ranged from 25,908 to 58,080 rows. The elapsed sum over
+model fit and prediction units was 336.76 seconds, plus 110.23 seconds
+for 27 shared risk fits. The full financial replay used the existing
+prediction cache and took 923.29 seconds, including all cost-stress and
+month-reset scenarios and representative trace capture. For each horizon,
+70,056 of the 175,139 finance-window minutes were rejected by the V2
+feature health check. Every minute had a source feature row.
+
+The nine five-minute V2 combinations made no trades. Seventeen of the
+eighteen trading combinations lost money. The sole net-positive
+continuous combination was LightGBM at 60 minutes with the opportunistic
+profile. Net PnL was +17.35 USDT after 34.97 in fees, 6.99 in slippage and
+0.22 in funding outflow. Maximum drawdown was 3.42%, with 406 fills and
+36 completed directional trades. It earned +10.53 USDT under 3 bp
+slippage. The forecast-matched 25% control for the same profile earned
++10.85 and +12.84 respectively, with drawdown of 0.97% and 0.93%.
+Continuous sizing led that match at base cost and trailed at stressed
+cost. Only two folds contributed completed trades for the continuous
+positive combination. Fold 4 lost 11.03 USDT and fold 7 gained 28.38
+USDT. The concentration limits how far the result can inform selection.
+Cash ended at 1,000 USDT. Passive long ended at 918.40 USDT.
+
+The SHA-256 identities of the delivered files follow. Both source seals
+retained SHA-256 `7958c8f4004fff549069302f838669d9f2695902914e90a2a0f58cec58938a99`.
+
+| File | SHA-256 |
+|---|---|
+| `results.json` | `140c0e3e5093dfc5869d9a9be49145bf5011f8d63ae09426dae9421384e62acc` |
+| `report.html` | `1361e703e6302daa20290c1b21bc2124664ebcb5ab88e27cc94b76a2ede81fc4` |
+| `equity.png` | `b6b2c973f7a1148feef7f1f26c4abb13649f94efcbe5b692e8141d8a8c71abb8` |
+| `period-metrics.csv` | `373ee634434661b3000f3987fbf2c049406f02d05877cdf5252c532fd75263ae` |
+| `audit-traces.json` | `043dc15bb029901493d7495bb2d9e10dda32232feade22155841db734c64039d` |
