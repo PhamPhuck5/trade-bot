@@ -41,7 +41,7 @@ Use guarded development VWAP observations for consistent execution and targets.
 
 Forecast horizons are 60, 240 and 1440 minutes: use next-minute entry VWAP and
 horizon+1-minute exit VWAP, arithmetic forward return, and root-sum-squared
-adjacent closed-minute log returns for realized risk. Keep the 60-minute label
+adjacent completed-minute proxy-price log returns (VWAP in this dataset) for realized risk. Keep the 60-minute label
 formula comparable to labels/targets.py. Vectorize longer labels; no giant
 sliding-window materialization. Training labels must finish strictly before the
 fold cutoff. Use a conservative 1441-minute purge for all new horizons and the

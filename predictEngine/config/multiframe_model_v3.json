@@ -1,0 +1,102 @@
+{
+  "dataset": "D:/AIproject/predict-engine/datasets/0aa3e6db161885506c93509b",
+  "phase4": "D:/AIproject/predict-engine/experiments/62cc731ed40ac53f86d513ea",
+  "historian": "D:/AIproject/historian/exports/198d7990-de7b-4866-b472-a33c206e8b01",
+  "seal_sha256": "7958c8f4004fff549069302f838669d9f2695902914e90a2a0f58cec58938a99",
+  "financial_end": "2026-07-31T17:00:00+00:00",
+  "horizons": [
+    60,
+    240,
+    1440
+  ],
+  "seed": 42,
+  "threads": 4,
+  "lightgbm": {
+    "num_leaves": 63,
+    "max_depth": 8,
+    "min_data_in_leaf": 100,
+    "learning_rate": 0.03,
+    "lambda_l2": 10,
+    "bagging_fraction": 0.8,
+    "bagging_freq": 1,
+    "feature_fraction": 0.8,
+    "num_threads": 4,
+    "max_bin": 127,
+    "force_col_wise": true,
+    "verbosity": -1,
+    "seed": 42
+  },
+  "xgboost": {
+    "tree_method": "hist",
+    "device": "cuda",
+    "max_depth": 6,
+    "eta": 0.03,
+    "min_child_weight": 30,
+    "lambda": 10,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "max_bin": 128,
+    "nthread": 4,
+    "seed": 42
+  },
+  "rounds": {
+    "lightgbm": 600,
+    "xgboost": 800,
+    "risk": 140,
+    "patience": 18
+  },
+  "tcn": {
+    "channels": 32,
+    "kernel": 3,
+    "dilations": [
+      1,
+      2,
+      4,
+      8
+    ],
+    "dropout": 0.1,
+    "lr": 0.001,
+    "weight_decay": 0.01,
+    "batch": 256,
+    "epochs": 12,
+    "patience": 3,
+    "branches": [
+      [
+        1,
+        96
+      ],
+      [
+        15,
+        96
+      ],
+      [
+        240,
+        42
+      ]
+    ]
+  },
+  "initial_cash": 1000,
+  "fee": 0.0005,
+  "slippage": 0.0001,
+  "stress": 0.0003,
+  "profiles": [
+    {
+      "name": "conservative",
+      "risk_aversion": 80,
+      "daily_vol_target": 0.01,
+      "drawdown_stop": 0.05
+    },
+    {
+      "name": "balanced",
+      "risk_aversion": 20,
+      "daily_vol_target": 0.02,
+      "drawdown_stop": 0.1
+    },
+    {
+      "name": "opportunistic",
+      "risk_aversion": 5,
+      "daily_vol_target": 0.04,
+      "drawdown_stop": 0.2
+    }
+  ]
+}

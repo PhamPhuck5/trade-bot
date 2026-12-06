@@ -27,3 +27,13 @@ This request authorizes the implementation; do not repeat approval/design gates.
   comparison; no broad review or unrelated fixes. Log deferred findings.
 - Commit task source/tests/config/docs, update this plan with actual commands and
   artifacts, write completion report with real results and limits. No merge/push.
+
+## Executed result
+
+Completed9folds,63native CPU-checked bundles and27financial trials. All27 lost;
+XGBoost60 conservative was least negative at-30.15USDT on1000initial. Focused
+tests passed6/6 in42.93s. User's subsequent request to isolate predictor versus
+action effects was executed with cached weights/OOF forecasts and unchanged
+accounting. Detailed actual results are recorded in
+`docs/reports/2026-12-06-multiframe-and-action-diagnosis.md` and the separate local
+Vietnamese reports. Incidental hardening/review loops remain deferred per user.
