@@ -1,6 +1,68 @@
 # Predict Engine V4 — nhật ký thực nghiệm và điểm tiếp tục
 
-## Yêu cầu mới nhất — checkpoint rồi tiếp tục (06/12/2026)
+## Thử nghiệm nhiều khung thời gian (06/12/2026)
+
+- Tái sử dụng dự báo ngoài tập train của XGBoost V3 cho **h60, h240, h1440**. Lớp Ridge thứ hai lấy return thô, return đã hiệu chỉnh, risk của ba horizon và 24 feature BTC tại **5m, 15m, 1h, 4h, 1d, 7d**. Lớp này dự báo net payoff LONG/SHORT riêng cho từng thời hạn và có thể học từ tín hiệu trái chiều. Đối chứng Ridge cùng kiến trúc chỉ thấy forecast và feature của một horizon. Lớp gộp huấn luyện từ dự báo ngoài tập train quá khứ có nhãn đã đáo hạn. [Wolpert về stacked generalization](https://doi.org/10.1016/S0893-6080(05)80023-1)
+- Train 108 head XGBoost payoff trên expanding và rolling 60 ngày ở cả ba horizon, giữ 404 feature, risk head và bộ barrier. Early stopping dùng 14 ngày đuôi trước cutoff. Horizon quyết định độ dài target và trailing volatility của chính nó. Trong mỗi cửa sổ giữ các mẫu đủ dữ liệu sau khi áp dụng embargo cũ và kiểm tra nhãn đáo hạn theo horizon. So sánh các arm trên cùng fold 3–9 để lớp gộp và phép đặt ngưỡng có lịch sử.
+- Kiểm tra top 1%, 5%, 10% theo hai cách. Replay tín hiệu dùng điều kiện kỳ vọng ròng dương. Diagnostic ngưỡng kiểm tra coverage thực tế với ngưỡng lấy từ điểm quá khứ. Diagnostic đối chứng lấy chính xác cùng số cơ hội mỗi fold dựa vào thứ hạng score trong fold, so với payoff nền cùng tỷ lệ LONG/SHORT. Cách thứ hai chỉ đo khả năng xếp hạng, vì danh sách top của cả fold chỉ biết đầy đủ sau khi fold kết thúc. Có lát cắt trend/range và biến động cao/thấp; mốc biến động lấy từ các fold trước.
+- Dùng forecast V3 gốc để thử riêng expiry sau đúng horizon mở vị thế và tăng cost buffer cho ADD/REDUCE tự nguyện. Giữ sổ cái, phí thực trả và slippage thống nhất giữa các đối chứng. Expiry thực thi ở quyết định hợp lệ đầu tiên đến hoặc qua hạn, rồi khớp giá quan sát kế tiếp. [Boyd và cộng sự về chi phí trong tối ưu giao dịch](https://web.stanford.edu/~boyd/papers/cvx_portfolio.html)
+
+Từ `predictEngine`, đặt `PYTHONPATH=src` và chạy ba module dưới đây bằng Python venv. Hai chương trình replay nhận thư mục output mới. Chương trình chẩn đoán ghi vào thư mục kết quả nhiều horizon vừa tạo. Có thể chỉ định `--workspace` cho thư mục chứa cache và artifacts lịch sử.
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m predict_engine.research_targets_v4.multi_range --output <thu-muc-multi-range-moi>
+.\.venv\Scripts\python.exe -X utf8 -m predict_engine.research_targets_v4.range_actions --output <thu-muc-action-moi>
+.\.venv\Scripts\python.exe -X utf8 -m predict_engine.research_targets_v4.range_diagnostics --folder <thu-muc-multi-range-moi> --replay-gates
+```
+
+### Kết quả các fold development 3–9
+
+| Horizon | Expanding base/stress (USDT) | Rolling 60 ngày base/stress (USDT) | Lớp một range base/stress (USDT) | Lớp gộp base/stress (USDT) |
+| --- | ---: | ---: | ---: | ---: |
+| 1h | 0,00 / 0,00 | 0,00 / 0,00 | −1,86 / 0,00 | −94,99 / −98,96 |
+| 4h | −50,16 / −65,77 | −76,18 / −75,41 | −97,11 / −82,94 | −88,23 / −89,61 |
+| 1d | −32,68 / −73,85 | −77,41 / −83,30 | −83,53 / −84,18 | −72,08 / −77,08 |
+
+- Hai bản XGBoost payoff 1h không mở lệnh. Rolling 60 ngày thua expanding về PnL base ở cả 4h và 1d. Các lát cắt thị trường trong `matched-ranking.json` chỉ dùng để chẩn đoán vì đã quan sát kết quả toàn kỳ development.
+- Cùng 267 cơ hội h60 ở mức top 1% mỗi fold, lớp gộp đạt +0,39 bps/cơ hội sau phí, so với −10,90 bps của lớp một range. Ở top 5% lớp gộp vẫn âm −6,39 bps. Tín hiệu xếp hạng h240 với endpoint ở top 1% và h1440 ở top 5% đạt lần lượt +20,50 / +18,75 bps trong diagnostic hồi cứu. Các nhóm này dùng điểm của cả fold, và nhiều cơ hội chồng lấn.
+- Thử thêm replay với ngưỡng score top 1/5/10% tính hoàn toàn từ các fold trước, đồng thời giữ điều kiện kỳ vọng ròng dương. H1440 endpoint với ngưỡng tham chiếu 1% đạt +14,14 USDT base và +8,00 USDT stress, 16 lệnh ở mỗi mức phí. Tỷ lệ ứng viên thực tế có thể lệch xa quota tham chiếu. H1440 lớp gộp với ngưỡng tham chiếu 5% đạt +4,50 / +3,91 USDT, chỉ 2 lệnh mỗi mức phí. Hai kết quả đều ở development và được nhận diện sau khi xem bảng đối chứng, nên chỉ ghi nhận là tín hiệu để kiểm chứng tiếp. H60/h240 lớp gộp ở ngưỡng 5% giảm lỗ base xuống −1,80 / −0,60 USDT nhưng vẫn lỗ khi tăng slippage.
+- Expiry cố định làm PnL base xấu hơn trên cả ba horizon với cùng forecast V3. Tăng buffer chỉ trên ADD/REDUCE giảm fill ở cả ba horizon. Riêng h60 giảm từ 472 còn 180 fills nhưng PnL từ +0,45 xuống −17,69 USDT. Ở h1440 PnL base nhích từ −77,14 lên −76,38 USDT và stress xấu hơn nhẹ.
+- Đối soát 84 replay chính và chạy lại 4 replay có PnL dương để lưu từng lệnh, PnL theo fold và so kết quả với receipt. H1440 endpoint ngưỡng 1% có lệnh ở 2/7 fold và cả hai fold đó dương ở cả hai mức slippage. H1440 lớp gộp ngưỡng 5% chỉ có lệnh trong một fold. Hash các input và seal khớp. 24 test liên quan pass. `positive-gates-audit.json` chứa chi tiết bốn replay chạy lại.
+- Outputs local: `D:/agent/predict-engine-v4-continuation/outputs/multi-range/run-01` và `D:/agent/predict-engine-v4-continuation/outputs/range-actions/run-01`. Hai bộ kết quả dùng cùng profile balanced và vốn đầu 1.000 USDT. Không crawl hoặc mở dữ liệu sealed OOS.
+
+## Lượt tiếp tục trên tài khoản hiện tại (06/12/2026)
+
+Chạy hai thử nghiệm h60 trên cache local sau bước 13. Lượt này chỉ cập nhật file và artifacts local theo yêu cầu không commit. Toàn bộ kết quả dùng chín fold development, cùng nhãn barrier, risk head và ledger V4 cũ. Giữ sealed OOS, V3, cấu hình production và dữ liệu thị trường gốc.
+
+### Kết quả
+
+| Thử nghiệm, profile balanced | PnL base (USDT) | Lệnh base | PnL stress (USDT) | Lệnh stress |
+| --- | ---: | ---: | ---: | ---: |
+| V4 hồi quy payoff đã hiệu chỉnh (đối chứng) | +6,76 | 5 | 0,00 | 0 |
+| XGBoost xác suất thô, độ lớn payoff cố định | -16,43 | 34 | 0,00 | 0 |
+| XGBoost xác suất hiệu chỉnh, độ lớn payoff cố định | -0,26 | 5 | 0,00 | 0 |
+| XGBoost xác suất hiệu chỉnh, độ lớn payoff theo feature | -32,29 | 49 | -7,33 | 9 |
+| Breakout, rule gốc → meta | -94,46 → -5,62 | 2.028 → 1 | -96,91 → 0,00 | 2.050 → 0 |
+| Tiếp diễn xu hướng, rule gốc → meta | -90,61 → 0,00 | 2.182 → 0 | -91,46 → 0,00 | 2.193 → 0 |
+| Hồi về VWAP, rule gốc → meta | -99,98 → +3,91 | 774 → 1 | -100,00 → 0,00 | 790 → 0 |
+
+- Classifier dự đoán `P(net payoff > 0)`; hai head hồi quy ước lượng tiền lời khi thắng và độ lớn tiền lỗ khi thua hoặc hoà. So sánh với độ lớn trung bình theo side và xác suất nền từ inner train. Chọn số vòng và fit Platt trên cùng inner tail, giữ nguyên inner model khi chấm validation. Giữ ngưỡng vào lệnh là kỳ vọng payoff ròng dương.
+- Trên 34.911 dự đoán đủ thời gian thoát cho mỗi side, Brier LONG từ 0,217685 (prior) xuống 0,215929 (hiệu chỉnh). SHORT đạt 0,219293 ở xác suất thô, so với prior 0,221046 và sau hiệu chỉnh 0,222222. Với độ lớn payoff theo feature, cả ba vùng dự báo kỳ vọng dương đều có payoff thực trung bình âm. Nhóm dự báo trên 5 bps có 15 cơ hội chồng lấn; dự báo trung bình +6,18 bps và payoff thực −59,55 bps sau chi phí base.
+- Strategy-first dùng ba rule cố định từ giá phút và feature sẵn có. Logistic regression huấn luyện trên các tín hiệu rule ở inner train, dùng inner tail để hiệu chỉnh, lấy độ lớn lời/lỗ từ inner train theo từng rule/side. Rule gốc và meta dùng cùng điểm vào lệnh 10 bps cho sizing để đo tác dụng của bộ lọc. Meta giữ đúng một lệnh breakout và một lệnh hồi về VWAP, đều ở fold thứ hai. Khi tăng slippage, cả ba rule có meta đều đứng ngoài. Số lệnh quá ít để đánh giá khả năng sinh lời.
+- Kiểm tra xác nhận 54 model nạp lại trên CPU cho cùng dự báo, đủ 18 OOF receipts, 32 replay đối soát vốn, hai cấu hình đối chứng khớp PnL base/stress và hash sealed OOS khớp. 14 test liên quan pass. `probability-payoff/run-01` dừng trước khi fit vì đọc nhầm tên trường `exit`; sửa thành `end` theo target audit rồi chạy `run-02`.
+
+### Chạy lại và tra kết quả
+
+Từ `predictEngine`, dùng Python trong venv, đặt `PYTHONPATH=src` và cấp thư mục output mới cho mỗi lệnh. `--workspace` mặc định trỏ tới thư mục artifacts lịch sử ở phần bên dưới và có thể chỉ định khi chạy ở đường dẫn khác.
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m predict_engine.research_targets_v4.probability_payoff --output <thu-muc-moi>
+.\.venv\Scripts\python.exe -X utf8 -m predict_engine.research_targets_v4.strategy_first --output <thu-muc-moi>
+```
+
+Kết quả nằm trong `D:/agent/predict-engine-v4-continuation/outputs`. Xem `probability-payoff/run-02/results.json`, `strategy-first/run-01/results.json` và `verification.json`. Confidence bins, PnL theo fold, số lệnh và đối chứng nằm trong các tệp kết quả. Hai hướng mới chưa tạo được candidate để đưa vào thử nghiệm OOS. Rolling train và market regime vẫn là thí nghiệm riêng chưa chạy.
+
+## Yêu cầu lịch sử — checkpoint rồi tiếp tục (06/12/2026)
 
 Người dùng đã cho phép **commit tạm và push lên GitHub `development/paper-test-models`**, sau đó tiếp tục cải thiện trên worktree. Yêu cầu mới này thay thế ràng buộc không commit/push của lượt trước, chỉ cho checkpoint hiện tại. Các thí nghiệm tiếp theo vẫn ghi log local; không crawl lại, không mở sealed OOS hoặc sửa production gate. Hướng tiếp theo đã đề xuất/được yêu cầu tiếp tục: ablation nhóm feature và đối chứng XGBoost cây nông, giữ target/actor/costs để tìm conditional alpha.
 
@@ -360,3 +422,396 @@ Các thí nghiệm target/training/calibration/finite-exit được đề xuất
 - Sau push: thử feature-group ablation trên cùng data h60 và shallow-tree control, đánh giá skill so zero/prior và net payoff trên cùng finite exit plan. Không tối ưu theo outer PnL, không crawl.
 
 - Review độc lập checkpoint: không có lỗi chặn ảnh hưởng run-02. Note để sau: label scan barrier bắt đầu sau entry còn finite replay kiểm tra cả entry mark; ở volatility floor rất thấp, short slip có thể tạo stop ngay entry. Run-02 không bị ảnh hưởng: min sigma 0,00015483114 > ngưỡng liên quan 0,000100010001, không có row rơi vào edge case. Không mở vòng hardening vì lỗi không nằm trong dữ liệu đang thử.
+
+### Bước 9 — checkpoint đã push, bắt đầu cải thiện tiếp local
+
+- Commit đã push: **`4a967b2f54bf59b5b9f2b23df27526c85d26e892`**, GitHub branch `development/paper-test-models`. Đã xác nhận remote SHA = HEAD, working tree sạch sau push.
+- Commit gồm 21 files code/tests/changelog/report + nhẹ artifacts; không có raw data/cache/native weights.
+- Từ bước này chỉ sửa và thử nghiệm local, chưa commit/push tiếp.
+- Thiết kế predeclared ablation: target LONG/SHORT barrier net payoff h60 của run-02; risk/cost/folds/1441 purge/calibration/finite actor giữ nguyên. Các biến thể: full404 control (tái dùng model run-02), BTC-only, bỏ activity/flow/volume, bỏ >=1440m features, full404 với max_depth 3 (chỉ đổi depth6→3).
+- Nhóm flow/activity/volume được định nghĩa từ tên feature, không dùng outcome: taker imbalance, aggregate flow, log quote/trade intensity, event notional/share, trades/aggregate, relative volume/intensity. Cross-asset = toàn bộ ETH/SOL. Khung dài = 1440/10080 phút kể cả relative/correlation.
+- Train hai payoff heads × 9 folds × 4 variants mới = 72 heads; full control 18 heads tái dùng. Chấm raw/calibrated, conservative/balanced, cùng costs và monthly reset. Không chọn TP/SL, thresholds hoặc feature theo outer PnL. Không gọi development đã nhìn nhiều lần là independent OOS.
+- Kết quả mới: `<workspace>/outputs/predict-engine-v4-ablation/run-01`; code/tests mới trong `research_targets_v4` và tests. Cập nhật log sau mỗi bước, giữ nguyên run-02.
+
+- [2026-12-06T18:00:01+07:00] Ablation: feature counts full=404, btc_only=128, no_flow=221, no_long=282, shallow=404; 72 new heads, full control reused; no market download.
+
+- [2026-12-06T18:00:03+07:00] Ablation `btc_only` long fold1/9: rounds=22, raw skill_prior=0.138%; 1.6s.
+
+- [2026-12-06T18:00:04+07:00] Ablation `btc_only` short fold1/9: rounds=11, raw skill_prior=-0.077%; 1.1s.
+
+- [2026-12-06T18:00:06+07:00] Ablation `btc_only` long fold2/9: rounds=92, raw skill_prior=0.552%; 2.0s.
+
+- [2026-12-06T18:00:08+07:00] Ablation `btc_only` short fold2/9: rounds=60, raw skill_prior=0.804%; 1.8s.
+
+- [2026-12-06T18:00:09+07:00] Ablation `btc_only` long fold3/9: rounds=18, raw skill_prior=-1.721%; 1.5s.
+
+- [2026-12-06T18:00:11+07:00] Ablation `btc_only` short fold3/9: rounds=32, raw skill_prior=-0.582%; 1.8s.
+
+- [2026-12-06T18:00:13+07:00] Ablation `btc_only` long fold4/9: rounds=4, raw skill_prior=-0.214%; 1.4s.
+
+- [2026-12-06T18:00:14+07:00] Ablation `btc_only` short fold4/9: rounds=1, raw skill_prior=-0.038%; 1.5s.
+
+- [2026-12-06T18:00:16+07:00] Ablation `btc_only` long fold5/9: rounds=2, raw skill_prior=-0.371%; 1.7s.
+
+- [2026-12-06T18:00:18+07:00] Ablation `btc_only` short fold5/9: rounds=1, raw skill_prior=-0.116%; 1.6s.
+
+- [2026-12-06T18:00:19+07:00] Ablation `btc_only` long fold6/9: rounds=1, raw skill_prior=-0.042%; 1.8s.
+
+- [2026-12-06T18:00:21+07:00] Ablation `btc_only` short fold6/9: rounds=1, raw skill_prior=-0.024%; 1.7s.
+
+- [2026-12-06T18:00:24+07:00] Ablation `btc_only` long fold7/9: rounds=46, raw skill_prior=0.179%; 2.6s.
+
+- [2026-12-06T18:00:26+07:00] Ablation `btc_only` short fold7/9: rounds=29, raw skill_prior=-0.257%; 2.2s.
+
+- [2026-12-06T18:00:28+07:00] Ablation `btc_only` long fold8/9: rounds=37, raw skill_prior=-0.042%; 2.3s.
+
+- [2026-12-06T18:00:30+07:00] Ablation `btc_only` short fold8/9: rounds=6, raw skill_prior=0.048%; 2.1s.
+
+- [2026-12-06T18:00:33+07:00] Ablation `btc_only` long fold9/9: rounds=10, raw skill_prior=-0.151%; 2.5s.
+
+- [2026-12-06T18:00:35+07:00] Ablation `btc_only` short fold9/9: rounds=23, raw skill_prior=-0.484%; 2.5s.
+
+- [2026-12-06T18:00:38+07:00] Ablation `no_flow` long fold1/9: rounds=34, raw skill_prior=1.005%; 2.2s.
+
+- [2026-12-06T18:00:39+07:00] Ablation `no_flow` short fold1/9: rounds=6, raw skill_prior=0.485%; 1.6s.
+
+- [2026-12-06T18:00:42+07:00] Ablation `no_flow` long fold2/9: rounds=23, raw skill_prior=0.801%; 2.3s.
+
+- [2026-12-06T18:00:44+07:00] Ablation `no_flow` short fold2/9: rounds=48, raw skill_prior=1.443%; 2.5s.
+
+- [2026-12-06T18:00:48+07:00] Ablation `no_flow` long fold3/9: rounds=101, raw skill_prior=-2.375%; 3.3s.
+
+- [2026-12-06T18:00:50+07:00] Ablation `no_flow` short fold3/9: rounds=14, raw skill_prior=0.226%; 2.1s.
+
+- [2026-12-06T18:00:53+07:00] Ablation `no_flow` long fold4/9: rounds=62, raw skill_prior=-8.267%; 3.1s.
+
+- [2026-12-06T18:00:56+07:00] Ablation `no_flow` short fold4/9: rounds=46, raw skill_prior=-4.597%; 2.7s.
+
+- [2026-12-06T18:00:58+07:00] Ablation `no_flow` long fold5/9: rounds=2, raw skill_prior=0.019%; 2.5s.
+
+- [2026-12-06T18:01:01+07:00] Ablation `no_flow` short fold5/9: rounds=1, raw skill_prior=-0.159%; 2.6s.
+
+- [2026-12-06T18:01:04+07:00] Ablation `no_flow` long fold6/9: rounds=2, raw skill_prior=0.013%; 2.9s.
+
+- [2026-12-06T18:01:06+07:00] Ablation `no_flow` short fold6/9: rounds=1, raw skill_prior=-0.016%; 2.2s.
+
+- [2026-12-06T18:01:09+07:00] Ablation `no_flow` long fold7/9: rounds=2, raw skill_prior=0.005%; 2.3s.
+
+- [2026-12-06T18:01:11+07:00] Ablation `no_flow` short fold7/9: rounds=7, raw skill_prior=-0.108%; 2.3s.
+
+- [2026-12-06T18:01:14+07:00] Ablation `no_flow` long fold8/9: rounds=34, raw skill_prior=0.329%; 2.7s.
+
+- [2026-12-06T18:01:16+07:00] Ablation `no_flow` short fold8/9: rounds=1, raw skill_prior=0.043%; 2.2s.
+
+- [2026-12-06T18:01:19+07:00] Ablation `no_flow` long fold9/9: rounds=36, raw skill_prior=-0.794%; 2.9s.
+
+- [2026-12-06T18:01:22+07:00] Ablation `no_flow` short fold9/9: rounds=28, raw skill_prior=-0.496%; 2.6s.
+
+- [2026-12-06T18:01:23+07:00] Ablation `no_long` long fold1/9: rounds=1, raw skill_prior=-0.131%; 1.5s.
+
+- [2026-12-06T18:01:25+07:00] Ablation `no_long` short fold1/9: rounds=1, raw skill_prior=-0.159%; 1.6s.
+
+- [2026-12-06T18:01:28+07:00] Ablation `no_long` long fold2/9: rounds=95, raw skill_prior=-0.216%; 2.8s.
+
+- [2026-12-06T18:01:30+07:00] Ablation `no_long` short fold2/9: rounds=95, raw skill_prior=-0.143%; 2.8s.
+
+- [2026-12-06T18:01:32+07:00] Ablation `no_long` long fold3/9: rounds=4, raw skill_prior=0.093%; 1.9s.
+
+- [2026-12-06T18:01:35+07:00] Ablation `no_long` short fold3/9: rounds=19, raw skill_prior=0.135%; 2.2s.
+
+- [2026-12-06T18:01:37+07:00] Ablation `no_long` long fold4/9: rounds=5, raw skill_prior=-0.214%; 2.2s.
+
+- [2026-12-06T18:01:39+07:00] Ablation `no_long` short fold4/9: rounds=8, raw skill_prior=-0.024%; 2.2s.
+
+- [2026-12-06T18:01:42+07:00] Ablation `no_long` long fold5/9: rounds=1, raw skill_prior=-0.068%; 2.4s.
+
+- [2026-12-06T18:01:44+07:00] Ablation `no_long` short fold5/9: rounds=9, raw skill_prior=0.092%; 2.5s.
+
+- [2026-12-06T18:01:47+07:00] Ablation `no_long` long fold6/9: rounds=2, raw skill_prior=-0.034%; 2.6s.
+
+- [2026-12-06T18:01:50+07:00] Ablation `no_long` short fold6/9: rounds=5, raw skill_prior=-0.070%; 2.7s.
+
+- [2026-12-06T18:01:52+07:00] Ablation `no_long` long fold7/9: rounds=1, raw skill_prior=-0.001%; 2.7s.
+
+- [2026-12-06T18:01:55+07:00] Ablation `no_long` short fold7/9: rounds=2, raw skill_prior=0.118%; 2.8s.
+
+- [2026-12-06T18:01:59+07:00] Ablation `no_long` long fold8/9: rounds=27, raw skill_prior=-0.314%; 3.3s.
+
+- [2026-12-06T18:02:02+07:00] Ablation `no_long` short fold8/9: rounds=11, raw skill_prior=0.017%; 3.0s.
+
+- [2026-12-06T18:02:05+07:00] Ablation `no_long` long fold9/9: rounds=1, raw skill_prior=0.010%; 3.3s.
+
+- [2026-12-06T18:02:08+07:00] Ablation `no_long` short fold9/9: rounds=11, raw skill_prior=-0.157%; 3.5s.
+
+- [2026-12-06T18:02:11+07:00] Ablation `shallow` long fold1/9: rounds=14, raw skill_prior=0.032%; 2.0s.
+
+- [2026-12-06T18:02:13+07:00] Ablation `shallow` short fold1/9: rounds=34, raw skill_prior=0.163%; 2.3s.
+
+- [2026-12-06T18:02:15+07:00] Ablation `shallow` long fold2/9: rounds=31, raw skill_prior=0.959%; 2.4s.
+
+- [2026-12-06T18:02:18+07:00] Ablation `shallow` short fold2/9: rounds=32, raw skill_prior=0.855%; 2.3s.
+
+- [2026-12-06T18:02:21+07:00] Ablation `shallow` long fold3/9: rounds=82, raw skill_prior=-0.717%; 3.1s.
+
+- [2026-12-06T18:02:23+07:00] Ablation `shallow` short fold3/9: rounds=48, raw skill_prior=0.586%; 2.7s.
+
+- [2026-12-06T18:02:26+07:00] Ablation `shallow` long fold4/9: rounds=45, raw skill_prior=-1.962%; 2.9s.
+
+- [2026-12-06T18:02:30+07:00] Ablation `shallow` short fold4/9: rounds=68, raw skill_prior=-1.658%; 3.3s.
+
+- [2026-12-06T18:02:33+07:00] Ablation `shallow` long fold5/9: rounds=1, raw skill_prior=-0.083%; 2.9s.
+
+- [2026-12-06T18:02:36+07:00] Ablation `shallow` short fold5/9: rounds=1, raw skill_prior=-0.153%; 3.1s.
+
+- [2026-12-06T18:02:39+07:00] Ablation `shallow` long fold6/9: rounds=10, raw skill_prior=-1.613%; 3.4s.
+
+- [2026-12-06T18:02:43+07:00] Ablation `shallow` short fold6/9: rounds=1, raw skill_prior=0.020%; 3.3s.
+
+- [2026-12-06T18:02:46+07:00] Ablation `shallow` long fold7/9: rounds=1, raw skill_prior=0.003%; 3.6s.
+
+- [2026-12-06T18:02:50+07:00] Ablation `shallow` short fold7/9: rounds=1, raw skill_prior=0.002%; 3.7s.
+
+- [2026-12-06T18:02:52+07:00] Bước 10: 3 tests ablation đã GREEN (6,75s), gồm nhóm feature giữ đúng thứ tự, shallow chỉ đổi depth và chọn side trước khi đọc outcome. Train72 heads đang chạy; full control18 heads tái dùng. Các thay đổi mới sau checkpoint4a967b2 chỉ ở local. Lệnh resume: python -X utf8 -m predict_engine.research_targets_v4.ablation; sau khi training_complete: python -X utf8 -m predict_engine.research_targets_v4.ablation_evaluate. Output outputs/predict-engine-v4-ablation/run-01.
+
+- [2026-12-06T18:02:54+07:00] Ablation `shallow` long fold8/9: rounds=24, raw skill_prior=0.139%; 4.2s.
+
+- [2026-12-06T18:02:58+07:00] Ablation `shallow` short fold8/9: rounds=1, raw skill_prior=0.021%; 3.7s.
+
+- [2026-12-06T18:03:03+07:00] Ablation `shallow` long fold9/9: rounds=62, raw skill_prior=-0.205%; 4.7s.
+
+- [2026-12-06T18:03:07+07:00] Ablation `shallow` short fold9/9: rounds=68, raw skill_prior=-0.154%; 4.7s.
+
+- [2026-12-06T18:03:07+07:00] Ablation training complete: 72 heads; output `C:\Users\ADMIN\Documents\Codex\2026-12-05\referenced-chatgpt-conversation-this-is-an\outputs\predict-engine-v4-ablation\run-01`; next capital evaluation.
+
+- [2026-12-06T18:03:35+07:00] Ablation account `full-raw-conservative`: net=1.0681, stress=0.0000, trades=1, DD=0.028%.
+
+- [2026-12-06T18:03:38+07:00] Ablation account `full-raw-balanced`: net=4.2713, stress=0.0000, trades=1, DD=0.110%.
+
+- [2026-12-06T18:03:42+07:00] Ablation account `full-calibrated-conservative`: net=1.8494, stress=0.0000, trades=5, DD=0.075%.
+
+- [2026-12-06T18:03:45+07:00] Ablation account `full-calibrated-balanced`: net=6.7601, stress=0.0000, trades=5, DD=0.300%.
+
+- [2026-12-06T18:03:48+07:00] Ablation account `btc_only-raw-conservative`: net=-18.1095, stress=-9.4730, trades=47, DD=2.409%.
+
+- [2026-12-06T18:03:52+07:00] Ablation account `btc_only-raw-balanced`: net=-26.3453, stress=-17.6076, trades=47, DD=4.037%.
+
+- [2026-12-06T18:03:55+07:00] Ablation account `btc_only-calibrated-conservative`: net=-23.0999, stress=-11.8145, trades=52, DD=2.938%.
+
+- [2026-12-06T18:03:58+07:00] Ablation account `btc_only-calibrated-balanced`: net=-30.2720, stress=-18.1180, trades=52, DD=4.488%.
+
+- [2026-12-06T18:04:02+07:00] Ablation account `no_flow-raw-conservative`: net=-19.1010, stress=-18.2421, trades=65, DD=2.154%.
+
+- [2026-12-06T18:04:05+07:00] Ablation account `no_flow-raw-balanced`: net=-25.3048, stress=-34.1926, trades=65, DD=3.245%.
+
+- [2026-12-06T18:04:08+07:00] Ablation account `no_flow-calibrated-conservative`: net=-17.8110, stress=-20.1764, trades=65, DD=2.159%.
+
+- [2026-12-06T18:04:12+07:00] Ablation account `no_flow-calibrated-balanced`: net=-21.8926, stress=-34.8186, trades=65, DD=3.359%.
+
+- [2026-12-06T18:04:15+07:00] Ablation account `no_long-raw-conservative`: net=-0.9057, stress=-0.4272, trades=22, DD=0.461%.
+
+- [2026-12-06T18:04:19+07:00] Ablation account `no_long-raw-balanced`: net=-6.9354, stress=-1.7293, trades=22, DD=1.428%.
+
+- [2026-12-06T18:04:22+07:00] Ablation account `no_long-calibrated-conservative`: net=-4.3819, stress=-1.1421, trades=36, DD=0.832%.
+
+- [2026-12-06T18:04:25+07:00] Ablation account `no_long-calibrated-balanced`: net=-5.8183, stress=-6.7017, trades=36, DD=1.665%.
+
+- [2026-12-06T18:04:29+07:00] Ablation account `shallow-raw-conservative`: net=-18.0865, stress=0.9618, trades=26, DD=2.020%.
+
+- [2026-12-06T18:04:32+07:00] Ablation account `shallow-raw-balanced`: net=-26.9996, stress=2.3668, trades=26, DD=2.994%.
+
+- [2026-12-06T18:04:36+07:00] Ablation account `shallow-calibrated-conservative`: net=-19.7400, stress=-0.4039, trades=28, DD=2.132%.
+
+- [2026-12-06T18:04:39+07:00] Ablation account `shallow-calibrated-balanced`: net=-29.5830, stress=-3.0522, trades=28, DD=3.181%.
+
+- [2026-12-06T18:04:39+07:00] Hoàn tất ablation: 20 cases × 6 replays; results `C:\Users\ADMIN\Documents\Codex\2026-12-05\referenced-chatgpt-conversation-this-is-an\outputs\predict-engine-v4-ablation\run-01\results.json`.
+
+- [2026-12-06T18:07:12+07:00] Ablation report `C:\Users\ADMIN\Documents\Codex\2026-12-05\referenced-chatgpt-conversation-this-is-an\outputs\predict-engine-v4-ablation\run-01\report-vi.html`; best descriptive case full-calibrated-balanced, net=6.7601, stress=0.0000; not independent OOS.
+
+- [2026-12-06T18:07:18+07:00] Bước 11: ablation hoàn tất72 heads, 20cases gồm4 fullcontrol +16mới, 120replays. Tất cả16case mới âm base; loại nhóm/lowerdepth giảmMSE nhưng mean payoff selected opportunities vẫnâm. Full control replay base/stress error0. Tests kết hợp21pass6,44s. Review độc lập không thấyblocker; verifier cuối sẽ xác nhận72/72rows/hash/nativeCPU và reconciliation. Tiếp theo nếu được yêu cầu: strategy-first/đích xác suất payoff và calibration tại vùng trade; không chọnwinner từstress6trades. Reportlocal outputs/predict-engine-v4-ablation/run-01/report-vi.html. Khôngcommit/push ablation.
+
+- [2026-12-06T18:09:38+07:00] Bước 12 — verification cuối PASS: đủ72 native heads CPU reload maxerror0; toàn bộ72 row counts/maturity/risk/targets khớp full-control;120 replays reconcile; fullcontrolbase/stress parity0;694 episode unit-payoffs khớp nhãn (các profiles/mappings trùng tín hiệu, không là694 trades độc lập), maxerror1,12e-16; 10V3producer và5ledgerV2files không đổi. Tests21pass6,44s. GitHub/HEAD vẫn4a967b2; chỉ changelog +3 module ablation +1test local, khôngcommit/push thêm. Verifier workspace/work/predict-engine-v4-local/verify_ablation.py; outputverification.json. Lượt ablation hoàn tất, chưa có candidate tốt hơn về tiền. Nếu tiếp tục: strategy-first hoặc probability/payoff calibration ở vùng trade theo protocol mới; không search rộng bằngouterPnL hoặc mởOOS. Verifier run-02 cũ có assertHEAD trướccheckpoint02a77 nên làreceipt lịch sử; dùng verifierablation cho trạng thái hiện tại.
+
+- [2026-12-06T19:08:36+07:00] Bước 13 — trả lời accuracy bằng diagnostic đọc OOF, không retrain: 34.911 matured h60 rows, 9 folds. Endpoint direction raw49,159%/cal50,440%; normalized raw49,600%/cal50,377%; alwaysUP cùng mẫu50,225%, inner-prior49,775%. Không có label return đúng0. Mapping regression thành3lớp±15bp: endpointcal accuracy41,420%/balanced33,312%; normalizedcal41,772%/33,333%, alwaysFLAT41,772%. Chỉ là diagnostic, không phải head classifier mới; labels overlap, chưa có significance test/OOS mới. AccuracyJSON workspace/outputs/predict-engine-accuracy-check/accuracy.json. Các hướng classifier payoff/strategy-first/regime/sampling là đề xuất chưa triển khai, không hiểu là đã cải thiện.
+
+- [2026-12-06T19:20:58+07:00] Bước 14 — bắt đầu thử xác suất có lời h60 và độ lớn payoff theo side. Output `D:\agent\predict-engine-v4-continuation\outputs\probability-payoff\run-01`.
+
+- [2026-12-06T19:21:26+07:00] Bước 14 — bắt đầu thử xác suất có lời h60 và độ lớn payoff theo side. Output `D:\agent\predict-engine-v4-continuation\outputs\probability-payoff\run-02`.
+
+- [2026-12-06T19:21:34+07:00] Payoff probability h60: fold 1/9 đã fit, hiệu chỉnh và kiểm tra reload 6 heads.
+
+- [2026-12-06T19:21:44+07:00] Payoff probability h60: fold 2/9 đã fit, hiệu chỉnh và kiểm tra reload 6 heads.
+
+- [2026-12-06T19:21:54+07:00] Payoff probability h60: fold 3/9 đã fit, hiệu chỉnh và kiểm tra reload 6 heads.
+
+- [2026-12-06T19:22:05+07:00] Payoff probability h60: fold 4/9 đã fit, hiệu chỉnh và kiểm tra reload 6 heads.
+
+- [2026-12-06T19:22:16+07:00] Payoff probability h60: fold 5/9 đã fit, hiệu chỉnh và kiểm tra reload 6 heads.
+
+- [2026-12-06T19:22:27+07:00] Payoff probability h60: fold 6/9 đã fit, hiệu chỉnh và kiểm tra reload 6 heads.
+
+- [2026-12-06T19:22:39+07:00] Payoff probability h60: fold 7/9 đã fit, hiệu chỉnh và kiểm tra reload 6 heads.
+
+- [2026-12-06T19:22:53+07:00] Payoff probability h60: fold 8/9 đã fit, hiệu chỉnh và kiểm tra reload 6 heads.
+
+- [2026-12-06T19:23:07+07:00] Payoff probability h60: fold 9/9 đã fit, hiệu chỉnh và kiểm tra reload 6 heads.
+
+- [2026-12-06T19:23:08+07:00] Bước 16 — bắt đầu strategy-first h60: ba rule cố định và một bộ lọc meta. Output `D:\agent\predict-engine-v4-continuation\outputs\strategy-first\run-01`.
+
+- [2026-12-06T19:23:10+07:00] Payoff probability replay prior-conservative: base=0.0000, stress=0.0000, lệnh=0.
+
+- [2026-12-06T19:23:12+07:00] Payoff probability replay prior-balanced: base=0.0000, stress=0.0000, lệnh=0.
+
+- [2026-12-06T19:23:14+07:00] Strategy-first breakout: rule -94.4602, meta -5.6246 USDT (base).
+
+- [2026-12-06T19:23:14+07:00] Payoff probability replay raw_fixed-conservative: base=-4.1265, stress=0.0000, lệnh=34.
+
+- [2026-12-06T19:23:17+07:00] Payoff probability replay raw_fixed-balanced: base=-16.4298, stress=0.0000, lệnh=34.
+
+- [2026-12-06T19:23:19+07:00] Strategy-first trend: rule -90.6066, meta 0.0000 USDT (base).
+
+- [2026-12-06T19:23:19+07:00] Payoff probability replay calibrated_fixed-conservative: base=-0.0646, stress=0.0000, lệnh=5.
+
+- [2026-12-06T19:23:21+07:00] Payoff probability replay calibrated_fixed-balanced: base=-0.2588, stress=0.0000, lệnh=5.
+
+- [2026-12-06T19:23:24+07:00] Strategy-first vwap_reversion: rule -99.9786, meta 3.9115 USDT (base).
+
+- [2026-12-06T19:23:24+07:00] Bước 17 — hoàn tất strategy-first. Kết quả `D:\agent\predict-engine-v4-continuation\outputs\strategy-first\run-01\results.json`.
+
+- [2026-12-06T19:23:24+07:00] Payoff probability replay calibrated_conditional-conservative: base=-9.0581, stress=-1.8349, lệnh=49.
+
+- [2026-12-06T19:23:26+07:00] Payoff probability replay calibrated_conditional-balanced: base=-32.2904, stress=-7.3284, lệnh=49.
+
+- [2026-12-06T19:23:28+07:00] Payoff probability replay calibrated-conservative: base=1.8494, stress=0.0000, lệnh=5.
+
+- [2026-12-06T19:23:30+07:00] Payoff probability replay calibrated-balanced: base=6.7601, stress=0.0000, lệnh=5.
+
+- [2026-12-06T19:23:30+07:00] Bước 15 — hoàn tất payoff probability và replay base/stress. Kết quả `D:\agent\predict-engine-v4-continuation\outputs\probability-payoff\run-02\results.json`.
+
+- [2026-12-06T19:55:35+07:00] Bước 18 — backtest nhiều range h60/h240/h1440, expanding/rolling và lớp gộp range. Output `D:\agent\predict-engine-v4-continuation\outputs\multi-range\run-01`.
+
+- [2026-12-06T19:55:41+07:00] Multi-range h60: fold 1/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:55:46+07:00] Multi-range h60: fold 2/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:55:52+07:00] Multi-range h60: fold 3/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:55:58+07:00] Multi-range h60: fold 4/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:56:04+07:00] Multi-range h60: fold 5/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:56:10+07:00] Multi-range h60: fold 6/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:56:17+07:00] Multi-range h60: fold 7/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:56:24+07:00] Multi-range h60: fold 8/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:56:27+07:00] Bước 20 — replay action gốc, expiry cố định và vùng giữ size rộng hơn trên cùng forecasts. Output `D:\agent\predict-engine-v4-continuation\outputs\range-actions\run-01`.
+
+- [2026-12-06T19:56:31+07:00] Action h60 original: base=0.45, stress=26.84 USDT, fills=472.
+
+- [2026-12-06T19:56:32+07:00] Multi-range h60: fold 9/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:56:34+07:00] Action h60 fixed_expiry: base=-52.22, stress=-18.89 USDT, fills=500.
+
+- [2026-12-06T19:56:34+07:00] Multi-range h60 endpoint: base=-77.87, stress=-47.26 USDT.
+
+- [2026-12-06T19:56:37+07:00] Action h60 buffered_resize: base=-17.69, stress=8.33 USDT, fills=180.
+
+- [2026-12-06T19:56:37+07:00] Multi-range h60 expanding: base=0.00, stress=0.00 USDT.
+
+- [2026-12-06T19:56:39+07:00] Multi-range h60 rolling: base=0.00, stress=0.00 USDT.
+
+- [2026-12-06T19:56:40+07:00] Action h240 original: base=-35.02, stress=-45.35 USDT, fills=4838.
+
+- [2026-12-06T19:56:42+07:00] Multi-range h60 same_range: base=-1.86, stress=0.00 USDT.
+
+- [2026-12-06T19:56:43+07:00] Action h240 fixed_expiry: base=-84.60, stress=-77.98 USDT, fills=5051.
+
+- [2026-12-06T19:56:44+07:00] Multi-range h60 multi_range: base=-94.99, stress=-98.96 USDT.
+
+- [2026-12-06T19:56:46+07:00] Action h240 buffered_resize: base=-47.25, stress=-38.82 USDT, fills=3773.
+
+- [2026-12-06T19:56:50+07:00] Action h1440 original: base=-77.14, stress=-79.25 USDT, fills=14816.
+
+- [2026-12-06T19:56:51+07:00] Multi-range h240: fold 1/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:56:54+07:00] Action h1440 fixed_expiry: base=-82.37, stress=-84.02 USDT, fills=19101.
+
+- [2026-12-06T19:56:55+07:00] Multi-range h240: fold 2/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:56:58+07:00] Action h1440 buffered_resize: base=-76.38, stress=-79.59 USDT, fills=13938.
+
+- [2026-12-06T19:56:58+07:00] Bước 21 — hoàn tất 18 replay action tại `D:\agent\predict-engine-v4-continuation\outputs\range-actions\run-01`.
+
+- [2026-12-06T19:57:03+07:00] Multi-range h240: fold 3/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:57:09+07:00] Multi-range h240: fold 4/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:57:15+07:00] Multi-range h240: fold 5/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:57:22+07:00] Multi-range h240: fold 6/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:57:29+07:00] Multi-range h240: fold 7/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:57:36+07:00] Multi-range h240: fold 8/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:57:44+07:00] Multi-range h240: fold 9/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:57:46+07:00] Multi-range h240 endpoint: base=-84.76, stress=-88.62 USDT.
+
+- [2026-12-06T19:57:49+07:00] Multi-range h240 expanding: base=-50.16, stress=-65.77 USDT.
+
+- [2026-12-06T19:57:51+07:00] Multi-range h240 rolling: base=-76.18, stress=-75.41 USDT.
+
+- [2026-12-06T19:57:53+07:00] Multi-range h240 same_range: base=-97.11, stress=-82.94 USDT.
+
+- [2026-12-06T19:57:56+07:00] Multi-range h240 multi_range: base=-88.23, stress=-89.61 USDT.
+
+- [2026-12-06T19:58:05+07:00] Multi-range h1440: fold 1/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:58:10+07:00] Multi-range h1440: fold 2/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:58:18+07:00] Multi-range h1440: fold 3/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:58:24+07:00] Multi-range h1440: fold 4/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:58:30+07:00] Multi-range h1440: fold 5/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:58:36+07:00] Multi-range h1440: fold 6/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:58:43+07:00] Multi-range h1440: fold 7/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:58:50+07:00] Multi-range h1440: fold 8/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:58:57+07:00] Multi-range h1440: fold 9/9 đã fit rolling/expanding và chấm các lớp có đủ lịch sử.
+
+- [2026-12-06T19:59:00+07:00] Multi-range h1440 endpoint: base=-69.13, stress=-82.12 USDT.
+
+- [2026-12-06T19:59:02+07:00] Multi-range h1440 expanding: base=-32.68, stress=-73.85 USDT.
+
+- [2026-12-06T19:59:04+07:00] Multi-range h1440 rolling: base=-77.41, stress=-83.30 USDT.
+
+- [2026-12-06T19:59:06+07:00] Multi-range h1440 same_range: base=-83.53, stress=-84.18 USDT.
+
+- [2026-12-06T19:59:09+07:00] Multi-range h1440 multi_range: base=-72.08, stress=-77.08 USDT.
+
+- [2026-12-06T19:59:09+07:00] Bước 19 — hoàn tất so sánh predictor nhiều range tại `D:\agent\predict-engine-v4-continuation\outputs\multi-range\run-01`.
+
+- [2026-12-06T19:59:24+07:00] Bước 22 — xác nhận đối chứng cùng số cơ hội theo từng fold; có bảng market regime tại `D:\agent\predict-engine-v4-continuation\outputs\multi-range\run-01\matched-ranking.json`.
+
+- [2026-12-06T20:00:32+07:00] Bước 22 — xác nhận đối chứng cùng số cơ hội theo từng fold; có bảng market regime tại `D:\agent\predict-engine-v4-continuation\outputs\multi-range\run-01\matched-ranking.json`.
+
+- [2026-12-06T20:00:45+07:00] Ngưỡng score từ fold trước: hoàn tất 12 replay h60 cho endpoint và lớp gộp.
+
+- [2026-12-06T20:00:57+07:00] Ngưỡng score từ fold trước: hoàn tất 12 replay h240 cho endpoint và lớp gộp.
+
+- [2026-12-06T20:01:10+07:00] Ngưỡng score từ fold trước: hoàn tất 12 replay h1440 cho endpoint và lớp gộp.
+
+- [2026-12-06T20:01:10+07:00] Bước 23 — hoàn tất thử ngưỡng chọn lệnh từ quá khứ tại `D:\agent\predict-engine-v4-continuation\outputs\multi-range\run-01\causal-score-gates.json`.
+
+### Bước 24 — lưu cập nhật worktree theo yêu cầu người dùng
+
+- Người dùng yêu cầu commit/push các cập nhật hiện có lên `development/paper-test-models`.
+- Phạm vi checkpoint: ablation, probability/payoff, strategy-first, multi-range, range actions/diagnostics, hai file test mới và changelog. Không đưa cache, dữ liệu hoặc model lớn vào Git.
+- Kiểm tra trước commit: **24 tests pass trong 14,76s**; compile các module research và tests mới thành công; staged diff không có lỗi whitespace.
+- Đây là checkpoint research; lượt này không retrain/backtest lại các kết quả đã ghi ở bước 14–23, không sửa thuật toán hoặc mở OOS.
