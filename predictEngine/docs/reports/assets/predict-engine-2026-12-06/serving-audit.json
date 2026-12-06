@@ -1,0 +1,105 @@
+{
+  "fold": 1,
+  "decision": "2026-04-08T02:00:00+00:00",
+  "raw_history_minutes": 10080,
+  "raw_build_seconds": 0.8586063000257127,
+  "feature_abs_error": {
+    "static": 0.0,
+    "seq1": 0.0,
+    "seq15": 0.0,
+    "seq240": 0.0
+  },
+  "families": [
+    {
+      "unit": "xgboost-fold01-h60",
+      "native_artifact_bytes": 365142,
+      "raw_rebuild_prediction_abs_error": 0.0,
+      "single_request_p50_ms": 0.85265,
+      "single_request_p95_ms": 1.282675,
+      "repetitions": 50,
+      "cpu_threads": 1,
+      "process_rss_bytes": 268292096,
+      "rss_increase_over_imported_python_bytes": 234631168,
+      "peak_process_bytes": 268292096,
+      "input": "one ready feature tensor; excludes raw-bar transforms and I/O"
+    },
+    {
+      "unit": "xgboost-fold01-h240",
+      "native_artifact_bytes": 228080,
+      "raw_rebuild_prediction_abs_error": 0.0,
+      "single_request_p50_ms": 1.03755,
+      "single_request_p95_ms": 1.9134049999999996,
+      "repetitions": 50,
+      "cpu_threads": 1,
+      "process_rss_bytes": 266481664,
+      "rss_increase_over_imported_python_bytes": 233070592,
+      "peak_process_bytes": 266481664,
+      "input": "one ready feature tensor; excludes raw-bar transforms and I/O"
+    },
+    {
+      "unit": "xgboost-fold01-h1440",
+      "native_artifact_bytes": 85937,
+      "raw_rebuild_prediction_abs_error": 0.0,
+      "single_request_p50_ms": 0.9554,
+      "single_request_p95_ms": 1.3522549999999998,
+      "repetitions": 50,
+      "cpu_threads": 1,
+      "process_rss_bytes": 266240000,
+      "rss_increase_over_imported_python_bytes": 232660992,
+      "peak_process_bytes": 266240000,
+      "input": "one ready feature tensor; excludes raw-bar transforms and I/O"
+    },
+    {
+      "unit": "lightgbm-fold01-h60",
+      "native_artifact_bytes": 670436,
+      "raw_rebuild_prediction_abs_error": 0.0,
+      "single_request_p50_ms": 0.14234999999999998,
+      "single_request_p95_ms": 0.32460999999999984,
+      "repetitions": 50,
+      "cpu_threads": 1,
+      "process_rss_bytes": 159772672,
+      "rss_increase_over_imported_python_bytes": 126341120,
+      "peak_process_bytes": 175173632,
+      "input": "one ready feature tensor; excludes raw-bar transforms and I/O"
+    },
+    {
+      "unit": "lightgbm-fold01-h240",
+      "native_artifact_bytes": 416938,
+      "raw_rebuild_prediction_abs_error": 0.0,
+      "single_request_p50_ms": 0.2077,
+      "single_request_p95_ms": 0.31890999999999997,
+      "repetitions": 50,
+      "cpu_threads": 1,
+      "process_rss_bytes": 159215616,
+      "rss_increase_over_imported_python_bytes": 125575168,
+      "peak_process_bytes": 175001600,
+      "input": "one ready feature tensor; excludes raw-bar transforms and I/O"
+    },
+    {
+      "unit": "lightgbm-fold01-h1440",
+      "native_artifact_bytes": 171670,
+      "raw_rebuild_prediction_abs_error": 0.0,
+      "single_request_p50_ms": 0.2143,
+      "single_request_p95_ms": 0.387025,
+      "repetitions": 50,
+      "cpu_threads": 1,
+      "process_rss_bytes": 158916608,
+      "rss_increase_over_imported_python_bytes": 125460480,
+      "peak_process_bytes": 175230976,
+      "input": "one ready feature tensor; excludes raw-bar transforms and I/O"
+    },
+    {
+      "unit": "tcn-fold01",
+      "native_artifact_bytes": 478157,
+      "raw_rebuild_prediction_abs_error": 1.826345376581412e-09,
+      "single_request_p50_ms": 4.35825,
+      "single_request_p95_ms": 7.358044999999997,
+      "repetitions": 50,
+      "cpu_threads": 1,
+      "process_rss_bytes": 606007296,
+      "rss_increase_over_imported_python_bytes": 572407808,
+      "peak_process_bytes": 606007296,
+      "input": "one ready feature tensor; excludes raw-bar transforms and I/O"
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "baseline": "Root-sum-squared observed VWAP log returns over trailing horizon ending at decision; only complete trailing windows and matured future risk evaluated. No future data in trailing baseline.",
+  "results": [
+    {
+      "id": "lightgbm-h60",
+      "rows": 35015,
+      "risk_correlation": 0.7147392416269446,
+      "mean_risk_ratio": 0.9121307338956213,
+      "risk_mse_skill_vs_trailing": 0.17389773244504814
+    },
+    {
+      "id": "lightgbm-h240",
+      "rows": 34979,
+      "risk_correlation": 0.5998210998200111,
+      "mean_risk_ratio": 0.9090510917341625,
+      "risk_mse_skill_vs_trailing": 0.21581803945290878
+    },
+    {
+      "id": "lightgbm-h1440",
+      "rows": 34739,
+      "risk_correlation": 0.3704724803487813,
+      "mean_risk_ratio": 1.0329224101731398,
+      "risk_mse_skill_vs_trailing": -0.26796632158973566
+    },
+    {
+      "id": "xgboost-h60",
+      "rows": 35015,
+      "risk_correlation": 0.7236391058773182,
+      "mean_risk_ratio": 0.9114783356351904,
+      "risk_mse_skill_vs_trailing": 0.1884339116234336
+    },
+    {
+      "id": "xgboost-h240",
+      "rows": 34979,
+      "risk_correlation": 0.5963912267326239,
+      "mean_risk_ratio": 0.9254130588705927,
+      "risk_mse_skill_vs_trailing": 0.2304429347717981
+    },
+    {
+      "id": "xgboost-h1440",
+      "rows": 34739,
+      "risk_correlation": 0.39342000311695435,
+      "mean_risk_ratio": 1.0340958834033018,
+      "risk_mse_skill_vs_trailing": -0.2294944856871166
+    },
+    {
+      "id": "tcn-h60",
+      "rows": 35015,
+      "risk_correlation": 0.7228594528769818,
+      "mean_risk_ratio": 0.9152501416818909,
+      "risk_mse_skill_vs_trailing": 0.2056021261781742
+    },
+    {
+      "id": "tcn-h240",
+      "rows": 34979,
+      "risk_correlation": 0.6764073850913097,
+      "mean_risk_ratio": 0.9387766992392046,
+      "risk_mse_skill_vs_trailing": 0.35685608101088007
+    },
+    {
+      "id": "tcn-h1440",
+      "rows": 34739,
+      "risk_correlation": 0.6054945580824661,
+      "mean_risk_ratio": 1.0113932193834663,
+      "risk_mse_skill_vs_trailing": 0.12404587023048341
+    }
+  ]
+}

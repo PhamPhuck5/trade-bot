@@ -1,0 +1,5166 @@
+{
+  "source_commit": "526e9f8bde2863d2cb8259c623ad7d3b8d42d7ea",
+  "config": {
+    "dataset": "D:/AIproject/predict-engine/datasets/0aa3e6db161885506c93509b",
+    "phase4": "D:/AIproject/predict-engine/experiments/62cc731ed40ac53f86d513ea",
+    "historian": "D:/AIproject/historian/exports/198d7990-de7b-4866-b472-a33c206e8b01",
+    "seal_sha256": "7958c8f4004fff549069302f838669d9f2695902914e90a2a0f58cec58938a99",
+    "financial_end": "2026-07-31T17:00:00+00:00",
+    "horizons": [
+      60,
+      240,
+      1440
+    ],
+    "seed": 42,
+    "threads": 4,
+    "lightgbm": {
+      "num_leaves": 63,
+      "max_depth": 8,
+      "min_data_in_leaf": 100,
+      "learning_rate": 0.03,
+      "lambda_l2": 10,
+      "bagging_fraction": 0.8,
+      "bagging_freq": 1,
+      "feature_fraction": 0.8,
+      "num_threads": 4,
+      "max_bin": 127,
+      "force_col_wise": true,
+      "verbosity": -1,
+      "seed": 42
+    },
+    "xgboost": {
+      "tree_method": "hist",
+      "device": "cuda",
+      "max_depth": 6,
+      "eta": 0.03,
+      "min_child_weight": 30,
+      "lambda": 10,
+      "subsample": 0.8,
+      "colsample_bytree": 0.8,
+      "max_bin": 128,
+      "nthread": 4,
+      "seed": 42
+    },
+    "rounds": {
+      "lightgbm": 600,
+      "xgboost": 800,
+      "risk": 140,
+      "patience": 18
+    },
+    "tcn": {
+      "channels": 32,
+      "kernel": 3,
+      "dilations": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "dropout": 0.1,
+      "lr": 0.001,
+      "weight_decay": 0.01,
+      "batch": 256,
+      "epochs": 12,
+      "patience": 3,
+      "branches": [
+        [
+          1,
+          96
+        ],
+        [
+          15,
+          96
+        ],
+        [
+          240,
+          42
+        ]
+      ]
+    },
+    "initial_cash": 1000,
+    "fee": 0.0005,
+    "slippage": 0.0001,
+    "stress": 0.0003,
+    "profiles": [
+      {
+        "name": "conservative",
+        "risk_aversion": 80,
+        "daily_vol_target": 0.01,
+        "drawdown_stop": 0.05
+      },
+      {
+        "name": "balanced",
+        "risk_aversion": 20,
+        "daily_vol_target": 0.02,
+        "drawdown_stop": 0.1
+      },
+      {
+        "name": "opportunistic",
+        "risk_aversion": 5,
+        "daily_vol_target": 0.04,
+        "drawdown_stop": 0.2
+      }
+    ]
+  },
+  "feature_counts": {
+    "BTC": 128,
+    "ETH": 138,
+    "SOL": 138,
+    "total": 404,
+    "seq_channels": 27
+  },
+  "selected_training": [
+    [
+      "lightgbm",
+      "mean",
+      27,
+      1,
+      "1",
+      71
+    ],
+    [
+      "lightgbm",
+      "logrisk",
+      27,
+      2,
+      "80",
+      137
+    ],
+    [
+      "xgboost",
+      "mean",
+      27,
+      1,
+      "2",
+      47
+    ],
+    [
+      "xgboost",
+      "logrisk",
+      27,
+      3,
+      "86",
+      139
+    ],
+    [
+      "TCN",
+      "joint 6 outputs",
+      9,
+      1,
+      "1",
+      1
+    ]
+  ],
+  "models": [
+    {
+      "unit": "lightgbm-fold01-h1440",
+      "family": "lightgbm",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.0025990642669085464,
+          "sd": 0.027660711943361477,
+          "rounds": 20
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -3.8292386274486487,
+          "sd": 0.4244393476754933,
+          "rounds": 4
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.004520699120687138,
+        "log_risk_offset": 0.005528407281318426
+      },
+      "rows": [
+        25632,
+        21600,
+        3744
+      ]
+    },
+    {
+      "unit": "lightgbm-fold01-h240",
+      "family": "lightgbm",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.0004241626287117807,
+          "sd": 0.011142178499053187,
+          "rounds": 32
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -4.8501283381554,
+          "sd": 0.5576713619546894,
+          "rounds": 40
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.0014572700597509792,
+        "log_risk_offset": -0.09399843912132777
+      },
+      "rows": [
+        25632,
+        21600,
+        3744
+      ]
+    },
+    {
+      "unit": "lightgbm-fold01-h60",
+      "family": "lightgbm",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.00010637849391180919,
+          "sd": 0.00568550730300049,
+          "rounds": 44
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -5.610570880598311,
+          "sd": 0.6070893949679691,
+          "rounds": 83
+        }
+      ],
+      "calibration": {
+        "slope": 0.9109850163835534,
+        "offset": -0.0002179395624474547,
+        "log_risk_offset": -0.08982492369995532
+      },
+      "rows": [
+        25632,
+        21600,
+        3744
+      ]
+    },
+    {
+      "unit": "lightgbm-fold02-h1440",
+      "family": "lightgbm",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.0012487437191321656,
+          "sd": 0.027163520475564286,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -3.8574133429344184,
+          "sd": 0.4170402907131668,
+          "rounds": 2
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.009590096362935533,
+        "log_risk_offset": -0.12226198193465954
+      },
+      "rows": [
+        29664,
+        25632,
+        3744
+      ]
+    },
+    {
+      "unit": "lightgbm-fold02-h240",
+      "family": "lightgbm",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.00021094708849692467,
+          "sd": 0.010861075220222269,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -4.873531694716303,
+          "sd": 0.547230099247844,
+          "rounds": 79
+        }
+      ],
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.001188868778647583,
+        "log_risk_offset": -0.18223144757454657
+      },
+      "rows": [
+        29664,
+        25632,
+        3744
+      ]
+    },
+    {
+      "unit": "lightgbm-fold02-h60",
+      "family": "lightgbm",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -5.290201668907988e-05,
+          "sd": 0.005529746598133869,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -5.633315363934816,
+          "sd": 0.5970174301678259,
+          "rounds": 126
+        }
+      ],
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.00028946119183780077,
+        "log_risk_offset": -0.1121485277389227
+      },
+      "rows": [
+        29664,
+        25632,
+        3744
+      ]
+    },
+    {
+      "unit": "lightgbm-fold03-h1440",
+      "family": "lightgbm",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.0008623719879784538,
+          "sd": 0.02613982583222506,
+          "rounds": 55
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -3.882870407596151,
+          "sd": 0.40963779339604844,
+          "rounds": 127
+        }
+      ],
+      "calibration": {
+        "slope": 0.9981474133880189,
+        "offset": 0.0032894047683693626,
+        "log_risk_offset": -0.0058674686192876635
+      },
+      "rows": [
+        33684,
+        29664,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold03-h240",
+      "family": "lightgbm",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.00013191800451193856,
+          "sd": 0.010501665491391945,
+          "rounds": 71
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -4.894168156291094,
+          "sd": 0.5363116933791326,
+          "rounds": 77
+        }
+      ],
+      "calibration": {
+        "slope": 0.9808618744417849,
+        "offset": 0.00018501301952336224,
+        "log_risk_offset": -0.07563635127113333
+      },
+      "rows": [
+        33684,
+        29664,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold03-h60",
+      "family": "lightgbm",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -3.132019325435106e-05,
+          "sd": 0.005353565463881492,
+          "rounds": 63
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -5.653655486517642,
+          "sd": 0.5863812144867755,
+          "rounds": 110
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.00016794560680381536,
+        "log_risk_offset": -0.1067507102493579
+      },
+      "rows": [
+        33684,
+        29664,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold04-h1440",
+      "family": "lightgbm",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.00033967380897508497,
+          "sd": 0.02504589519627311,
+          "rounds": 3
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -3.9254847297946673,
+          "sd": 0.4150265350850355,
+          "rounds": 95
+        }
+      ],
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.004298694058253397,
+        "log_risk_offset": -0.18484958836967968
+      },
+      "rows": [
+        37704,
+        33684,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold04-h240",
+      "family": "lightgbm",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -4.9842898848954836e-05,
+          "sd": 0.010126804521560622,
+          "rounds": 2
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -4.934535035081996,
+          "sd": 0.5367019911323978,
+          "rounds": 80
+        }
+      ],
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.000728713949666034,
+        "log_risk_offset": -0.19749079227328092
+      },
+      "rows": [
+        37704,
+        33684,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold04-h60",
+      "family": "lightgbm",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -1.2572673303089097e-05,
+          "sd": 0.005172480562185116,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -5.693161109204202,
+          "sd": 0.5853719311391692,
+          "rounds": 95
+        }
+      ],
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.00019042784001557512,
+        "log_risk_offset": -0.14288390323187627
+      },
+      "rows": [
+        37704,
+        33684,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold05-h1440",
+      "family": "lightgbm",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.0006616675843666162,
+          "sd": 0.02426798458541299,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -3.956917037843877,
+          "sd": 0.4091232032527136,
+          "rounds": 135
+        }
+      ],
+      "calibration": {
+        "slope": 0.0,
+        "offset": -0.0034318169702145713,
+        "log_risk_offset": -0.10469514026659743
+      },
+      "rows": [
+        41724,
+        37704,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold05-h240",
+      "family": "lightgbm",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.00010895174552227622,
+          "sd": 0.009818843086075623,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -4.964246690768789,
+          "sd": 0.5286196730816853,
+          "rounds": 40
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.0007194722010588658,
+        "log_risk_offset": -0.1418536714626888
+      },
+      "rows": [
+        41724,
+        37704,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold05-h60",
+      "family": "lightgbm",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -2.7623218525540883e-05,
+          "sd": 0.005009619422978981,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -5.723903581961336,
+          "sd": 0.5789245290339889,
+          "rounds": 105
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.00017110465951431604,
+        "log_risk_offset": -0.12521136941729738
+      },
+      "rows": [
+        41724,
+        37704,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold06-h1440",
+      "family": "lightgbm",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.00185808382335696,
+          "sd": 0.02453219789067697,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -3.9459237853510274,
+          "sd": 0.41682430755759087,
+          "rounds": 55
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.014121151777907867,
+        "log_risk_offset": 0.1046362812524968
+      },
+      "rows": [
+        45744,
+        41724,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold06-h240",
+      "family": "lightgbm",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.00030402780200060846,
+          "sd": 0.009845113248953832,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -4.951277278344917,
+          "sd": 0.5334928058189732,
+          "rounds": 95
+        }
+      ],
+      "calibration": {
+        "slope": 0.0,
+        "offset": -0.0023546781024884754,
+        "log_risk_offset": -0.03878206386528715
+      },
+      "rows": [
+        45744,
+        41724,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold06-h60",
+      "family": "lightgbm",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -7.66126601147988e-05,
+          "sd": 0.005091051732762366,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -5.7101605180659485,
+          "sd": 0.5830920498610835,
+          "rounds": 136
+        }
+      ],
+      "calibration": {
+        "slope": 0.43944940733520943,
+        "offset": -0.0005961696179744766,
+        "log_risk_offset": 0.0006904899879205395
+      },
+      "rows": [
+        45744,
+        41724,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold07-h1440",
+      "family": "lightgbm",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.0016517631698850393,
+          "sd": 0.02409797170630331,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -3.952905436899667,
+          "sd": 0.40643536500300176,
+          "rounds": 16
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.004821042219094565,
+        "log_risk_offset": -0.04933951270655523
+      },
+      "rows": [
+        49764,
+        45744,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold07-h240",
+      "family": "lightgbm",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.00025798423948370403,
+          "sd": 0.009707794146199081,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -4.955945693623292,
+          "sd": 0.5229532903540329,
+          "rounds": 38
+        }
+      ],
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.0005505384563777145,
+        "log_risk_offset": -0.13074511228211128
+      },
+      "rows": [
+        49764,
+        45744,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold07-h60",
+      "family": "lightgbm",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -6.463100429086402e-05,
+          "sd": 0.005014508236980762,
+          "rounds": 3
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -5.713932784847317,
+          "sd": 0.5730402680195865,
+          "rounds": 46
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.000203274862080087,
+        "log_risk_offset": -0.10911391331683884
+      },
+      "rows": [
+        49764,
+        45744,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold08-h1440",
+      "family": "lightgbm",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.0014541783787954646,
+          "sd": 0.023667601909583055,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -3.9497316433502605,
+          "sd": 0.3999321599840636,
+          "rounds": 32
+        }
+      ],
+      "calibration": {
+        "slope": 0.36219893924035323,
+        "offset": 0.003053956867427211,
+        "log_risk_offset": 0.07142864870331289
+      },
+      "rows": [
+        53784,
+        49764,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold08-h240",
+      "family": "lightgbm",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.0002426714481502755,
+          "sd": 0.009736055892311916,
+          "rounds": 2
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -4.95199904308902,
+          "sd": 0.5156410097609849,
+          "rounds": 80
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.00026654118275507764,
+        "log_risk_offset": -0.060639611725949116
+      },
+      "rows": [
+        53784,
+        49764,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold08-h60",
+      "family": "lightgbm",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -5.9107582713797064e-05,
+          "sd": 0.005018742650815344,
+          "rounds": 4
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -5.7103169081243,
+          "sd": 0.5659196999393084,
+          "rounds": 88
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 9.505591239369505e-05,
+        "log_risk_offset": -0.06433685960891733
+      },
+      "rows": [
+        53784,
+        49764,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold09-h1440",
+      "family": "lightgbm",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.0011320034674947527,
+          "sd": 0.02329135512281349,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -3.9683959715061348,
+          "sd": 0.39828837627302516,
+          "rounds": 137
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.006861342587660054,
+        "log_risk_offset": -0.0855322237319498
+      },
+      "rows": [
+        57804,
+        53784,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold09-h240",
+      "family": "lightgbm",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -0.00019857572788474365,
+          "sd": 0.009547795402231173,
+          "rounds": 4
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -4.9695212269091105,
+          "sd": 0.5146468790740367,
+          "rounds": 74
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.0008521611278458289,
+        "log_risk_offset": -0.16231619613031034
+      },
+      "rows": [
+        57804,
+        53784,
+        3732
+      ]
+    },
+    {
+      "unit": "lightgbm-fold09-h60",
+      "family": "lightgbm",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.txt",
+          "mean": -5.0036562567446125e-05,
+          "sd": 0.004925348584316205,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.txt",
+          "mean": -5.728304120527883,
+          "sd": 0.5665291013890377,
+          "rounds": 123
+        }
+      ],
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.00010633976506661005,
+        "log_risk_offset": -0.11879268295867851
+      },
+      "rows": [
+        57804,
+        53784,
+        3732
+      ]
+    },
+    {
+      "unit": "tcn-fold01",
+      "family": "tcn",
+      "architecture": {
+        "channels": 32,
+        "kernel": 3,
+        "dilations": [
+          1,
+          2,
+          4,
+          8
+        ],
+        "dropout": 0.1,
+        "lr": 0.001,
+        "weight_decay": 0.01,
+        "batch": 256,
+        "epochs": 12,
+        "patience": 3,
+        "branches": [
+          [
+            1,
+            96
+          ],
+          [
+            15,
+            96
+          ],
+          [
+            240,
+            42
+          ]
+        ]
+      },
+      "selected_epochs": 1,
+      "rows": [
+        25632,
+        21600,
+        3744
+      ],
+      "label_means": [
+        -0.00010637849391180816,
+        -0.0004241626287117802,
+        -0.0025990642669085446,
+        -5.610570880598306,
+        -4.8501283381554465,
+        -3.8292386274486385
+      ],
+      "label_sd": [
+        0.0056855073030004895,
+        0.011142178499053182,
+        0.02766071194336139,
+        0.6070893949679689,
+        0.5576713619546911,
+        0.42443934767549407
+      ],
+      "calibration": [
+        {
+          "slope": 1.0,
+          "offset": -0.0003933113867622302,
+          "log_risk_offset": -0.04793469498542713
+        },
+        {
+          "slope": 1.0,
+          "offset": -0.0009451746243499012,
+          "log_risk_offset": -0.07781896147486167
+        },
+        {
+          "slope": 1.0,
+          "offset": -0.005120571005930452,
+          "log_risk_offset": -0.051924871765773206
+        }
+      ]
+    },
+    {
+      "unit": "tcn-fold02",
+      "family": "tcn",
+      "architecture": {
+        "channels": 32,
+        "kernel": 3,
+        "dilations": [
+          1,
+          2,
+          4,
+          8
+        ],
+        "dropout": 0.1,
+        "lr": 0.001,
+        "weight_decay": 0.01,
+        "batch": 256,
+        "epochs": 12,
+        "patience": 3,
+        "branches": [
+          [
+            1,
+            96
+          ],
+          [
+            15,
+            96
+          ],
+          [
+            240,
+            42
+          ]
+        ]
+      },
+      "selected_epochs": 1,
+      "rows": [
+        29664,
+        25632,
+        3744
+      ],
+      "label_means": [
+        -5.290201668907912e-05,
+        -0.0002109470884969238,
+        -0.0012487437191321543,
+        -5.633315363934795,
+        -4.873531694716323,
+        -3.85741334293441
+      ],
+      "label_sd": [
+        0.005529746598133854,
+        0.010861075220222286,
+        0.02716352047556434,
+        0.5970174301678267,
+        0.5472300992478452,
+        0.4170402907131674
+      ],
+      "calibration": [
+        {
+          "slope": 0.0,
+          "offset": 0.00028946119183780077,
+          "log_risk_offset": -0.04390284787011689
+        },
+        {
+          "slope": 0.07301086569801073,
+          "offset": 0.0012982494584547857,
+          "log_risk_offset": -0.11045713733304252
+        },
+        {
+          "slope": 0.20847998136471654,
+          "offset": 0.00930161809676016,
+          "log_risk_offset": -0.14514179843009734
+        }
+      ]
+    },
+    {
+      "unit": "tcn-fold03",
+      "family": "tcn",
+      "architecture": {
+        "channels": 32,
+        "kernel": 3,
+        "dilations": [
+          1,
+          2,
+          4,
+          8
+        ],
+        "dropout": 0.1,
+        "lr": 0.001,
+        "weight_decay": 0.01,
+        "batch": 256,
+        "epochs": 12,
+        "patience": 3,
+        "branches": [
+          [
+            1,
+            96
+          ],
+          [
+            15,
+            96
+          ],
+          [
+            240,
+            42
+          ]
+        ]
+      },
+      "selected_epochs": 1,
+      "rows": [
+        33684,
+        29664,
+        3732
+      ],
+      "label_means": [
+        -3.132019325435037e-05,
+        -0.00013191800451193785,
+        -0.0008623719879784397,
+        -5.653655486517584,
+        -4.894168156291111,
+        -3.88287040759614
+      ],
+      "label_sd": [
+        0.005353565463881519,
+        0.010501665491391947,
+        0.026139825832225093,
+        0.5863812144867756,
+        0.5363116933791332,
+        0.4096377933960488
+      ],
+      "calibration": [
+        {
+          "slope": 0.24665489317570158,
+          "offset": 9.502967390474473e-05,
+          "log_risk_offset": -0.10970297555307784
+        },
+        {
+          "slope": 0.20775645108799998,
+          "offset": 0.0002574988299676304,
+          "log_risk_offset": -0.0792676770748808
+        },
+        {
+          "slope": 0.30136528502938703,
+          "offset": -0.00039961262068037616,
+          "log_risk_offset": -0.057362878989977384
+        }
+      ]
+    },
+    {
+      "unit": "tcn-fold04",
+      "family": "tcn",
+      "architecture": {
+        "channels": 32,
+        "kernel": 3,
+        "dilations": [
+          1,
+          2,
+          4,
+          8
+        ],
+        "dropout": 0.1,
+        "lr": 0.001,
+        "weight_decay": 0.01,
+        "batch": 256,
+        "epochs": 12,
+        "patience": 3,
+        "branches": [
+          [
+            1,
+            96
+          ],
+          [
+            15,
+            96
+          ],
+          [
+            240,
+            42
+          ]
+        ]
+      },
+      "selected_epochs": 1,
+      "rows": [
+        37704,
+        33684,
+        3732
+      ],
+      "label_means": [
+        -1.257267330308852e-05,
+        -4.984289884895379e-05,
+        -0.0003396738089750716,
+        -5.69316110920417,
+        -4.934535035082027,
+        -3.9254847297946442
+      ],
+      "label_sd": [
+        0.005172480562185095,
+        0.010126804521560588,
+        0.025045895196273222,
+        0.5853719311391667,
+        0.5367019911323992,
+        0.41502653508503545
+      ],
+      "calibration": [
+        {
+          "slope": 0.0,
+          "offset": 0.00019042784001557512,
+          "log_risk_offset": -0.06901973018119101
+        },
+        {
+          "slope": 0.0,
+          "offset": 0.000728713949666034,
+          "log_risk_offset": -0.07392945155869857
+        },
+        {
+          "slope": 0.0,
+          "offset": 0.004298694058253397,
+          "log_risk_offset": -0.09869486510484737
+        }
+      ]
+    },
+    {
+      "unit": "tcn-fold05",
+      "family": "tcn",
+      "architecture": {
+        "channels": 32,
+        "kernel": 3,
+        "dilations": [
+          1,
+          2,
+          4,
+          8
+        ],
+        "dropout": 0.1,
+        "lr": 0.001,
+        "weight_decay": 0.01,
+        "batch": 256,
+        "epochs": 12,
+        "patience": 3,
+        "branches": [
+          [
+            1,
+            96
+          ],
+          [
+            15,
+            96
+          ],
+          [
+            240,
+            42
+          ]
+        ]
+      },
+      "selected_epochs": 1,
+      "rows": [
+        41724,
+        37704,
+        3732
+      ],
+      "label_means": [
+        -2.762321852554015e-05,
+        -0.00010895174552227596,
+        -0.0006616675843666038,
+        -5.723903581961298,
+        -4.964246690768832,
+        -3.9569170378438345
+      ],
+      "label_sd": [
+        0.005009619422978993,
+        0.009818843086075632,
+        0.02426798458541305,
+        0.5789245290339851,
+        0.5286196730816825,
+        0.40912320325271545
+      ],
+      "calibration": [
+        {
+          "slope": 0.36433437888435577,
+          "offset": -0.00021379555609962639,
+          "log_risk_offset": -0.06574552087564722
+        },
+        {
+          "slope": 0.1329043798194935,
+          "offset": -0.0009404444800059085,
+          "log_risk_offset": -0.07414976950362684
+        },
+        {
+          "slope": 0.0,
+          "offset": -0.0034318169702145713,
+          "log_risk_offset": -0.06870031832474766
+        }
+      ]
+    },
+    {
+      "unit": "tcn-fold06",
+      "family": "tcn",
+      "architecture": {
+        "channels": 32,
+        "kernel": 3,
+        "dilations": [
+          1,
+          2,
+          4,
+          8
+        ],
+        "dropout": 0.1,
+        "lr": 0.001,
+        "weight_decay": 0.01,
+        "batch": 256,
+        "epochs": 12,
+        "patience": 3,
+        "branches": [
+          [
+            1,
+            96
+          ],
+          [
+            15,
+            96
+          ],
+          [
+            240,
+            42
+          ]
+        ]
+      },
+      "selected_epochs": 1,
+      "rows": [
+        45744,
+        41724,
+        3732
+      ],
+      "label_means": [
+        -7.66126601147981e-05,
+        -0.00030402780200060846,
+        -0.0018580838233569529,
+        -5.710160518065908,
+        -4.951277278344943,
+        -3.945923785350977
+      ],
+      "label_sd": [
+        0.005091051732762374,
+        0.009845113248953832,
+        0.024532197890676913,
+        0.5830920498610834,
+        0.5334928058189736,
+        0.41682430755759103
+      ],
+      "calibration": [
+        {
+          "slope": 0.0,
+          "offset": -0.000597553334318819,
+          "log_risk_offset": 0.029816976002817075
+        },
+        {
+          "slope": 0.0,
+          "offset": -0.0023546781024884754,
+          "log_risk_offset": -0.017753464222758364
+        },
+        {
+          "slope": 0.0,
+          "offset": -0.014181658058091108,
+          "log_risk_offset": 0.0035320472916533507
+        }
+      ]
+    },
+    {
+      "unit": "tcn-fold07",
+      "family": "tcn",
+      "architecture": {
+        "channels": 32,
+        "kernel": 3,
+        "dilations": [
+          1,
+          2,
+          4,
+          8
+        ],
+        "dropout": 0.1,
+        "lr": 0.001,
+        "weight_decay": 0.01,
+        "batch": 256,
+        "epochs": 12,
+        "patience": 3,
+        "branches": [
+          [
+            1,
+            96
+          ],
+          [
+            15,
+            96
+          ],
+          [
+            240,
+            42
+          ]
+        ]
+      },
+      "selected_epochs": 1,
+      "rows": [
+        49764,
+        45744,
+        3732
+      ],
+      "label_means": [
+        -6.463100429086367e-05,
+        -0.00025798423948370343,
+        -0.001651763169885031,
+        -5.713932784847313,
+        -4.9559456936233115,
+        -3.9529054368995977
+      ],
+      "label_sd": [
+        0.00501450823698075,
+        0.009707794146199065,
+        0.024097971706303296,
+        0.5730402680195846,
+        0.5229532903540318,
+        0.40643536500300187
+      ],
+      "calibration": [
+        {
+          "slope": 0.0,
+          "offset": 0.0001241362836394152,
+          "log_risk_offset": -0.11687252772385648
+        },
+        {
+          "slope": 0.07233759220839751,
+          "offset": 0.0006312938669783494,
+          "log_risk_offset": -0.20806673401491915
+        },
+        {
+          "slope": 0.5581444442262762,
+          "offset": 0.002337411758761011,
+          "log_risk_offset": -0.2179519246522641
+        }
+      ]
+    },
+    {
+      "unit": "tcn-fold08",
+      "family": "tcn",
+      "architecture": {
+        "channels": 32,
+        "kernel": 3,
+        "dilations": [
+          1,
+          2,
+          4,
+          8
+        ],
+        "dropout": 0.1,
+        "lr": 0.001,
+        "weight_decay": 0.01,
+        "batch": 256,
+        "epochs": 12,
+        "patience": 3,
+        "branches": [
+          [
+            1,
+            96
+          ],
+          [
+            15,
+            96
+          ],
+          [
+            240,
+            42
+          ]
+        ]
+      },
+      "selected_epochs": 1,
+      "rows": [
+        53784,
+        49764,
+        3732
+      ],
+      "label_means": [
+        -5.910758271379667e-05,
+        -0.00024267144815027426,
+        -0.0014541783787954566,
+        -5.71031690812431,
+        -4.951999043089045,
+        -3.949731643350217
+      ],
+      "label_sd": [
+        0.005018742650815379,
+        0.009736055892311905,
+        0.023667601909583093,
+        0.5659196999393058,
+        0.5156410097609866,
+        0.39993215998406356
+      ],
+      "calibration": [
+        {
+          "slope": 0.38521101212427433,
+          "offset": 0.0001638099923864263,
+          "log_risk_offset": 0.001677529159857638
+        },
+        {
+          "slope": 0.10212493488214235,
+          "offset": 0.00021478895117227402,
+          "log_risk_offset": 0.011445745553726905
+        },
+        {
+          "slope": 0.0,
+          "offset": 0.002470782302557277,
+          "log_risk_offset": 0.08142374353757043
+        }
+      ]
+    },
+    {
+      "unit": "tcn-fold09",
+      "family": "tcn",
+      "architecture": {
+        "channels": 32,
+        "kernel": 3,
+        "dilations": [
+          1,
+          2,
+          4,
+          8
+        ],
+        "dropout": 0.1,
+        "lr": 0.001,
+        "weight_decay": 0.01,
+        "batch": 256,
+        "epochs": 12,
+        "patience": 3,
+        "branches": [
+          [
+            1,
+            96
+          ],
+          [
+            15,
+            96
+          ],
+          [
+            240,
+            42
+          ]
+        ]
+      },
+      "selected_epochs": 1,
+      "rows": [
+        57804,
+        53784,
+        3732
+      ],
+      "label_means": [
+        -5.003656256744589e-05,
+        -0.00019857572788474254,
+        -0.0011320034674947507,
+        -5.728304120527895,
+        -4.969521226909143,
+        -3.968395971506107
+      ],
+      "label_sd": [
+        0.004925348584316198,
+        0.009547795402231184,
+        0.02329135512281356,
+        0.5665291013890373,
+        0.5146468790740386,
+        0.3982883762730266
+      ],
+      "calibration": [
+        {
+          "slope": 0.0,
+          "offset": 0.00010633976506661005,
+          "log_risk_offset": -0.11369255931644862
+        },
+        {
+          "slope": 0.0,
+          "offset": 0.0005248602051831157,
+          "log_risk_offset": -0.12200199112231758
+        },
+        {
+          "slope": 0.24021692562449243,
+          "offset": 0.005435646036402529,
+          "log_risk_offset": -0.12064175680453948
+        }
+      ]
+    },
+    {
+      "unit": "xgboost-fold01-h1440",
+      "family": "xgboost",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.0025990642669085464,
+          "sd": 0.027660711943361477,
+          "rounds": 24
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -3.8292386274486487,
+          "sd": 0.4244393476754933,
+          "rounds": 4
+        }
+      ],
+      "calibration": {
+        "slope": 0.5581108616247396,
+        "offset": -0.004419547751569877,
+        "log_risk_offset": 0.008741794758166943
+      },
+      "rows": [
+        25632,
+        21600,
+        3744
+      ]
+    },
+    {
+      "unit": "xgboost-fold01-h240",
+      "family": "xgboost",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.0004241626287117807,
+          "sd": 0.011142178499053187,
+          "rounds": 24
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -4.8501283381554,
+          "sd": 0.5576713619546894,
+          "rounds": 38
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.0016639593142288626,
+        "log_risk_offset": -0.06615757889518736
+      },
+      "rows": [
+        25632,
+        21600,
+        3744
+      ]
+    },
+    {
+      "unit": "xgboost-fold01-h60",
+      "family": "xgboost",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.00010637849391180919,
+          "sd": 0.00568550730300049,
+          "rounds": 22
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -5.610570880598311,
+          "sd": 0.6070893949679691,
+          "rounds": 70
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.00011125633426541939,
+        "log_risk_offset": -0.08255624518325133
+      },
+      "rows": [
+        25632,
+        21600,
+        3744
+      ]
+    },
+    {
+      "unit": "xgboost-fold02-h1440",
+      "family": "xgboost",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.0012487437191321656,
+          "sd": 0.027163520475564286,
+          "rounds": 3
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -3.8574133429344184,
+          "sd": 0.4170402907131668,
+          "rounds": 28
+        }
+      ],
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.006859767926617272,
+        "log_risk_offset": -0.1416949751846357
+      },
+      "rows": [
+        29664,
+        25632,
+        3744
+      ]
+    },
+    {
+      "unit": "xgboost-fold02-h240",
+      "family": "xgboost",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.00021094708849692467,
+          "sd": 0.010861075220222269,
+          "rounds": 2
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -4.873531694716303,
+          "sd": 0.547230099247844,
+          "rounds": 66
+        }
+      ],
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.001188868778647583,
+        "log_risk_offset": -0.14723492633685398
+      },
+      "rows": [
+        29664,
+        25632,
+        3744
+      ]
+    },
+    {
+      "unit": "xgboost-fold02-h60",
+      "family": "xgboost",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -5.290201668907988e-05,
+          "sd": 0.005529746598133869,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -5.633315363934816,
+          "sd": 0.5970174301678259,
+          "rounds": 131
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.00044276331956603947,
+        "log_risk_offset": -0.10058481255152785
+      },
+      "rows": [
+        29664,
+        25632,
+        3744
+      ]
+    },
+    {
+      "unit": "xgboost-fold03-h1440",
+      "family": "xgboost",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.0008623719879784538,
+          "sd": 0.02613982583222506,
+          "rounds": 47
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -3.882870407596151,
+          "sd": 0.40963779339604844,
+          "rounds": 94
+        }
+      ],
+      "calibration": {
+        "slope": 0.9087823952048699,
+        "offset": 0.001993694031571627,
+        "log_risk_offset": -0.0025927070256068774
+      },
+      "rows": [
+        33684,
+        29664,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold03-h240",
+      "family": "xgboost",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.00013191800451193856,
+          "sd": 0.010501665491391945,
+          "rounds": 2
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -4.894168156291094,
+          "sd": 0.5363116933791326,
+          "rounds": 78
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.000875560440130883,
+        "log_risk_offset": -0.10160597822286821
+      },
+      "rows": [
+        33684,
+        29664,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold03-h60",
+      "family": "xgboost",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -3.132019325435106e-05,
+          "sd": 0.005353565463881492,
+          "rounds": 26
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -5.653655486517642,
+          "sd": 0.5863812144867755,
+          "rounds": 104
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.00014767747913073674,
+        "log_risk_offset": -0.10905601055188985
+      },
+      "rows": [
+        33684,
+        29664,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold04-h1440",
+      "family": "xgboost",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.00033967380897508497,
+          "sd": 0.02504589519627311,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -3.9254847297946673,
+          "sd": 0.4150265350850355,
+          "rounds": 93
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.005488723608597149,
+        "log_risk_offset": -0.17493291800529898
+      },
+      "rows": [
+        37704,
+        33684,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold04-h240",
+      "family": "xgboost",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -4.9842898848954836e-05,
+          "sd": 0.010126804521560622,
+          "rounds": 7
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -4.934535035081996,
+          "sd": 0.5367019911323978,
+          "rounds": 62
+        }
+      ],
+      "calibration": {
+        "slope": 0.7104422849038655,
+        "offset": 0.0004646415547503619,
+        "log_risk_offset": -0.21691480988962697
+      },
+      "rows": [
+        37704,
+        33684,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold04-h60",
+      "family": "xgboost",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -1.2572673303089097e-05,
+          "sd": 0.005172480562185116,
+          "rounds": 2
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -5.693161109204202,
+          "sd": 0.5853719311391692,
+          "rounds": 87
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.00022300749001205323,
+        "log_risk_offset": -0.1572118837649219
+      },
+      "rows": [
+        37704,
+        33684,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold05-h1440",
+      "family": "xgboost",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.0006616675843666162,
+          "sd": 0.02426798458541299,
+          "rounds": 7
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -3.956917037843877,
+          "sd": 0.4091232032527136,
+          "rounds": 44
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.002632240975026365,
+        "log_risk_offset": 0.0008509348883389833
+      },
+      "rows": [
+        41724,
+        37704,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold05-h240",
+      "family": "xgboost",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.00010895174552227622,
+          "sd": 0.009818843086075623,
+          "rounds": 2
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -4.964246690768789,
+          "sd": 0.5286196730816853,
+          "rounds": 59
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.000749828480976968,
+        "log_risk_offset": -0.1315456659932952
+      },
+      "rows": [
+        41724,
+        37704,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold05-h60",
+      "family": "xgboost",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -2.7623218525540883e-05,
+          "sd": 0.005009619422978981,
+          "rounds": 2
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -5.723903581961336,
+          "sd": 0.5789245290339889,
+          "rounds": 105
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.00017334126538242137,
+        "log_risk_offset": -0.12201416266162468
+      },
+      "rows": [
+        41724,
+        37704,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold06-h1440",
+      "family": "xgboost",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.00185808382335696,
+          "sd": 0.02453219789067697,
+          "rounds": 2
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -3.9459237853510274,
+          "sd": 0.41682430755759087,
+          "rounds": 86
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.013929532273336355,
+        "log_risk_offset": 0.07078206034290146
+      },
+      "rows": [
+        45744,
+        41724,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold06-h240",
+      "family": "xgboost",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.00030402780200060846,
+          "sd": 0.009845113248953832,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -4.951277278344917,
+          "sd": 0.5334928058189732,
+          "rounds": 99
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.002474811969801164,
+        "log_risk_offset": -0.013078350260613991
+      },
+      "rows": [
+        45744,
+        41724,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold06-h60",
+      "family": "xgboost",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -7.66126601147988e-05,
+          "sd": 0.005091051732762366,
+          "rounds": 3
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -5.7101605180659485,
+          "sd": 0.5830920498610835,
+          "rounds": 139
+        }
+      ],
+      "calibration": {
+        "slope": 0.0,
+        "offset": -0.000597553334318819,
+        "log_risk_offset": 0.0019988293939361412
+      },
+      "rows": [
+        45744,
+        41724,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold07-h1440",
+      "family": "xgboost",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.0016517631698850393,
+          "sd": 0.02409797170630331,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -3.952905436899667,
+          "sd": 0.40643536500300176,
+          "rounds": 3
+        }
+      ],
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.001632485759807989,
+        "log_risk_offset": -0.08233188920548029
+      },
+      "rows": [
+        49764,
+        45744,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold07-h240",
+      "family": "xgboost",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.00025798423948370403,
+          "sd": 0.009707794146199081,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -4.955945693623292,
+          "sd": 0.5229532903540329,
+          "rounds": 59
+        }
+      ],
+      "calibration": {
+        "slope": 0.505171782587843,
+        "offset": 0.0007080684637564344,
+        "log_risk_offset": -0.16070994083243795
+      },
+      "rows": [
+        49764,
+        45744,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold07-h60",
+      "family": "xgboost",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -6.463100429086402e-05,
+          "sd": 0.005014508236980762,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -5.713932784847317,
+          "sd": 0.5730402680195865,
+          "rounds": 95
+        }
+      ],
+      "calibration": {
+        "slope": 0.6779889145493712,
+        "offset": 0.00017923809159287504,
+        "log_risk_offset": -0.11266766982321696
+      },
+      "rows": [
+        49764,
+        45744,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold08-h1440",
+      "family": "xgboost",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.0014541783787954646,
+          "sd": 0.023667601909583055,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -3.9497316433502605,
+          "sd": 0.3999321599840636,
+          "rounds": 7
+        }
+      ],
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.002470782302557277,
+        "log_risk_offset": 0.09842294282686792
+      },
+      "rows": [
+        53784,
+        49764,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold08-h240",
+      "family": "xgboost",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.0002426714481502755,
+          "sd": 0.009736055892311916,
+          "rounds": 7
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -4.95199904308902,
+          "sd": 0.5156410097609849,
+          "rounds": 80
+        }
+      ],
+      "calibration": {
+        "slope": 0.7836977820992971,
+        "offset": 0.00014556260164395933,
+        "log_risk_offset": -0.06719087766634324
+      },
+      "rows": [
+        53784,
+        49764,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold08-h60",
+      "family": "xgboost",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -5.9107582713797064e-05,
+          "sd": 0.005018742650815344,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -5.7103169081243,
+          "sd": 0.5659196999393084,
+          "rounds": 115
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.00013511128173946432,
+        "log_risk_offset": -0.06122164263432461
+      },
+      "rows": [
+        53784,
+        49764,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold09-h1440",
+      "family": "xgboost",
+      "horizon": 1440,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.0011320034674947527,
+          "sd": 0.02329135512281349,
+          "rounds": 15
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -3.9683959715061348,
+          "sd": 0.39828837627302516,
+          "rounds": 114
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.00652607338873561,
+        "log_risk_offset": -0.06699516860559784
+      },
+      "rows": [
+        57804,
+        53784,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold09-h240",
+      "family": "xgboost",
+      "horizon": 240,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -0.00019857572788474365,
+          "sd": 0.009547795402231173,
+          "rounds": 1
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -4.9695212269091105,
+          "sd": 0.5146468790740367,
+          "rounds": 113
+        }
+      ],
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.0005248602051831157,
+        "log_risk_offset": -0.15988920918525062
+      },
+      "rows": [
+        57804,
+        53784,
+        3732
+      ]
+    },
+    {
+      "unit": "xgboost-fold09-h60",
+      "family": "xgboost",
+      "horizon": 60,
+      "heads": [
+        {
+          "file": "mean.ubj",
+          "mean": -5.0036562567446125e-05,
+          "sd": 0.004925348584316205,
+          "rounds": 24
+        },
+        {
+          "file": "logrisk.ubj",
+          "mean": -5.728304120527883,
+          "sd": 0.5665291013890377,
+          "rounds": 138
+        }
+      ],
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.000173118438565967,
+        "log_risk_offset": -0.12681970262835485
+      },
+      "rows": [
+        57804,
+        53784,
+        3732
+      ]
+    }
+  ],
+  "return_metrics": [
+    {
+      "id": "lightgbm-h60",
+      "zero_slope_blocks": 3,
+      "blocks": 9,
+      "raw": {
+        "rows": 35015,
+        "mean_forecast_bps": -1.0398124091139138,
+        "forecast_std_bps": 6.844390025302944,
+        "actual_std_bps": 41.31601521824484,
+        "mae_bps": 28.671705553614018,
+        "zero_mae_bps": 27.920542195711548,
+        "pearson_ic": -0.02843070048243058,
+        "spearman_ic": -0.026444185828814262,
+        "sign_accuracy_pct": 50.4526631443667,
+        "fixed_15bp_class_accuracy_pct": 41.30801085249179,
+        "fixed_15bp_balanced_accuracy_pct": 33.55157955448567,
+        "actual_class_pct": {
+          "-1": 29.58160788233614,
+          "0": 41.74211052406112,
+          "1": 28.67628159360274
+        },
+        "predicted_class_pct": {
+          "-1": 4.458089390261317,
+          "0": 94.01113808367842,
+          "1": 1.53077252606026
+        },
+        "top_bottom_return_spread_bps": -2.4948304886683266,
+        "flat_account_entry_gate_bps": 13.624999999999998,
+        "above_entry_gate_rows": 2404,
+        "above_entry_gate_mean_net_bps": -17.095606218605262,
+        "above_entry_gate_profitable_pct": 29.991680532445926,
+        "weighted_within_fold_ic_constants_zero": -0.016465907862462725,
+        "constant_forecast_blocks": 0,
+        "mse_skill_vs_zero": -0.03728820162124391,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -17.071464327347194,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 29.991680532445926,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "calibrated": {
+        "rows": 35015,
+        "mean_forecast_bps": -0.6935839871154039,
+        "forecast_std_bps": 7.679152255276325,
+        "actual_std_bps": 41.31601521824484,
+        "mae_bps": 28.832185798335,
+        "zero_mae_bps": 27.920542195711548,
+        "pearson_ic": -0.02307939511582973,
+        "spearman_ic": -0.004841238820560464,
+        "sign_accuracy_pct": 50.03569898614879,
+        "fixed_15bp_class_accuracy_pct": 41.13094388119378,
+        "fixed_15bp_balanced_accuracy_pct": 33.47673174440517,
+        "actual_class_pct": {
+          "-1": 29.58160788233614,
+          "0": 41.74211052406112,
+          "1": 28.67628159360274
+        },
+        "predicted_class_pct": {
+          "-1": 4.683706982721691,
+          "0": 93.12865914608025,
+          "1": 2.187633871198058
+        },
+        "top_bottom_return_spread_bps": -2.602033156420775,
+        "flat_account_entry_gate_bps": 13.624999999999998,
+        "above_entry_gate_rows": 2814,
+        "above_entry_gate_mean_net_bps": -16.358766672045455,
+        "above_entry_gate_profitable_pct": 29.8862828713575,
+        "weighted_within_fold_ic_constants_zero": -0.026494453493939345,
+        "constant_forecast_blocks": 3,
+        "mse_skill_vs_zero": -0.04326744076371236,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -16.33606829208334,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 29.8862828713575,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "constant_block_forecast_fraction": 0.30909610167071255
+    },
+    {
+      "id": "lightgbm-h240",
+      "zero_slope_blocks": 4,
+      "blocks": 9,
+      "raw": {
+        "rows": 34979,
+        "mean_forecast_bps": -1.7999349737588373,
+        "forecast_std_bps": 22.708949878510747,
+        "actual_std_bps": 78.67909526270195,
+        "mae_bps": 58.47254283109463,
+        "zero_mae_bps": 54.89226191252848,
+        "pearson_ic": -0.03577807086708067,
+        "spearman_ic": -0.03554395663446763,
+        "sign_accuracy_pct": 48.514823179622056,
+        "fixed_15bp_class_accuracy_pct": 25.57248634895223,
+        "fixed_15bp_balanced_accuracy_pct": 32.77100744696382,
+        "actual_class_pct": {
+          "-1": 38.74324594756854,
+          "0": 23.108150604648504,
+          "1": 38.14860344778295
+        },
+        "predicted_class_pct": {
+          "-1": 9.156922725063609,
+          "0": 81.40026873266817,
+          "1": 9.442808542268217
+        },
+        "top_bottom_return_spread_bps": -4.621111708549939,
+        "flat_account_entry_gate_bps": 13.999999999999998,
+        "above_entry_gate_rows": 6664,
+        "above_entry_gate_mean_net_bps": -13.621919974038773,
+        "above_entry_gate_profitable_pct": 40.95138055222089,
+        "weighted_within_fold_ic_constants_zero": -0.05975864452526826,
+        "constant_forecast_blocks": 0,
+        "mse_skill_vs_zero": -0.10402970305225234,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -13.594883463171538,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 40.96638655462185,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "calibrated": {
+        "rows": 34979,
+        "mean_forecast_bps": -2.4147985741050815,
+        "forecast_std_bps": 27.710406059858688,
+        "actual_std_bps": 78.67909526270195,
+        "mae_bps": 60.098137960090334,
+        "zero_mae_bps": 54.89226191252848,
+        "pearson_ic": -0.03119976717138287,
+        "spearman_ic": 0.004567839537060042,
+        "sign_accuracy_pct": 50.63609594328026,
+        "fixed_15bp_class_accuracy_pct": 27.77094828325567,
+        "fixed_15bp_balanced_accuracy_pct": 33.001825812734374,
+        "actual_class_pct": {
+          "-1": 38.74324594756854,
+          "0": 23.108150604648504,
+          "1": 38.14860344778295
+        },
+        "predicted_class_pct": {
+          "-1": 22.493496097658593,
+          "0": 67.75207981932016,
+          "1": 9.754424083021242
+        },
+        "top_bottom_return_spread_bps": -5.106216171132949,
+        "flat_account_entry_gate_bps": 13.999999999999998,
+        "above_entry_gate_rows": 11347,
+        "above_entry_gate_mean_net_bps": -14.275760835574506,
+        "above_entry_gate_profitable_pct": 40.336652859786724,
+        "weighted_within_fold_ic_constants_zero": -0.042864133186608,
+        "constant_forecast_blocks": 4,
+        "mse_skill_vs_zero": -0.14635254433170597,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -14.249491062673824,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 40.34546576187539,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "constant_block_forecast_fraction": 0.46107664598759257
+    },
+    {
+      "id": "lightgbm-h1440",
+      "zero_slope_blocks": 2,
+      "blocks": 9,
+      "raw": {
+        "rows": 34739,
+        "mean_forecast_bps": -18.133602069941713,
+        "forecast_std_bps": 49.53043841006071,
+        "actual_std_bps": 186.3802299827928,
+        "mae_bps": 154.11265879183762,
+        "zero_mae_bps": 143.26922474569554,
+        "pearson_ic": -0.11688691194459254,
+        "spearman_ic": -0.14169934392524963,
+        "sign_accuracy_pct": 49.05725553412591,
+        "fixed_15bp_class_accuracy_pct": 27.80160626385331,
+        "fixed_15bp_balanced_accuracy_pct": 30.6712762553152,
+        "actual_class_pct": {
+          "-1": 44.477388525864306,
+          "0": 7.182129594979705,
+          "1": 48.340481879155995
+        },
+        "predicted_class_pct": {
+          "-1": 48.04686375543337,
+          "0": 40.651717090301965,
+          "1": 11.301419154264659
+        },
+        "top_bottom_return_spread_bps": -95.85094022282081,
+        "flat_account_entry_gate_bps": 16.5,
+        "above_entry_gate_rows": 19018,
+        "above_entry_gate_mean_net_bps": -27.1254669302248,
+        "above_entry_gate_profitable_pct": 42.722683773267434,
+        "weighted_within_fold_ic_constants_zero": 0.039974083695444224,
+        "constant_forecast_blocks": 0,
+        "mse_skill_vs_zero": -0.1385190522427071,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -26.85064772134316,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 42.748974655589436,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "calibrated": {
+        "rows": 34739,
+        "mean_forecast_bps": -8.83730323258358,
+        "forecast_std_bps": 90.68921119281582,
+        "actual_std_bps": 186.3802299827928,
+        "mae_bps": 165.71271316026855,
+        "zero_mae_bps": 143.26922474569554,
+        "pearson_ic": -0.036902177311256744,
+        "spearman_ic": -0.04317460031463911,
+        "sign_accuracy_pct": 49.11194910619189,
+        "fixed_15bp_class_accuracy_pct": 45.11931834537551,
+        "fixed_15bp_balanced_accuracy_pct": 33.07243578104462,
+        "actual_class_pct": {
+          "-1": 44.477388525864306,
+          "0": 7.182129594979705,
+          "1": 48.340481879155995
+        },
+        "predicted_class_pct": {
+          "-1": 36.857710354356776,
+          "0": 1.7991306600650565,
+          "1": 61.34315898557817
+        },
+        "top_bottom_return_spread_bps": 38.817383964051245,
+        "flat_account_entry_gate_bps": 16.5,
+        "above_entry_gate_rows": 33967,
+        "above_entry_gate_mean_net_bps": -6.098535167295059,
+        "above_entry_gate_profitable_pct": 46.22427650366532,
+        "weighted_within_fold_ic_constants_zero": -0.003725021296894332,
+        "constant_forecast_blocks": 2,
+        "mse_skill_vs_zero": -0.2730489211851834,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -6.48524452602531,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 46.11829128271558,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "constant_block_forecast_fraction": 0.23213103428423384
+    },
+    {
+      "id": "xgboost-h60",
+      "zero_slope_blocks": 1,
+      "blocks": 9,
+      "raw": {
+        "rows": 35015,
+        "mean_forecast_bps": -0.7648159265518188,
+        "forecast_std_bps": 4.484316631239363,
+        "actual_std_bps": 41.31601521824484,
+        "mae_bps": 28.277341120528455,
+        "zero_mae_bps": 27.920542195711548,
+        "pearson_ic": -0.018212810175796568,
+        "spearman_ic": -0.030379129564734583,
+        "sign_accuracy_pct": 49.25317720976724,
+        "fixed_15bp_class_accuracy_pct": 41.48793374268171,
+        "fixed_15bp_balanced_accuracy_pct": 33.32920091005961,
+        "actual_class_pct": {
+          "-1": 29.58160788233614,
+          "0": 41.74211052406112,
+          "1": 28.67628159360274
+        },
+        "predicted_class_pct": {
+          "-1": 1.5536198771954877,
+          "0": 97.82093388547766,
+          "1": 0.6254462373268599
+        },
+        "top_bottom_return_spread_bps": -3.272796048558096,
+        "flat_account_entry_gate_bps": 13.624999999999998,
+        "above_entry_gate_rows": 963,
+        "above_entry_gate_mean_net_bps": -12.99212364371818,
+        "above_entry_gate_profitable_pct": 30.114226375908622,
+        "weighted_within_fold_ic_constants_zero": 0.006348180397082104,
+        "constant_forecast_blocks": 0,
+        "mse_skill_vs_zero": -0.015923766501408476,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -12.964177179725914,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 30.114226375908622,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "calibrated": {
+        "rows": 35015,
+        "mean_forecast_bps": 0.07188614457845688,
+        "forecast_std_bps": 5.488262748057563,
+        "actual_std_bps": 41.31601521824484,
+        "mae_bps": 28.38990943022162,
+        "zero_mae_bps": 27.920542195711548,
+        "pearson_ic": -0.01022178816268856,
+        "spearman_ic": -0.0038343176778393084,
+        "sign_accuracy_pct": 50.46694273882621,
+        "fixed_15bp_class_accuracy_pct": 41.390832500356986,
+        "fixed_15bp_balanced_accuracy_pct": 33.31002186124426,
+        "actual_class_pct": {
+          "-1": 29.58160788233614,
+          "0": 41.74211052406112,
+          "1": 28.67628159360274
+        },
+        "predicted_class_pct": {
+          "-1": 1.7535341996287306,
+          "0": 97.2754533771241,
+          "1": 0.9710124232471797
+        },
+        "top_bottom_return_spread_bps": -0.8700709783296403,
+        "flat_account_entry_gate_bps": 13.624999999999998,
+        "above_entry_gate_rows": 1257,
+        "above_entry_gate_mean_net_bps": -15.358798647780556,
+        "above_entry_gate_profitable_pct": 29.03739061256961,
+        "weighted_within_fold_ic_constants_zero": 0.007484490853586508,
+        "constant_forecast_blocks": 1,
+        "mse_skill_vs_zero": -0.02037811524440647,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -15.333045231994364,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 29.03739061256961,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "constant_block_forecast_fraction": 0.11515064972154791
+    },
+    {
+      "id": "xgboost-h240",
+      "zero_slope_blocks": 2,
+      "blocks": 9,
+      "raw": {
+        "rows": 34979,
+        "mean_forecast_bps": -3.6260077953338623,
+        "forecast_std_bps": 12.61868754511932,
+        "actual_std_bps": 78.67909526270195,
+        "mae_bps": 56.499736248668285,
+        "zero_mae_bps": 54.89226191252848,
+        "pearson_ic": -0.06758098818031853,
+        "spearman_ic": -0.03631010941160727,
+        "sign_accuracy_pct": 49.05800623231082,
+        "fixed_15bp_class_accuracy_pct": 24.508991108951083,
+        "fixed_15bp_balanced_accuracy_pct": 33.223893587834446,
+        "actual_class_pct": {
+          "-1": 38.74324594756854,
+          "0": 23.108150604648504,
+          "1": 38.14860344778295
+        },
+        "predicted_class_pct": {
+          "-1": 8.173475513879756,
+          "0": 89.27070528031105,
+          "1": 2.5558192058091995
+        },
+        "top_bottom_return_spread_bps": -17.52097637598779,
+        "flat_account_entry_gate_bps": 13.999999999999998,
+        "above_entry_gate_rows": 3957,
+        "above_entry_gate_mean_net_bps": -26.13429182374202,
+        "above_entry_gate_profitable_pct": 36.84609552691433,
+        "weighted_within_fold_ic_constants_zero": 0.029834657763247258,
+        "constant_forecast_blocks": 0,
+        "mse_skill_vs_zero": -0.04862712879299114,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -26.102858033902177,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 36.82082385645691,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "calibrated": {
+        "rows": 34979,
+        "mean_forecast_bps": -4.389755725860596,
+        "forecast_std_bps": 19.885283770164186,
+        "actual_std_bps": 78.67909526270195,
+        "mae_bps": 58.10159944267142,
+        "zero_mae_bps": 54.89226191252848,
+        "pearson_ic": -0.045133159212434604,
+        "spearman_ic": 0.006055351974717874,
+        "sign_accuracy_pct": 49.5783184196232,
+        "fixed_15bp_class_accuracy_pct": 27.053374882072102,
+        "fixed_15bp_balanced_accuracy_pct": 33.30480922268115,
+        "actual_class_pct": {
+          "-1": 38.74324594756854,
+          "0": 23.108150604648504,
+          "1": 38.14860344778295
+        },
+        "predicted_class_pct": {
+          "-1": 24.426084221961748,
+          "0": 72.96663712513222,
+          "1": 2.6072786529060292
+        },
+        "top_bottom_return_spread_bps": -9.47811166091463,
+        "flat_account_entry_gate_bps": 13.999999999999998,
+        "above_entry_gate_rows": 9931,
+        "above_entry_gate_mean_net_bps": -16.64105016492772,
+        "above_entry_gate_profitable_pct": 39.46228979961736,
+        "weighted_within_fold_ic_constants_zero": -0.000614934309074506,
+        "constant_forecast_blocks": 2,
+        "mse_skill_vs_zero": -0.08871551822158152,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -16.630564801999736,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 39.44215084080153,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "constant_block_forecast_fraction": 0.19311586952171303
+    },
+    {
+      "id": "xgboost-h1440",
+      "zero_slope_blocks": 3,
+      "blocks": 9,
+      "raw": {
+        "rows": 34739,
+        "mean_forecast_bps": -11.617240905761719,
+        "forecast_std_bps": 51.755991811648286,
+        "actual_std_bps": 186.3802299827928,
+        "mae_bps": 154.2449343838844,
+        "zero_mae_bps": 143.26922474569554,
+        "pearson_ic": -0.13942571920646304,
+        "spearman_ic": -0.1283589853882201,
+        "sign_accuracy_pct": 48.72333688361783,
+        "fixed_15bp_class_accuracy_pct": 28.512622700711017,
+        "fixed_15bp_balanced_accuracy_pct": 32.79764238257187,
+        "actual_class_pct": {
+          "-1": 44.477388525864306,
+          "0": 7.182129594979705,
+          "1": 48.340481879155995
+        },
+        "predicted_class_pct": {
+          "-1": 42.18889432626155,
+          "0": 40.59990212729209,
+          "1": 17.211203546446356
+        },
+        "top_bottom_return_spread_bps": -125.44888202165427,
+        "flat_account_entry_gate_bps": 16.5,
+        "above_entry_gate_rows": 20132,
+        "above_entry_gate_mean_net_bps": -33.678601054318214,
+        "above_entry_gate_profitable_pct": 44.05424200278164,
+        "weighted_within_fold_ic_constants_zero": 0.0454062751845609,
+        "constant_forecast_blocks": 0,
+        "mse_skill_vs_zero": -0.15604059698773898,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -33.43500673467044,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 44.05424200278164,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "calibrated": {
+        "rows": 34739,
+        "mean_forecast_bps": -1.8589524030685425,
+        "forecast_std_bps": 82.48028044421959,
+        "actual_std_bps": 186.3802299827928,
+        "mae_bps": 162.78561139246912,
+        "zero_mae_bps": 143.26922474569554,
+        "pearson_ic": -0.05664425970203357,
+        "spearman_ic": -0.040811893425384306,
+        "sign_accuracy_pct": 48.27139526180949,
+        "fixed_15bp_class_accuracy_pct": 42.92869685368031,
+        "fixed_15bp_balanced_accuracy_pct": 32.20140304041486,
+        "actual_class_pct": {
+          "-1": 44.477388525864306,
+          "0": 7.182129594979705,
+          "1": 48.340481879155995
+        },
+        "predicted_class_pct": {
+          "-1": 30.087221854399953,
+          "0": 5.305276490399838,
+          "1": 64.60750165520021
+        },
+        "top_bottom_return_spread_bps": 13.463361550063706,
+        "flat_account_entry_gate_bps": 16.5,
+        "above_entry_gate_rows": 28336,
+        "above_entry_gate_mean_net_bps": -23.528629860410568,
+        "above_entry_gate_profitable_pct": 44.159373235460194,
+        "weighted_within_fold_ic_constants_zero": -0.012403759544377679,
+        "constant_forecast_blocks": 3,
+        "mse_skill_vs_zero": -0.24561349720078596,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -23.882166127719046,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 44.03585544889893,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "constant_block_forecast_fraction": 0.3481965514263508
+    },
+    {
+      "id": "tcn-h60",
+      "zero_slope_blocks": 5,
+      "blocks": 9,
+      "raw": {
+        "rows": 35015,
+        "mean_forecast_bps": -1.2573124737651282,
+        "forecast_std_bps": 7.656342123402592,
+        "actual_std_bps": 41.31601521824484,
+        "mae_bps": 28.691927908953623,
+        "zero_mae_bps": 27.920542195711548,
+        "pearson_ic": -0.02526175420636014,
+        "spearman_ic": -0.01197255115262978,
+        "sign_accuracy_pct": 50.5354847922319,
+        "fixed_15bp_class_accuracy_pct": 42.2219048979009,
+        "fixed_15bp_balanced_accuracy_pct": 34.36631236977849,
+        "actual_class_pct": {
+          "-1": 29.58160788233614,
+          "0": 41.74211052406112,
+          "1": 28.67628159360274
+        },
+        "predicted_class_pct": {
+          "-1": 2.481793517064115,
+          "0": 94.71655004997858,
+          "1": 2.801656432957304
+        },
+        "top_bottom_return_spread_bps": -2.0776547217275496,
+        "flat_account_entry_gate_bps": 13.624999999999998,
+        "above_entry_gate_rows": 2613,
+        "above_entry_gate_mean_net_bps": -13.704482001701265,
+        "above_entry_gate_profitable_pct": 36.77765021048603,
+        "weighted_within_fold_ic_constants_zero": 0.011658495912666291,
+        "constant_forecast_blocks": 0,
+        "mse_skill_vs_zero": -0.04437775579734593,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -13.711331665570471,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 36.77765021048603,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "calibrated": {
+        "rows": 35015,
+        "mean_forecast_bps": -1.0375143396210014,
+        "forecast_std_bps": 5.229396611762606,
+        "actual_std_bps": 41.31601521824484,
+        "mae_bps": 28.416540040229666,
+        "zero_mae_bps": 27.920542195711548,
+        "pearson_ic": -0.03278653175137261,
+        "spearman_ic": -0.024412560940993405,
+        "sign_accuracy_pct": 48.987576752820225,
+        "fixed_15bp_class_accuracy_pct": 41.38797658146508,
+        "fixed_15bp_balanced_accuracy_pct": 33.3308563286558,
+        "actual_class_pct": {
+          "-1": 29.58160788233614,
+          "0": 41.74211052406112,
+          "1": 28.67628159360274
+        },
+        "predicted_class_pct": {
+          "-1": 3.1015279166071683,
+          "0": 96.89847208339283,
+          "1": 0.0
+        },
+        "top_bottom_return_spread_bps": -3.2490194018544583,
+        "flat_account_entry_gate_bps": 13.624999999999998,
+        "above_entry_gate_rows": 1501,
+        "above_entry_gate_mean_net_bps": -15.106798484672954,
+        "above_entry_gate_profitable_pct": 30.91272485009993,
+        "weighted_within_fold_ic_constants_zero": -0.017481391272141024,
+        "constant_forecast_blocks": 5,
+        "mse_skill_vs_zero": -0.024743146211499978,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -15.11819574499592,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 30.91272485009993,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "constant_block_forecast_fraction": 0.5393974011138084
+    },
+    {
+      "id": "tcn-h240",
+      "zero_slope_blocks": 3,
+      "blocks": 9,
+      "raw": {
+        "rows": 34979,
+        "mean_forecast_bps": 4.985865612060587,
+        "forecast_std_bps": 28.69535693223814,
+        "actual_std_bps": 78.67909526270195,
+        "mae_bps": 60.19138390489348,
+        "zero_mae_bps": 54.89226191252848,
+        "pearson_ic": -0.04396745988457781,
+        "spearman_ic": -0.03387361221695394,
+        "sign_accuracy_pct": 49.03799422510649,
+        "fixed_15bp_class_accuracy_pct": 31.993481803367736,
+        "fixed_15bp_balanced_accuracy_pct": 33.87950799489068,
+        "actual_class_pct": {
+          "-1": 38.74324594756854,
+          "0": 23.108150604648504,
+          "1": 38.14860344778295
+        },
+        "predicted_class_pct": {
+          "-1": 22.87658309271277,
+          "0": 43.21735898682066,
+          "1": 33.906057920466566
+        },
+        "top_bottom_return_spread_bps": -15.652352414092055,
+        "flat_account_entry_gate_bps": 13.999999999999998,
+        "above_entry_gate_rows": 20738,
+        "above_entry_gate_mean_net_bps": -16.24488034842111,
+        "above_entry_gate_profitable_pct": 39.91223840293181,
+        "weighted_within_fold_ic_constants_zero": 0.016340147452265433,
+        "constant_forecast_blocks": 0,
+        "mse_skill_vs_zero": -0.17031362692912477,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -16.25852171821578,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 39.86883981097502,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "calibrated": {
+        "rows": 34979,
+        "mean_forecast_bps": -1.6800918882349203,
+        "forecast_std_bps": 15.048457199147593,
+        "actual_std_bps": 78.67909526270195,
+        "mae_bps": 56.795686116034666,
+        "zero_mae_bps": 54.89226191252848,
+        "pearson_ic": -0.02147880973158795,
+        "spearman_ic": -0.005160686077014981,
+        "sign_accuracy_pct": 49.575459561451154,
+        "fixed_15bp_class_accuracy_pct": 26.776065639383628,
+        "fixed_15bp_balanced_accuracy_pct": 33.878652460025855,
+        "actual_class_pct": {
+          "-1": 38.74324594756854,
+          "0": 23.108150604648504,
+          "1": 38.14860344778295
+        },
+        "predicted_class_pct": {
+          "-1": 19.35732868292404,
+          "0": 78.66434146202008,
+          "1": 1.9783298550558905
+        },
+        "top_bottom_return_spread_bps": 0.8767255344786177,
+        "flat_account_entry_gate_bps": 13.999999999999998,
+        "above_entry_gate_rows": 9043,
+        "above_entry_gate_mean_net_bps": -12.129557949905232,
+        "above_entry_gate_profitable_pct": 41.16996571934093,
+        "weighted_within_fold_ic_constants_zero": -0.005594634246688894,
+        "constant_forecast_blocks": 3,
+        "mse_skill_vs_zero": -0.04483650885938317,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -12.086025526789967,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 41.18102399646135,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "constant_block_forecast_fraction": 0.30838503101861114
+    },
+    {
+      "id": "tcn-h1440",
+      "zero_slope_blocks": 4,
+      "blocks": 9,
+      "raw": {
+        "rows": 34739,
+        "mean_forecast_bps": 29.539171087858694,
+        "forecast_std_bps": 145.50218105175855,
+        "actual_std_bps": 186.3802299827928,
+        "mae_bps": 195.04541056870755,
+        "zero_mae_bps": 143.26922474569554,
+        "pearson_ic": -0.1303707047782326,
+        "spearman_ic": -0.10484254313904946,
+        "sign_accuracy_pct": 47.75036702265466,
+        "fixed_15bp_class_accuracy_pct": 41.120930366446935,
+        "fixed_15bp_balanced_accuracy_pct": 31.77427819164021,
+        "actual_class_pct": {
+          "-1": 44.477388525864306,
+          "0": 7.182129594979705,
+          "1": 48.340481879155995
+        },
+        "predicted_class_pct": {
+          "-1": 39.137568726791216,
+          "0": 8.065862575203662,
+          "1": 52.79656869800512
+        },
+        "top_bottom_return_spread_bps": -79.9477437767929,
+        "flat_account_entry_gate_bps": 16.5,
+        "above_entry_gate_rows": 31630,
+        "above_entry_gate_mean_net_bps": -30.58898221812703,
+        "above_entry_gate_profitable_pct": 44.603224786595,
+        "weighted_within_fold_ic_constants_zero": 0.016468205739542885,
+        "constant_forecast_blocks": 0,
+        "mse_skill_vs_zero": -0.8437679824231965,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -30.676615573934477,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 44.543155232374325,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "calibrated": {
+        "rows": 34739,
+        "mean_forecast_bps": -11.397585065303877,
+        "forecast_std_bps": 99.21362294878895,
+        "actual_std_bps": 186.3802299827928,
+        "mae_bps": 170.33285898183433,
+        "zero_mae_bps": 143.26922474569554,
+        "pearson_ic": -0.04181291242008291,
+        "spearman_ic": -0.057374772516837605,
+        "sign_accuracy_pct": 46.84936238809407,
+        "fixed_15bp_class_accuracy_pct": 42.00466334667089,
+        "fixed_15bp_balanced_accuracy_pct": 30.75964132102133,
+        "actual_class_pct": {
+          "-1": 44.477388525864306,
+          "0": 7.182129594979705,
+          "1": 48.340481879155995
+        },
+        "predicted_class_pct": {
+          "-1": 43.69152825354789,
+          "0": 3.4773597397737417,
+          "1": 52.831112006678374
+        },
+        "top_bottom_return_spread_bps": 21.148083374787717,
+        "flat_account_entry_gate_bps": 16.5,
+        "above_entry_gate_rows": 33384,
+        "above_entry_gate_mean_net_bps": -10.259901441986472,
+        "above_entry_gate_profitable_pct": 43.913251857177094,
+        "weighted_within_fold_ic_constants_zero": 0.0012540112237815677,
+        "constant_forecast_blocks": 4,
+        "mse_skill_vs_zero": -0.329210568257019,
+        "fixed_horizon_exact_unit_payoff_mean_bps": -10.331305131018617,
+        "fixed_horizon_exact_unit_payoff_profitable_pct": 43.874311047208245,
+        "payoff_note": "Hypothetical independently evaluated unit-notional entries with fixed horizon, exact side fees/slippage/funding; overlapping windows, no stops, not a portfolio backtest."
+      },
+      "constant_block_forecast_fraction": 0.4642620685684677
+    }
+  ],
+  "risk_metrics": [
+    {
+      "id": "lightgbm-h60",
+      "rows": 35015,
+      "risk_correlation": 0.7147392416269446,
+      "mean_risk_ratio": 0.9121307338956213,
+      "risk_mse_skill_vs_trailing": 0.17389773244504814
+    },
+    {
+      "id": "lightgbm-h240",
+      "rows": 34979,
+      "risk_correlation": 0.5998210998200111,
+      "mean_risk_ratio": 0.9090510917341625,
+      "risk_mse_skill_vs_trailing": 0.21581803945290878
+    },
+    {
+      "id": "lightgbm-h1440",
+      "rows": 34739,
+      "risk_correlation": 0.3704724803487813,
+      "mean_risk_ratio": 1.0329224101731398,
+      "risk_mse_skill_vs_trailing": -0.26796632158973566
+    },
+    {
+      "id": "xgboost-h60",
+      "rows": 35015,
+      "risk_correlation": 0.7236391058773182,
+      "mean_risk_ratio": 0.9114783356351904,
+      "risk_mse_skill_vs_trailing": 0.1884339116234336
+    },
+    {
+      "id": "xgboost-h240",
+      "rows": 34979,
+      "risk_correlation": 0.5963912267326239,
+      "mean_risk_ratio": 0.9254130588705927,
+      "risk_mse_skill_vs_trailing": 0.2304429347717981
+    },
+    {
+      "id": "xgboost-h1440",
+      "rows": 34739,
+      "risk_correlation": 0.39342000311695435,
+      "mean_risk_ratio": 1.0340958834033018,
+      "risk_mse_skill_vs_trailing": -0.2294944856871166
+    },
+    {
+      "id": "tcn-h60",
+      "rows": 35015,
+      "risk_correlation": 0.7228594528769818,
+      "mean_risk_ratio": 0.9152501416818909,
+      "risk_mse_skill_vs_trailing": 0.2056021261781742
+    },
+    {
+      "id": "tcn-h240",
+      "rows": 34979,
+      "risk_correlation": 0.6764073850913097,
+      "mean_risk_ratio": 0.9387766992392046,
+      "risk_mse_skill_vs_trailing": 0.35685608101088007
+    },
+    {
+      "id": "tcn-h1440",
+      "rows": 34739,
+      "risk_correlation": 0.6054945580824661,
+      "mean_risk_ratio": 1.0113932193834663,
+      "risk_mse_skill_vs_trailing": 0.12404587023048341
+    }
+  ],
+  "v3_trials": [
+    {
+      "id": "lightgbm-h1440-balanced",
+      "family": "lightgbm",
+      "horizon": 1440,
+      "profile": "balanced",
+      "baseline": {
+        "net_pnl": -80.38333405953892,
+        "gross_pnl": -30.107542616913676,
+        "fees": 41.706091423354245,
+        "slippage_cost": 8.341217983594783,
+        "funding_pnl": -0.22848203567622322,
+        "max_drawdown_pct": 8.827718170344058,
+        "fill_count": 25283,
+        "trade_count": 52
+      },
+      "stress_net": -85.63747237788232,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -59.15576157274825
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -61.31164357995442
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": 15.252649786464985
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": -12.794573205098914
+        }
+      ]
+    },
+    {
+      "id": "lightgbm-h1440-conservative",
+      "family": "lightgbm",
+      "horizon": 1440,
+      "profile": "conservative",
+      "baseline": {
+        "net_pnl": -47.68004309588548,
+        "gross_pnl": -19.897012668848376,
+        "fees": 23.313374616636924,
+        "slippage_cost": 4.6626747243568465,
+        "funding_pnl": 0.1930189139566677,
+        "max_drawdown_pct": 4.86903331051883,
+        "fill_count": 22127,
+        "trade_count": 52
+      },
+      "stress_net": -48.54892666889555,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -20.37055814055202
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -43.11391255509079
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": -11.358940631115388
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": -6.2746131481851535
+        }
+      ]
+    },
+    {
+      "id": "lightgbm-h1440-opportunistic",
+      "family": "lightgbm",
+      "horizon": 1440,
+      "profile": "opportunistic",
+      "baseline": {
+        "net_pnl": -54.77813588128197,
+        "gross_pnl": 20.35682812603927,
+        "fees": 60.88095357203172,
+        "slippage_cost": 12.176190917974287,
+        "funding_pnl": -2.0778195173152296,
+        "max_drawdown_pct": 12.05869921348515,
+        "fill_count": 28153,
+        "trade_count": 52
+      },
+      "stress_net": -81.57708671171099,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -63.433994685258654
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -49.98262876962315
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": 71.10125915972776
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 42.82974942082751
+        }
+      ]
+    },
+    {
+      "id": "lightgbm-h240-balanced",
+      "family": "lightgbm",
+      "horizon": 240,
+      "profile": "balanced",
+      "baseline": {
+        "net_pnl": -76.36302304242747,
+        "gross_pnl": -56.25307875266477,
+        "fees": 16.797301790077217,
+        "slippage_cost": 3.3594597954844367,
+        "funding_pnl": 0.046817295798949034,
+        "max_drawdown_pct": 9.482292830149012,
+        "fill_count": 11330,
+        "trade_count": 12
+      },
+      "stress_net": -78.85511487084682,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -61.718424123401405
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -12.201898598271896
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": -42.16853212785725
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 0.0
+        }
+      ]
+    },
+    {
+      "id": "lightgbm-h240-conservative",
+      "family": "lightgbm",
+      "horizon": 240,
+      "profile": "conservative",
+      "baseline": {
+        "net_pnl": -45.38803577594422,
+        "gross_pnl": -23.887907411500095,
+        "fees": 17.999569688435717,
+        "slippage_cost": 3.599913698807732,
+        "funding_pnl": 0.09935502279932712,
+        "max_drawdown_pct": 4.958469397500834,
+        "fill_count": 11033,
+        "trade_count": 12
+      },
+      "stress_net": -46.50591691346892,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -39.614861932573376
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -9.325778984572025
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": -25.84281181515462
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 0.0
+        }
+      ]
+    },
+    {
+      "id": "lightgbm-h240-opportunistic",
+      "family": "lightgbm",
+      "horizon": 240,
+      "profile": "opportunistic",
+      "baseline": {
+        "net_pnl": -107.294385047471,
+        "gross_pnl": -84.46259393361986,
+        "fees": 18.792374357077414,
+        "slippage_cost": 3.7584740267893157,
+        "funding_pnl": -0.28094272998440084,
+        "max_drawdown_pct": 14.364363587735035,
+        "fill_count": 11459,
+        "trade_count": 12
+      },
+      "stress_net": -107.98034323643526,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -74.50616720290816
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -19.645286729101826
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": -41.430036269659695
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 0.0
+        }
+      ]
+    },
+    {
+      "id": "lightgbm-h60-balanced",
+      "family": "lightgbm",
+      "horizon": 60,
+      "profile": "balanced",
+      "baseline": {
+        "net_pnl": -65.10184061266,
+        "gross_pnl": -52.03692491585148,
+        "fees": 10.96383526329854,
+        "slippage_cost": 2.1927665322901797,
+        "funding_pnl": 0.09168609878019958,
+        "max_drawdown_pct": 8.681659332642273,
+        "fill_count": 3118,
+        "trade_count": 4
+      },
+      "stress_net": -69.58303691120568,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -61.27771235249668
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -7.040447074674944
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": 0.0
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 0.0
+        }
+      ]
+    },
+    {
+      "id": "lightgbm-h60-conservative",
+      "family": "lightgbm",
+      "horizon": 60,
+      "profile": "conservative",
+      "baseline": {
+        "net_pnl": -40.679341848701824,
+        "gross_pnl": -24.15070326792386,
+        "fees": 13.926998991892445,
+        "slippage_cost": 2.785399556871234,
+        "funding_pnl": 0.18375996798571362,
+        "max_drawdown_pct": 4.791691163066436,
+        "fill_count": 2896,
+        "trade_count": 4
+      },
+      "stress_net": -39.164504193419475,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -38.349507046594226
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -15.167480470781811
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": 0.0
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 0.0
+        }
+      ]
+    },
+    {
+      "id": "lightgbm-h60-opportunistic",
+      "family": "lightgbm",
+      "horizon": 60,
+      "profile": "opportunistic",
+      "baseline": {
+        "net_pnl": -81.31132379080054,
+        "gross_pnl": -72.45385802242873,
+        "fees": 7.097440134776717,
+        "slippage_cost": 1.419487302416628,
+        "funding_pnl": -0.34053833117846327,
+        "max_drawdown_pct": 12.487055194766606,
+        "fill_count": 3283,
+        "trade_count": 4
+      },
+      "stress_net": -82.70751993836416,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -75.48269065393856
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -4.025315712311681
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": 0.0
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 0.0
+        }
+      ]
+    },
+    {
+      "id": "tcn-h1440-balanced",
+      "family": "tcn",
+      "horizon": 1440,
+      "profile": "balanced",
+      "baseline": {
+        "net_pnl": -91.29413744350768,
+        "gross_pnl": -15.85824831848625,
+        "fees": 63.32896118641962,
+        "slippage_cost": 12.665792078700077,
+        "funding_pnl": 0.5588641400982677,
+        "max_drawdown_pct": 9.885410093997079,
+        "fill_count": 32892,
+        "trade_count": 140
+      },
+      "stress_net": -94.96505788218519,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -72.67955245117889
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -67.53590608870536
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": -16.32397211564171
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": -73.7418827162021
+        }
+      ]
+    },
+    {
+      "id": "tcn-h1440-conservative",
+      "family": "tcn",
+      "horizon": 1440,
+      "profile": "conservative",
+      "baseline": {
+        "net_pnl": -46.878602211706834,
+        "gross_pnl": -7.982040387743151,
+        "fees": 32.570892850582844,
+        "slippage_cost": 6.5141784902953415,
+        "funding_pnl": 0.18850951691450218,
+        "max_drawdown_pct": 4.999845473147975,
+        "fill_count": 33582,
+        "trade_count": 140
+      },
+      "stress_net": -48.28198859502072,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -44.19778925802859
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -40.36120185322238
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": -26.168819130170732
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": -45.6524783541106
+        }
+      ]
+    },
+    {
+      "id": "tcn-h1440-opportunistic",
+      "family": "tcn",
+      "horizon": 1440,
+      "profile": "opportunistic",
+      "baseline": {
+        "net_pnl": -137.90013907641696,
+        "gross_pnl": -17.90870538539176,
+        "fees": 100.60312945438973,
+        "slippage_cost": 20.12062571178917,
+        "funding_pnl": 0.7323214751536979,
+        "max_drawdown_pct": 14.641524416735944,
+        "fill_count": 32420,
+        "trade_count": 140
+      },
+      "stress_net": -145.98229358278252,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -83.84548275892632
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -82.57743552487568
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": 93.17514442562924
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": -87.0171597028434
+        }
+      ]
+    },
+    {
+      "id": "tcn-h240-balanced",
+      "family": "tcn",
+      "horizon": 240,
+      "profile": "balanced",
+      "baseline": {
+        "net_pnl": -82.50935122358317,
+        "gross_pnl": -39.06289148442305,
+        "fees": 36.16962928133418,
+        "slippage_cost": 7.233925465636953,
+        "funding_pnl": -0.04290499218898493,
+        "max_drawdown_pct": 9.219498646756751,
+        "fill_count": 7085,
+        "trade_count": 51
+      },
+      "stress_net": -84.03425294123144,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -67.29420427670925
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -13.541268438898442
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": -34.51016465698365
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 0.0
+        }
+      ]
+    },
+    {
+      "id": "tcn-h240-conservative",
+      "family": "tcn",
+      "horizon": 240,
+      "profile": "conservative",
+      "baseline": {
+        "net_pnl": -46.31828406488728,
+        "gross_pnl": -16.55339564087405,
+        "fees": 24.843247628291277,
+        "slippage_cost": 4.968649360123671,
+        "funding_pnl": 0.0470085644017186,
+        "max_drawdown_pct": 4.891265782967346,
+        "fill_count": 6844,
+        "trade_count": 51
+      },
+      "stress_net": -45.231538130499416,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -40.81997748730123
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -3.3809466991025374
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": -15.688409239874773
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 0.0
+        }
+      ]
+    },
+    {
+      "id": "tcn-h240-opportunistic",
+      "family": "tcn",
+      "horizon": 240,
+      "profile": "opportunistic",
+      "baseline": {
+        "net_pnl": -91.47993490991973,
+        "gross_pnl": -36.526426730778006,
+        "fees": 45.17949505634631,
+        "slippage_cost": 9.035898646004068,
+        "funding_pnl": -0.7381144767913458,
+        "max_drawdown_pct": 13.54686300581069,
+        "fill_count": 7810,
+        "trade_count": 51
+      },
+      "stress_net": -88.86495445162984,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -75.0249059178384
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -48.373845616683184
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": -25.126145220512058
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 0.0
+        }
+      ]
+    },
+    {
+      "id": "tcn-h60-balanced",
+      "family": "tcn",
+      "horizon": 60,
+      "profile": "balanced",
+      "baseline": {
+        "net_pnl": -64.72335510298603,
+        "gross_pnl": -50.260967754016725,
+        "fees": 12.115336861181055,
+        "slippage_cost": 2.4230668696264064,
+        "funding_pnl": 0.07601638183814893,
+        "max_drawdown_pct": 7.738542817841876,
+        "fill_count": 1572,
+        "trade_count": 7
+      },
+      "stress_net": -48.33852032685593,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -64.72335510298603
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": 0.0
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": 0.0
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 0.0
+        }
+      ]
+    },
+    {
+      "id": "tcn-h60-conservative",
+      "family": "tcn",
+      "horizon": 60,
+      "profile": "conservative",
+      "baseline": {
+        "net_pnl": -39.36850129875825,
+        "gross_pnl": -24.580382051662816,
+        "fees": 12.361960269224783,
+        "slippage_cost": 2.47239180804089,
+        "funding_pnl": 0.04623283017023865,
+        "max_drawdown_pct": 4.322400331348223,
+        "fill_count": 1273,
+        "trade_count": 7
+      },
+      "stress_net": -31.392268415908234,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -39.36850129875825
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": 0.0
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": 0.0
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 0.0
+        }
+      ]
+    },
+    {
+      "id": "tcn-h60-opportunistic",
+      "family": "tcn",
+      "horizon": 60,
+      "profile": "opportunistic",
+      "baseline": {
+        "net_pnl": -89.48478631610658,
+        "gross_pnl": -78.09390916971117,
+        "fees": 9.542326855384053,
+        "slippage_cost": 1.9084645901376105,
+        "funding_pnl": 0.059914299126247364,
+        "max_drawdown_pct": 10.76584237679855,
+        "fill_count": 1775,
+        "trade_count": 7
+      },
+      "stress_net": -60.207442328350226,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -89.48478631610658
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": 0.0
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": 0.0
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 0.0
+        }
+      ]
+    },
+    {
+      "id": "xgboost-h1440-balanced",
+      "family": "xgboost",
+      "horizon": 1440,
+      "profile": "balanced",
+      "baseline": {
+        "net_pnl": -97.71549548774192,
+        "gross_pnl": -70.57759386527275,
+        "fees": 22.99927094123127,
+        "slippage_cost": 4.599853482469834,
+        "funding_pnl": 0.46122280123193765,
+        "max_drawdown_pct": 9.789652520632028,
+        "fill_count": 27068,
+        "trade_count": 62
+      },
+      "stress_net": -98.01594946026773,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -73.2160189507531
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -67.56024220783979
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": -46.4829981957738
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": -45.43612851996829
+        }
+      ]
+    },
+    {
+      "id": "xgboost-h1440-conservative",
+      "family": "xgboost",
+      "horizon": 1440,
+      "profile": "conservative",
+      "baseline": {
+        "net_pnl": -49.70269050221293,
+        "gross_pnl": -23.63323350505868,
+        "fees": 22.006426358958187,
+        "slippage_cost": 4.40128503545894,
+        "funding_pnl": 0.338254397262877,
+        "max_drawdown_pct": 4.974075152532313,
+        "fill_count": 19945,
+        "trade_count": 62
+      },
+      "stress_net": -49.78149267794811,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -14.232507894911691
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -44.191758320027816
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": -26.262147446581935
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": -23.8305633198039
+        }
+      ]
+    },
+    {
+      "id": "xgboost-h1440-opportunistic",
+      "family": "xgboost",
+      "horizon": 1440,
+      "profile": "opportunistic",
+      "baseline": {
+        "net_pnl": -154.84693249495024,
+        "gross_pnl": -108.4021077142201,
+        "fees": 38.55440425416342,
+        "slippage_cost": 7.710879766810736,
+        "funding_pnl": -0.1795407597559883,
+        "max_drawdown_pct": 15.95276557481158,
+        "fill_count": 27734,
+        "trade_count": 62
+      },
+      "stress_net": -153.95410504422205,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -95.50751965865038
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -65.45737726736445
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": -60.0647000555723
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": -31.301843147129034
+        }
+      ]
+    },
+    {
+      "id": "xgboost-h240-balanced",
+      "family": "xgboost",
+      "horizon": 240,
+      "profile": "balanced",
+      "baseline": {
+        "net_pnl": -72.58530752544777,
+        "gross_pnl": -57.4512788964556,
+        "fees": 12.67661659649904,
+        "slippage_cost": 2.535322744786844,
+        "funding_pnl": 0.077910712293706,
+        "max_drawdown_pct": 9.183356457918554,
+        "fill_count": 8950,
+        "trade_count": 8
+      },
+      "stress_net": -73.99813743576715,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -62.134865517299204
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": 3.852311335748027
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": -45.05329008837316
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": -7.22328448739097
+        }
+      ]
+    },
+    {
+      "id": "xgboost-h240-conservative",
+      "family": "xgboost",
+      "horizon": 240,
+      "profile": "conservative",
+      "baseline": {
+        "net_pnl": -42.06233494129867,
+        "gross_pnl": -27.502477994093603,
+        "fees": 12.199374428702477,
+        "slippage_cost": 2.43987461071545,
+        "funding_pnl": 0.07939209221285748,
+        "max_drawdown_pct": 4.912298456581497,
+        "fill_count": 8237,
+        "trade_count": 8
+      },
+      "stress_net": -40.83480485554594,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -36.571876426859376
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": -6.586388491332286
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": -32.388581517031184
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": -2.1341921318073673
+        }
+      ]
+    },
+    {
+      "id": "xgboost-h240-opportunistic",
+      "family": "xgboost",
+      "horizon": 240,
+      "profile": "opportunistic",
+      "baseline": {
+        "net_pnl": -100.14911305994144,
+        "gross_pnl": -82.22630835127407,
+        "fees": 14.959657004142409,
+        "slippage_cost": 2.9919305785651478,
+        "funding_pnl": 0.028782874040191954,
+        "max_drawdown_pct": 12.983607216488014,
+        "fill_count": 9596,
+        "trade_count": 8
+      },
+      "stress_net": -112.10794317436307,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -82.61183092054671
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": 32.95691542359441
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": -40.09847663059384
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": -18.845344924038272
+        }
+      ]
+    },
+    {
+      "id": "xgboost-h60-balanced",
+      "family": "xgboost",
+      "horizon": 60,
+      "profile": "balanced",
+      "baseline": {
+        "net_pnl": -68.14442242352789,
+        "gross_pnl": -61.50156926029332,
+        "fees": 5.470347340222245,
+        "slippage_cost": 1.09406885302862,
+        "funding_pnl": -0.0784369699837009,
+        "max_drawdown_pct": 8.045392461517421,
+        "fill_count": 1286,
+        "trade_count": 3
+      },
+      "stress_net": -61.35919231319053,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -63.75645448712305
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": 25.958681881844313
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": 0.0
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 0.0
+        }
+      ]
+    },
+    {
+      "id": "xgboost-h60-conservative",
+      "family": "xgboost",
+      "horizon": 60,
+      "profile": "conservative",
+      "baseline": {
+        "net_pnl": -30.152901675517228,
+        "gross_pnl": -20.579520776304896,
+        "fees": 8.014655083293714,
+        "slippage_cost": 1.602930810863371,
+        "funding_pnl": 0.044204994944751316,
+        "max_drawdown_pct": 4.104788460473808,
+        "fill_count": 1045,
+        "trade_count": 3
+      },
+      "stress_net": -25.101278140965064,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -32.187255349720544
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": 25.074230060338095
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": 0.0
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 0.0
+        }
+      ]
+    },
+    {
+      "id": "xgboost-h60-opportunistic",
+      "family": "xgboost",
+      "horizon": 60,
+      "profile": "opportunistic",
+      "baseline": {
+        "net_pnl": -99.13743205279661,
+        "gross_pnl": -93.6757328287503,
+        "fees": 4.171054112168935,
+        "slippage_cost": 0.834209885676349,
+        "funding_pnl": -0.4564352262010415,
+        "max_drawdown_pct": 11.515513060283526,
+        "fill_count": 1517,
+        "trade_count": 3
+      },
+      "stress_net": -88.23012321176816,
+      "months_reset": [
+        {
+          "period": "2026-04",
+          "net_pnl": -92.07231525093619
+        },
+        {
+          "period": "2026-05",
+          "net_pnl": 0.3822664729440248
+        },
+        {
+          "period": "2026-06",
+          "net_pnl": 0.0
+        },
+        {
+          "period": "2026-07",
+          "net_pnl": 0.0
+        }
+      ]
+    }
+  ],
+  "calibration_blocks": [
+    {
+      "unit": "lightgbm-fold01-h60",
+      "fold": 1,
+      "horizon": 60,
+      "calibration": {
+        "slope": 0.9109850163835534,
+        "offset": -0.0002179395624474547,
+        "log_risk_offset": -0.08982492369995532
+      },
+      "raw_ic": -0.06982767897898061,
+      "calibrated_ic": -0.06982767897898058
+    },
+    {
+      "unit": "lightgbm-fold01-h240",
+      "fold": 1,
+      "horizon": 240,
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.0014572700597509792,
+        "log_risk_offset": -0.09399843912132777
+      },
+      "raw_ic": -0.057814367710960574,
+      "calibrated_ic": -0.05781436771096056
+    },
+    {
+      "unit": "lightgbm-fold01-h1440",
+      "fold": 1,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.004520699120687138,
+        "log_risk_offset": 0.005528407281318426
+      },
+      "raw_ic": -0.10192787988524797,
+      "calibrated_ic": -0.10192787988524805
+    },
+    {
+      "unit": "xgboost-fold01-h60",
+      "fold": 1,
+      "horizon": 60,
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.00011125633426541939,
+        "log_risk_offset": -0.08255624518325133
+      },
+      "raw_ic": -0.0116813251892462,
+      "calibrated_ic": -0.011681325868857185
+    },
+    {
+      "unit": "xgboost-fold01-h240",
+      "fold": 1,
+      "horizon": 240,
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.0016639593142288626,
+        "log_risk_offset": -0.06615757889518736
+      },
+      "raw_ic": -0.08968071084024366,
+      "calibrated_ic": -0.08968070755411943
+    },
+    {
+      "unit": "xgboost-fold01-h1440",
+      "fold": 1,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.5581108616247396,
+        "offset": -0.004419547751569877,
+        "log_risk_offset": 0.008741794758166943
+      },
+      "raw_ic": -0.18415773292376977,
+      "calibrated_ic": -0.1841577322851597
+    },
+    {
+      "unit": "tcn-fold01",
+      "fold": 1,
+      "horizon": 60,
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.0003933113867622302,
+        "log_risk_offset": -0.04793469498542713
+      },
+      "raw_ic": -0.03186244103151507,
+      "calibrated_ic": -0.03186242788536078
+    },
+    {
+      "unit": "tcn-fold01",
+      "fold": 1,
+      "horizon": 240,
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.0009451746243499012,
+        "log_risk_offset": -0.07781896147486167
+      },
+      "raw_ic": -0.009586035550585808,
+      "calibrated_ic": -0.009586032288704338
+    },
+    {
+      "unit": "tcn-fold01",
+      "fold": 1,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.005120571005930452,
+        "log_risk_offset": -0.051924871765773206
+      },
+      "raw_ic": 0.04447422183017622,
+      "calibrated_ic": 0.04447421415905766
+    },
+    {
+      "unit": "lightgbm-fold02-h60",
+      "fold": 2,
+      "horizon": 60,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.00028946119183780077,
+        "log_risk_offset": -0.1121485277389227
+      },
+      "raw_ic": 0.11230119577591455,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "lightgbm-fold02-h240",
+      "fold": 2,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.001188868778647583,
+        "log_risk_offset": -0.18223144757454657
+      },
+      "raw_ic": 0.009033399892125586,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "lightgbm-fold02-h1440",
+      "fold": 2,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.009590096362935533,
+        "log_risk_offset": -0.12226198193465954
+      },
+      "raw_ic": 0.24991033227945325,
+      "calibrated_ic": 0.2499103322794533
+    },
+    {
+      "unit": "xgboost-fold02-h60",
+      "fold": 2,
+      "horizon": 60,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.00044276331956603947,
+        "log_risk_offset": -0.10058481255152785
+      },
+      "raw_ic": 0.15474581351145525,
+      "calibrated_ic": 0.15474581704068896
+    },
+    {
+      "unit": "xgboost-fold02-h240",
+      "fold": 2,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.001188868778647583,
+        "log_risk_offset": -0.14723492633685398
+      },
+      "raw_ic": 0.09422490303639085,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "xgboost-fold02-h1440",
+      "fold": 2,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.006859767926617272,
+        "log_risk_offset": -0.1416949751846357
+      },
+      "raw_ic": 0.3002788476761271,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "tcn-fold02",
+      "fold": 2,
+      "horizon": 60,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.00028946119183780077,
+        "log_risk_offset": -0.04390284787011689
+      },
+      "raw_ic": 0.041299572105046665,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "tcn-fold02",
+      "fold": 2,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.07301086569801073,
+        "offset": 0.0012982494584547857,
+        "log_risk_offset": -0.11045713733304252
+      },
+      "raw_ic": 0.05328473943617485,
+      "calibrated_ic": 0.05328476489836862
+    },
+    {
+      "unit": "tcn-fold02",
+      "fold": 2,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.20847998136471654,
+        "offset": 0.00930161809676016,
+        "log_risk_offset": -0.14514179843009734
+      },
+      "raw_ic": 0.2128777322342042,
+      "calibrated_ic": 0.212877722854155
+    },
+    {
+      "unit": "lightgbm-fold03-h60",
+      "fold": 3,
+      "horizon": 60,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.00016794560680381536,
+        "log_risk_offset": -0.1067507102493579
+      },
+      "raw_ic": -0.06963749527688191,
+      "calibrated_ic": -0.06963749527688197
+    },
+    {
+      "unit": "lightgbm-fold03-h240",
+      "fold": 3,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.9808618744417849,
+        "offset": 0.00018501301952336224,
+        "log_risk_offset": -0.07563635127113333
+      },
+      "raw_ic": -0.06518475929624762,
+      "calibrated_ic": -0.06518475929624762
+    },
+    {
+      "unit": "lightgbm-fold03-h1440",
+      "fold": 3,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.9981474133880189,
+        "offset": 0.0032894047683693626,
+        "log_risk_offset": -0.0058674686192876635
+      },
+      "raw_ic": -0.2137968514146321,
+      "calibrated_ic": -0.21379685141463237
+    },
+    {
+      "unit": "xgboost-fold03-h60",
+      "fold": 3,
+      "horizon": 60,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.00014767747913073674,
+        "log_risk_offset": -0.10905601055188985
+      },
+      "raw_ic": -0.052807788151713636,
+      "calibrated_ic": -0.05280778807222419
+    },
+    {
+      "unit": "xgboost-fold03-h240",
+      "fold": 3,
+      "horizon": 240,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.000875560440130883,
+        "log_risk_offset": -0.10160597822286821
+      },
+      "raw_ic": 0.07610800752422497,
+      "calibrated_ic": 0.07610800725157371
+    },
+    {
+      "unit": "xgboost-fold03-h1440",
+      "fold": 3,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.9087823952048699,
+        "offset": 0.001993694031571627,
+        "log_risk_offset": -0.0025927070256068774
+      },
+      "raw_ic": -0.12155203941906247,
+      "calibrated_ic": -0.12155203585880842
+    },
+    {
+      "unit": "tcn-fold03",
+      "fold": 3,
+      "horizon": 60,
+      "calibration": {
+        "slope": 0.24665489317570158,
+        "offset": 9.502967390474473e-05,
+        "log_risk_offset": -0.10970297555307784
+      },
+      "raw_ic": -0.015383230879469289,
+      "calibrated_ic": -0.015383239324024845
+    },
+    {
+      "unit": "tcn-fold03",
+      "fold": 3,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.20775645108799998,
+        "offset": 0.0002574988299676304,
+        "log_risk_offset": -0.0792676770748808
+      },
+      "raw_ic": -0.049536029314389364,
+      "calibrated_ic": -0.049536031545111325
+    },
+    {
+      "unit": "tcn-fold03",
+      "fold": 3,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.30136528502938703,
+        "offset": -0.00039961262068037616,
+        "log_risk_offset": -0.057362878989977384
+      },
+      "raw_ic": -0.36274307546265977,
+      "calibrated_ic": -0.36274309053711407
+    },
+    {
+      "unit": "lightgbm-fold04-h60",
+      "fold": 4,
+      "horizon": 60,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.00019042784001557512,
+        "log_risk_offset": -0.14288390323187627
+      },
+      "raw_ic": 0.015315006485752,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "lightgbm-fold04-h240",
+      "fold": 4,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.000728713949666034,
+        "log_risk_offset": -0.19749079227328092
+      },
+      "raw_ic": 0.054824430004736545,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "lightgbm-fold04-h1440",
+      "fold": 4,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.004298694058253397,
+        "log_risk_offset": -0.18484958836967968
+      },
+      "raw_ic": 0.08944570763963436,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "xgboost-fold04-h60",
+      "fold": 4,
+      "horizon": 60,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.00022300749001205323,
+        "log_risk_offset": -0.1572118837649219
+      },
+      "raw_ic": 0.01664519016034517,
+      "calibrated_ic": 0.016645193383176583
+    },
+    {
+      "unit": "xgboost-fold04-h240",
+      "fold": 4,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.7104422849038655,
+        "offset": 0.0004646415547503619,
+        "log_risk_offset": -0.21691480988962697
+      },
+      "raw_ic": 0.09214921080382915,
+      "calibrated_ic": 0.09214919786211302
+    },
+    {
+      "unit": "xgboost-fold04-h1440",
+      "fold": 4,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.005488723608597149,
+        "log_risk_offset": -0.17493291800529898
+      },
+      "raw_ic": -0.08015242451284124,
+      "calibrated_ic": -0.08015241775621007
+    },
+    {
+      "unit": "tcn-fold04",
+      "fold": 4,
+      "horizon": 60,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.00019042784001557512,
+        "log_risk_offset": -0.06901973018119101
+      },
+      "raw_ic": 0.053415007226590344,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "tcn-fold04",
+      "fold": 4,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.000728713949666034,
+        "log_risk_offset": -0.07392945155869857
+      },
+      "raw_ic": 0.040878555240386465,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "tcn-fold04",
+      "fold": 4,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.004298694058253397,
+        "log_risk_offset": -0.09869486510484737
+      },
+      "raw_ic": -0.07313718994973695,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "lightgbm-fold05-h60",
+      "fold": 5,
+      "horizon": 60,
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.00017110465951431604,
+        "log_risk_offset": -0.12521136941729738
+      },
+      "raw_ic": 0.016452596013084544,
+      "calibrated_ic": 0.016452596013084547
+    },
+    {
+      "unit": "lightgbm-fold05-h240",
+      "fold": 5,
+      "horizon": 240,
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.0007194722010588658,
+        "log_risk_offset": -0.1418536714626888
+      },
+      "raw_ic": -0.20751478102644144,
+      "calibrated_ic": -0.20751478102644155
+    },
+    {
+      "unit": "lightgbm-fold05-h1440",
+      "fold": 5,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.0,
+        "offset": -0.0034318169702145713,
+        "log_risk_offset": -0.10469514026659743
+      },
+      "raw_ic": 0.28705806426732183,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "xgboost-fold05-h60",
+      "fold": 5,
+      "horizon": 60,
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.00017334126538242137,
+        "log_risk_offset": -0.12201416266162468
+      },
+      "raw_ic": -0.045288833831734175,
+      "calibrated_ic": -0.045288832545232076
+    },
+    {
+      "unit": "xgboost-fold05-h240",
+      "fold": 5,
+      "horizon": 240,
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.000749828480976968,
+        "log_risk_offset": -0.1315456659932952
+      },
+      "raw_ic": -0.00759229279097627,
+      "calibrated_ic": -0.007592290999749791
+    },
+    {
+      "unit": "xgboost-fold05-h1440",
+      "fold": 5,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.002632240975026365,
+        "log_risk_offset": 0.0008509348883389833
+      },
+      "raw_ic": 0.16502669369255993,
+      "calibrated_ic": 0.1650266991620852
+    },
+    {
+      "unit": "tcn-fold05",
+      "fold": 5,
+      "horizon": 60,
+      "calibration": {
+        "slope": 0.36433437888435577,
+        "offset": -0.00021379555609962639,
+        "log_risk_offset": -0.06574552087564722
+      },
+      "raw_ic": -0.05246141511203444,
+      "calibrated_ic": -0.0524614013789697
+    },
+    {
+      "unit": "tcn-fold05",
+      "fold": 5,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.1329043798194935,
+        "offset": -0.0009404444800059085,
+        "log_risk_offset": -0.07414976950362684
+      },
+      "raw_ic": -0.03484346581141203,
+      "calibrated_ic": -0.03484346815689467
+    },
+    {
+      "unit": "tcn-fold05",
+      "fold": 5,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.0,
+        "offset": -0.0034318169702145713,
+        "log_risk_offset": -0.06870031832474766
+      },
+      "raw_ic": -0.06757383220397305,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "lightgbm-fold06-h60",
+      "fold": 6,
+      "horizon": 60,
+      "calibration": {
+        "slope": 0.43944940733520943,
+        "offset": -0.0005961696179744766,
+        "log_risk_offset": 0.0006904899879205395
+      },
+      "raw_ic": -0.018421399380780027,
+      "calibrated_ic": -0.018421399380779965
+    },
+    {
+      "unit": "lightgbm-fold06-h240",
+      "fold": 6,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.0,
+        "offset": -0.0023546781024884754,
+        "log_risk_offset": -0.03878206386528715
+      },
+      "raw_ic": -0.015867024318619086,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "lightgbm-fold06-h1440",
+      "fold": 6,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.014121151777907867,
+        "log_risk_offset": 0.1046362812524968
+      },
+      "raw_ic": 0.005078628191260375,
+      "calibrated_ic": 0.005078628191260235
+    },
+    {
+      "unit": "xgboost-fold06-h60",
+      "fold": 6,
+      "horizon": 60,
+      "calibration": {
+        "slope": 0.0,
+        "offset": -0.000597553334318819,
+        "log_risk_offset": 0.0019988293939361412
+      },
+      "raw_ic": -0.009868043178410958,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "xgboost-fold06-h240",
+      "fold": 6,
+      "horizon": 240,
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.002474811969801164,
+        "log_risk_offset": -0.013078350260613991
+      },
+      "raw_ic": 0.015753545314234403,
+      "calibrated_ic": 0.015753565541013523
+    },
+    {
+      "unit": "xgboost-fold06-h1440",
+      "fold": 6,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 1.0,
+        "offset": -0.013929532273336355,
+        "log_risk_offset": 0.07078206034290146
+      },
+      "raw_ic": -0.03231999584787836,
+      "calibrated_ic": -0.03232000005183793
+    },
+    {
+      "unit": "tcn-fold06",
+      "fold": 6,
+      "horizon": 60,
+      "calibration": {
+        "slope": 0.0,
+        "offset": -0.000597553334318819,
+        "log_risk_offset": 0.029816976002817075
+      },
+      "raw_ic": -0.007765280691211409,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "tcn-fold06",
+      "fold": 6,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.0,
+        "offset": -0.0023546781024884754,
+        "log_risk_offset": -0.017753464222758364
+      },
+      "raw_ic": 0.03695863038117305,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "tcn-fold06",
+      "fold": 6,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.0,
+        "offset": -0.014181658058091108,
+        "log_risk_offset": 0.0035320472916533507
+      },
+      "raw_ic": 0.15136082258490408,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "lightgbm-fold07-h60",
+      "fold": 7,
+      "horizon": 60,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.000203274862080087,
+        "log_risk_offset": -0.10911391331683884
+      },
+      "raw_ic": -0.016945635975273543,
+      "calibrated_ic": -0.01694563597527354
+    },
+    {
+      "unit": "lightgbm-fold07-h240",
+      "fold": 7,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.0005505384563777145,
+        "log_risk_offset": -0.13074511228211128
+      },
+      "raw_ic": -0.19455655759089135,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "lightgbm-fold07-h1440",
+      "fold": 7,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.004821042219094565,
+        "log_risk_offset": -0.04933951270655523
+      },
+      "raw_ic": 0.015553555791191965,
+      "calibrated_ic": 0.015553555791192013
+    },
+    {
+      "unit": "xgboost-fold07-h60",
+      "fold": 7,
+      "horizon": 60,
+      "calibration": {
+        "slope": 0.6779889145493712,
+        "offset": 0.00017923809159287504,
+        "log_risk_offset": -0.11266766982321696
+      },
+      "raw_ic": 0.026225129622230503,
+      "calibrated_ic": 0.026225112997162008
+    },
+    {
+      "unit": "xgboost-fold07-h240",
+      "fold": 7,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.505171782587843,
+        "offset": 0.0007080684637564344,
+        "log_risk_offset": -0.16070994083243795
+      },
+      "raw_ic": -0.08095397635640536,
+      "calibrated_ic": -0.08095399713063246
+    },
+    {
+      "unit": "xgboost-fold07-h1440",
+      "fold": 7,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.001632485759807989,
+        "log_risk_offset": -0.08233188920548029
+      },
+      "raw_ic": -0.144759581117624,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "tcn-fold07",
+      "fold": 7,
+      "horizon": 60,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.0001241362836394152,
+        "log_risk_offset": -0.11687252772385648
+      },
+      "raw_ic": 0.056238561970276345,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "tcn-fold07",
+      "fold": 7,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.07233759220839751,
+        "offset": 0.0006312938669783494,
+        "log_risk_offset": -0.20806673401491915
+      },
+      "raw_ic": 0.037967382084930175,
+      "calibrated_ic": 0.03796740546768277
+    },
+    {
+      "unit": "tcn-fold07",
+      "fold": 7,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.5581444442262762,
+        "offset": 0.002337411758761011,
+        "log_risk_offset": -0.2179519246522641
+      },
+      "raw_ic": -0.21236925730614098,
+      "calibrated_ic": -0.21236925248437627
+    },
+    {
+      "unit": "lightgbm-fold08-h60",
+      "fold": 8,
+      "horizon": 60,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 9.505591239369505e-05,
+        "log_risk_offset": -0.06433685960891733
+      },
+      "raw_ic": -0.07170552754459261,
+      "calibrated_ic": -0.07170552754459263
+    },
+    {
+      "unit": "lightgbm-fold08-h240",
+      "fold": 8,
+      "horizon": 240,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.00026654118275507764,
+        "log_risk_offset": -0.060639611725949116
+      },
+      "raw_ic": -0.0347637253543832,
+      "calibrated_ic": -0.0347637253543832
+    },
+    {
+      "unit": "lightgbm-fold08-h1440",
+      "fold": 8,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.36219893924035323,
+        "offset": 0.003053956867427211,
+        "log_risk_offset": 0.07142864870331289
+      },
+      "raw_ic": 0.1994986801371917,
+      "calibrated_ic": 0.19949868013719155
+    },
+    {
+      "unit": "xgboost-fold08-h60",
+      "fold": 8,
+      "horizon": 60,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.00013511128173946432,
+        "log_risk_offset": -0.06122164263432461
+      },
+      "raw_ic": 8.958721304388766e-05,
+      "calibrated_ic": 8.958721304388766e-05
+    },
+    {
+      "unit": "xgboost-fold08-h240",
+      "fold": 8,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.7836977820992971,
+        "offset": 0.00014556260164395933,
+        "log_risk_offset": -0.06719087766634324
+      },
+      "raw_ic": -0.011118545873497889,
+      "calibrated_ic": -0.011118543620277222
+    },
+    {
+      "unit": "xgboost-fold08-h1440",
+      "fold": 8,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.002470782302557277,
+        "log_risk_offset": 0.09842294282686792
+      },
+      "raw_ic": 0.3425617787585811,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "tcn-fold08",
+      "fold": 8,
+      "horizon": 60,
+      "calibration": {
+        "slope": 0.38521101212427433,
+        "offset": 0.0001638099923864263,
+        "log_risk_offset": 0.001677529159857638
+      },
+      "raw_ic": -0.05210614798015321,
+      "calibrated_ic": -0.05210615447563722
+    },
+    {
+      "unit": "tcn-fold08",
+      "fold": 8,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.10212493488214235,
+        "offset": 0.00021478895117227402,
+        "log_risk_offset": 0.011445745553726905
+      },
+      "raw_ic": -0.045822051735114736,
+      "calibrated_ic": -0.04582203304670287
+    },
+    {
+      "unit": "tcn-fold08",
+      "fold": 8,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.002470782302557277,
+        "log_risk_offset": 0.08142374353757043
+      },
+      "raw_ic": 0.12043299823885197,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "lightgbm-fold09-h60",
+      "fold": 9,
+      "horizon": 60,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.00010633976506661005,
+        "log_risk_offset": -0.11879268295867851
+      },
+      "raw_ic": -0.05922399501010714,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "lightgbm-fold09-h240",
+      "fold": 9,
+      "horizon": 240,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.0008521611278458289,
+        "log_risk_offset": -0.16231619613031034
+      },
+      "raw_ic": -0.009748474812270386,
+      "calibrated_ic": -0.009748474812270386
+    },
+    {
+      "unit": "lightgbm-fold09-h1440",
+      "fold": 9,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.006861342587660054,
+        "log_risk_offset": -0.0855322237319498
+      },
+      "raw_ic": -0.30270137016224496,
+      "calibrated_ic": -0.3027013701622448
+    },
+    {
+      "unit": "xgboost-fold09-h60",
+      "fold": 9,
+      "horizon": 60,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.000173118438565967,
+        "log_risk_offset": -0.12681970262835485
+      },
+      "raw_ic": -0.03351043689200452,
+      "calibrated_ic": -0.033510437769274586
+    },
+    {
+      "unit": "xgboost-fold09-h240",
+      "fold": 9,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.0005248602051831157,
+        "log_risk_offset": -0.15988920918525062
+      },
+      "raw_ic": 0.2516274131928899,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "xgboost-fold09-h1440",
+      "fold": 9,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 1.0,
+        "offset": 0.00652607338873561,
+        "log_risk_offset": -0.06699516860559784
+      },
+      "raw_ic": 0.23754683484909248,
+      "calibrated_ic": 0.23754680625246283
+    },
+    {
+      "unit": "tcn-fold09",
+      "fold": 9,
+      "horizon": 60,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.00010633976506661005,
+        "log_risk_offset": -0.11369255931644862
+      },
+      "raw_ic": 0.16056532944271457,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "tcn-fold09",
+      "fold": 9,
+      "horizon": 240,
+      "calibration": {
+        "slope": 0.0,
+        "offset": 0.0005248602051831157,
+        "log_risk_offset": -0.12200199112231758
+      },
+      "raw_ic": 0.1665139418350147,
+      "calibrated_ic": null
+    },
+    {
+      "unit": "tcn-fold09",
+      "fold": 9,
+      "horizon": 1440,
+      "calibration": {
+        "slope": 0.24021692562449243,
+        "offset": 0.005435646036402529,
+        "log_risk_offset": -0.12064175680453948
+      },
+      "raw_ic": 0.5335372540815857,
+      "calibrated_ic": 0.5335372746388738
+    }
+  ],
+  "counterfactual_example": [
+    [
+      "Gốc",
+      -30.152901675517228
+    ],
+    [
+      "Bỏ hiệu chỉnh return, cùng risk và actor",
+      -14.710616794288285
+    ],
+    [
+      "Cùng forecast, đổi so sánh giữ/thoát",
+      -21.485139398708498
+    ],
+    [
+      "Đóng khi hết horizon mà không còn edge",
+      -22.550105767283867
+    ],
+    [
+      "Raw return + đổi so sánh giữ/thoát",
+      -13.944784631022003
+    ]
+  ],
+  "serving": {
+    "fold": 1,
+    "decision": "2026-04-08T02:00:00+00:00",
+    "raw_history_minutes": 10080,
+    "raw_build_seconds": 0.8586063000257127,
+    "feature_abs_error": {
+      "static": 0.0,
+      "seq1": 0.0,
+      "seq15": 0.0,
+      "seq240": 0.0
+    },
+    "families": [
+      {
+        "unit": "xgboost-fold01-h60",
+        "native_artifact_bytes": 365142,
+        "raw_rebuild_prediction_abs_error": 0.0,
+        "single_request_p50_ms": 0.85265,
+        "single_request_p95_ms": 1.282675,
+        "repetitions": 50,
+        "cpu_threads": 1,
+        "process_rss_bytes": 268292096,
+        "rss_increase_over_imported_python_bytes": 234631168,
+        "peak_process_bytes": 268292096,
+        "input": "one ready feature tensor; excludes raw-bar transforms and I/O"
+      },
+      {
+        "unit": "xgboost-fold01-h240",
+        "native_artifact_bytes": 228080,
+        "raw_rebuild_prediction_abs_error": 0.0,
+        "single_request_p50_ms": 1.03755,
+        "single_request_p95_ms": 1.9134049999999996,
+        "repetitions": 50,
+        "cpu_threads": 1,
+        "process_rss_bytes": 266481664,
+        "rss_increase_over_imported_python_bytes": 233070592,
+        "peak_process_bytes": 266481664,
+        "input": "one ready feature tensor; excludes raw-bar transforms and I/O"
+      },
+      {
+        "unit": "xgboost-fold01-h1440",
+        "native_artifact_bytes": 85937,
+        "raw_rebuild_prediction_abs_error": 0.0,
+        "single_request_p50_ms": 0.9554,
+        "single_request_p95_ms": 1.3522549999999998,
+        "repetitions": 50,
+        "cpu_threads": 1,
+        "process_rss_bytes": 266240000,
+        "rss_increase_over_imported_python_bytes": 232660992,
+        "peak_process_bytes": 266240000,
+        "input": "one ready feature tensor; excludes raw-bar transforms and I/O"
+      },
+      {
+        "unit": "lightgbm-fold01-h60",
+        "native_artifact_bytes": 670436,
+        "raw_rebuild_prediction_abs_error": 0.0,
+        "single_request_p50_ms": 0.14234999999999998,
+        "single_request_p95_ms": 0.32460999999999984,
+        "repetitions": 50,
+        "cpu_threads": 1,
+        "process_rss_bytes": 159772672,
+        "rss_increase_over_imported_python_bytes": 126341120,
+        "peak_process_bytes": 175173632,
+        "input": "one ready feature tensor; excludes raw-bar transforms and I/O"
+      },
+      {
+        "unit": "lightgbm-fold01-h240",
+        "native_artifact_bytes": 416938,
+        "raw_rebuild_prediction_abs_error": 0.0,
+        "single_request_p50_ms": 0.2077,
+        "single_request_p95_ms": 0.31890999999999997,
+        "repetitions": 50,
+        "cpu_threads": 1,
+        "process_rss_bytes": 159215616,
+        "rss_increase_over_imported_python_bytes": 125575168,
+        "peak_process_bytes": 175001600,
+        "input": "one ready feature tensor; excludes raw-bar transforms and I/O"
+      },
+      {
+        "unit": "lightgbm-fold01-h1440",
+        "native_artifact_bytes": 171670,
+        "raw_rebuild_prediction_abs_error": 0.0,
+        "single_request_p50_ms": 0.2143,
+        "single_request_p95_ms": 0.387025,
+        "repetitions": 50,
+        "cpu_threads": 1,
+        "process_rss_bytes": 158916608,
+        "rss_increase_over_imported_python_bytes": 125460480,
+        "peak_process_bytes": 175230976,
+        "input": "one ready feature tensor; excludes raw-bar transforms and I/O"
+      },
+      {
+        "unit": "tcn-fold01",
+        "native_artifact_bytes": 478157,
+        "raw_rebuild_prediction_abs_error": 1.826345376581412e-09,
+        "single_request_p50_ms": 4.35825,
+        "single_request_p95_ms": 7.358044999999997,
+        "repetitions": 50,
+        "cpu_threads": 1,
+        "process_rss_bytes": 606007296,
+        "rss_increase_over_imported_python_bytes": 572407808,
+        "peak_process_bytes": 606007296,
+        "input": "one ready feature tensor; excludes raw-bar transforms and I/O"
+      }
+    ]
+  },
+  "source_evidence_hashes": {
+    "multiframe-model-v3\\results.json": "f0d07a57b41bc1deea84fe00b75f5ec6eac1e18fb3044179dcb8ae6be697e9c3",
+    "action-model-v2\\results.json": "140c0e3e5093dfc5869d9a9be49145bf5011f8d63ae09426dae9421384e62acc",
+    "prediction-action-diagnosis\\prediction-metrics.json": "e8f288aa68fb2d53ace4305f3d7cf667d779266837a4539c044c1c6333f9fc43",
+    "prediction-action-diagnosis\\action-comparisons.json": "5de737b8ad542e2fb325a7cfa1bb15bd071ff7e8d05ee55a99f53d5b223248a4"
+  }
+}
