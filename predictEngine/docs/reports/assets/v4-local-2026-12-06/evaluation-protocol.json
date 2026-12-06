@@ -1,0 +1,154 @@
+{
+  "cases": [
+    {
+      "target": "endpoint",
+      "mapping": "raw",
+      "profile": "conservative",
+      "actor": "v2_actor"
+    },
+    {
+      "target": "endpoint",
+      "mapping": "raw",
+      "profile": "balanced",
+      "actor": "v2_actor"
+    },
+    {
+      "target": "endpoint",
+      "mapping": "calibrated",
+      "profile": "conservative",
+      "actor": "v2_actor"
+    },
+    {
+      "target": "endpoint",
+      "mapping": "calibrated",
+      "profile": "balanced",
+      "actor": "v2_actor"
+    },
+    {
+      "target": "endpoint",
+      "mapping": "shrunk_zero",
+      "profile": "conservative",
+      "actor": "v2_actor"
+    },
+    {
+      "target": "endpoint",
+      "mapping": "shrunk_zero",
+      "profile": "balanced",
+      "actor": "v2_actor"
+    },
+    {
+      "target": "normalized",
+      "mapping": "raw",
+      "profile": "conservative",
+      "actor": "v2_actor"
+    },
+    {
+      "target": "normalized",
+      "mapping": "raw",
+      "profile": "balanced",
+      "actor": "v2_actor"
+    },
+    {
+      "target": "normalized",
+      "mapping": "calibrated",
+      "profile": "conservative",
+      "actor": "v2_actor"
+    },
+    {
+      "target": "normalized",
+      "mapping": "calibrated",
+      "profile": "balanced",
+      "actor": "v2_actor"
+    },
+    {
+      "target": "normalized",
+      "mapping": "shrunk_zero",
+      "profile": "conservative",
+      "actor": "v2_actor"
+    },
+    {
+      "target": "normalized",
+      "mapping": "shrunk_zero",
+      "profile": "balanced",
+      "actor": "v2_actor"
+    },
+    {
+      "target": "endpoint",
+      "mapping": "raw",
+      "profile": "conservative",
+      "actor": "finite_barrier"
+    },
+    {
+      "target": "endpoint",
+      "mapping": "raw",
+      "profile": "balanced",
+      "actor": "finite_barrier"
+    },
+    {
+      "target": "endpoint",
+      "mapping": "calibrated",
+      "profile": "conservative",
+      "actor": "finite_barrier"
+    },
+    {
+      "target": "endpoint",
+      "mapping": "calibrated",
+      "profile": "balanced",
+      "actor": "finite_barrier"
+    },
+    {
+      "target": "endpoint",
+      "mapping": "shrunk_zero",
+      "profile": "conservative",
+      "actor": "finite_barrier"
+    },
+    {
+      "target": "endpoint",
+      "mapping": "shrunk_zero",
+      "profile": "balanced",
+      "actor": "finite_barrier"
+    },
+    {
+      "target": "barrier_payoff",
+      "mapping": "raw",
+      "profile": "conservative",
+      "actor": "finite_barrier"
+    },
+    {
+      "target": "barrier_payoff",
+      "mapping": "raw",
+      "profile": "balanced",
+      "actor": "finite_barrier"
+    },
+    {
+      "target": "barrier_payoff",
+      "mapping": "calibrated",
+      "profile": "conservative",
+      "actor": "finite_barrier"
+    },
+    {
+      "target": "barrier_payoff",
+      "mapping": "calibrated",
+      "profile": "balanced",
+      "actor": "finite_barrier"
+    },
+    {
+      "target": "barrier_payoff",
+      "mapping": "shrunk_zero",
+      "profile": "conservative",
+      "actor": "finite_barrier"
+    },
+    {
+      "target": "barrier_payoff",
+      "mapping": "shrunk_zero",
+      "profile": "balanced",
+      "actor": "finite_barrier"
+    }
+  ],
+  "barrier_sizing": "argmax LONG/SHORT expected net; x=min(vol/DD cap, net/(lambda*risk^2)); no fixed 25%",
+  "finite_endpoint_control": "signed endpoint return minus 2*(fee+slip), same finite barrier actor; proxy not barrier-trained payoff",
+  "stress": "same fitted models; net forecast subtracts 2*extra_slip for finite actor; actual ledger exact; V2 actor reoptimizes costs",
+  "comparison_limits": "finite actor changes holding/sizing semantics; compare its endpoint control before attributing effects to labels",
+  "monthly": "independent resets to 1000 USDT, starts flat",
+  "folds": "marked-equity contribution of continuous account, boundary event belongs to following period"
+}

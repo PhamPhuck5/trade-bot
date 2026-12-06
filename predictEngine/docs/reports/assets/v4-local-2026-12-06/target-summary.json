@@ -1,0 +1,26 @@
+{
+  "rows": 60971,
+  "static_columns": 404,
+  "funding_settlements": 636,
+  "valid_sigma": 60947,
+  "barriers": [
+    {
+      "side": "LONG",
+      "rows": 60935,
+      "mean_net_payoff": -0.0012683259033713452,
+      "positive_fraction": 0.32815294986460986,
+      "tp_count": 8114,
+      "sl_count": 19290,
+      "timeout_count": 33531
+    },
+    {
+      "side": "SHORT",
+      "rows": 60935,
+      "mean_net_payoff": -0.0011656502627749579,
+      "positive_fraction": 0.3411832280298679,
+      "tp_count": 8826,
+      "sl_count": 18253,
+      "timeout_count": 33856
+    }
+  ]
+}

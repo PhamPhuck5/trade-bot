@@ -1,0 +1,162 @@
+{
+  "status": "passed",
+  "head_unchanged": "02a77ba685a4176d85f8a79dac211054e0413d4b",
+  "inputs_verified": 16,
+  "v3_producers_unchanged": 10,
+  "v2_ledger_files_unchanged": 5,
+  "native_models_cpu_verified": 36,
+  "native_cpu_max_abs_error": 0.0,
+  "capital_replays_reconciled": 144,
+  "barrier_actual_trades_matched_to_label": 14,
+  "max_barrier_unit_payoff_error": 4.683753385137379e-17,
+  "test_results": "..................                                                       [100%]\n18 passed in 5.38s",
+  "oos": "SEALED_NOT_EVALUATED",
+  "downloads": 0,
+  "commits": 0,
+  "native_details": [
+    {
+      "unit": "barrier_long-fold01",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_long-fold02",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_long-fold03",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_long-fold04",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_long-fold05",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_long-fold06",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_long-fold07",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_long-fold08",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_long-fold09",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_short-fold01",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_short-fold02",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_short-fold03",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_short-fold04",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_short-fold05",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_short-fold06",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_short-fold07",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_short-fold08",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "barrier_short-fold09",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "endpoint-fold01",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "endpoint-fold02",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "endpoint-fold03",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "endpoint-fold04",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "endpoint-fold05",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "endpoint-fold06",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "endpoint-fold07",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "endpoint-fold08",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "endpoint-fold09",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "normalized-fold01",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "normalized-fold02",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "normalized-fold03",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "normalized-fold04",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "normalized-fold05",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "normalized-fold06",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "normalized-fold07",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "normalized-fold08",
+      "max_abs_error": 0.0
+    },
+    {
+      "unit": "normalized-fold09",
+      "max_abs_error": 0.0
+    }
+  ]
+}

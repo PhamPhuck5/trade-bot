@@ -1,0 +1,70 @@
+{
+  "inputs": {
+    "D:\\AIproject\\predict-engine\\experiments\\62cc731ed40ac53f86d513ea\\oos-seal.json": "7958c8f4004fff549069302f838669d9f2695902914e90a2a0f58cec58938a99",
+    "C:\\Users\\ADMIN\\.codex\\worktrees\\historian-paper-check\\trade-bot-source\\predictEngine\\config\\multiframe_model_v3.json": "9d3bd55365b374ead183e8897aeb782eeb0f469d056f42d78194eba1ef25cbd7",
+    "C:\\Users\\ADMIN\\Documents\\Codex\\2026-12-05\\referenced-chatgpt-conversation-this-is-an\\outputs\\multiframe-model-v3\\results.json": "f0d07a57b41bc1deea84fe00b75f5ec6eac1e18fb3044179dcb8ae6be697e9c3",
+    "C:\\Users\\ADMIN\\Documents\\Codex\\2026-12-05\\referenced-chatgpt-conversation-this-is-an\\outputs\\multiframe-model-v3\\fit-freeze.json": "4cfd4577d3da2e9754d809a19e3cf8e3aac7c44bb21f340ff126927ee7300a09",
+    "C:\\Users\\ADMIN\\Documents\\Codex\\2026-12-05\\referenced-chatgpt-conversation-this-is-an\\work\\multiframe-model-v3\\static.npy": "7dc219036ecaba96d1e718eace22ca6f2ec73ea1b0e0679137c205379fe7ebc6",
+    "C:\\Users\\ADMIN\\Documents\\Codex\\2026-12-05\\referenced-chatgpt-conversation-this-is-an\\work\\multiframe-model-v3\\times.npy": "798d5597529e49da4f8de03f516eb24c3fbae5279e9415e063842fd072bdfbe8",
+    "C:\\Users\\ADMIN\\Documents\\Codex\\2026-12-05\\referenced-chatgpt-conversation-this-is-an\\work\\multiframe-model-v3\\labels.npz": "15f3be6354fbe297ac995fc7f883e04f08df195a23dd35957127567a421ef62b",
+    "C:\\Users\\ADMIN\\Documents\\Codex\\2026-12-05\\referenced-chatgpt-conversation-this-is-an\\work\\multiframe-model-v3\\prices.npz": "d8d9c84ff739b2fb335a5d08c1d28d9a429fdf3844ab87edb4eb53ed96af577f",
+    "D:\\AIproject\\predict-engine\\experiments\\62cc731ed40ac53f86d513ea\\fold-manifest.json": "a7671902736b3ff402076b132c1104dd80d43840cacffb0c653ee04c24e91934",
+    "D:\\AIproject\\historian\\exports\\198d7990-de7b-4866-b472-a33c206e8b01\\funding\\exchange=binance\\market_type=usd_m_perpetual\\symbol=BTCUSDT\\year=2026\\month=01\\part-00000.parquet": "3e7939f9eb88d9081e402f12d0454c34ba3b6001260ecea3ab34f107af83c585",
+    "D:\\AIproject\\historian\\exports\\198d7990-de7b-4866-b472-a33c206e8b01\\funding\\exchange=binance\\market_type=usd_m_perpetual\\symbol=BTCUSDT\\year=2026\\month=02\\part-00000.parquet": "04eed572ea6b7236545aeb7c29e2340805ebbc4ce3e220f57c0932ac71d9ce06",
+    "D:\\AIproject\\historian\\exports\\198d7990-de7b-4866-b472-a33c206e8b01\\funding\\exchange=binance\\market_type=usd_m_perpetual\\symbol=BTCUSDT\\year=2026\\month=03\\part-00000.parquet": "cfc511dded38c3b4a1fa2f6d8a079053504db422167346930628fa96dc0cce67",
+    "D:\\AIproject\\historian\\exports\\198d7990-de7b-4866-b472-a33c206e8b01\\funding\\exchange=binance\\market_type=usd_m_perpetual\\symbol=BTCUSDT\\year=2026\\month=04\\part-00000.parquet": "1e220a771c9391a05dc78db3d07c034fdbbd456c48386af2c24f795b349a4cf4",
+    "D:\\AIproject\\historian\\exports\\198d7990-de7b-4866-b472-a33c206e8b01\\funding\\exchange=binance\\market_type=usd_m_perpetual\\symbol=BTCUSDT\\year=2026\\month=05\\part-00000.parquet": "efda581afac194d4f5d3d75b55834267b20dbc1b51bd2772d3648bd37b71fe48",
+    "D:\\AIproject\\historian\\exports\\198d7990-de7b-4866-b472-a33c206e8b01\\funding\\exchange=binance\\market_type=usd_m_perpetual\\symbol=BTCUSDT\\year=2026\\month=06\\part-00000.parquet": "f9d49ba8ac7cdbdfde7d3ae682d650a2059106225f43b2010d52fd95be890fd8",
+    "D:\\AIproject\\historian\\exports\\198d7990-de7b-4866-b472-a33c206e8b01\\funding\\exchange=binance\\market_type=usd_m_perpetual\\symbol=BTCUSDT\\year=2026\\month=07\\part-00000.parquet": "81aa83257dd73e5bb8d89a500db44d5b7a7feee3cb057554146a33c0aa05e0f2"
+  },
+  "target_training_code": {
+    "targets.py": "0de85ab3430d134c7df19300fe5b937e15bb88ead89bd50c5f1d6adbbc0de8f2",
+    "training.py": "92f563d37bc05980dc5fd2226768ed28d904d7baba0b5ee519bf011d77d80631"
+  },
+  "protocol": {
+    "family": "xgboost",
+    "horizon": 60,
+    "features": 404,
+    "purge_minutes": 1441,
+    "inner_tail_days": 14,
+    "tp": 1.5,
+    "sl": 1.0,
+    "sigma": "trailing 60 observed VWAP log-return RSS, floor 1bp",
+    "exit": "next minute after observed hit, timeout t+61",
+    "sampling": "same V3 five-minute decisions",
+    "models": [
+      "endpoint",
+      "normalized",
+      "barrier_long",
+      "barrier_short"
+    ],
+    "funding_clock": "original settlement timestamp in fractional UTC minutes; never floor",
+    "calibration": [
+      "raw",
+      "calibrated",
+      "shrunk_zero"
+    ],
+    "profiles": [
+      "conservative",
+      "balanced"
+    ],
+    "oos": "SEALED_NOT_EVALUATED",
+    "market_downloads": 0,
+    "xgboost_params": {
+      "tree_method": "hist",
+      "device": "cuda",
+      "max_depth": 6,
+      "eta": 0.03,
+      "min_child_weight": 30,
+      "lambda": 10,
+      "subsample": 0.8,
+      "colsample_bytree": 0.8,
+      "max_bin": 128,
+      "nthread": 4,
+      "seed": 42
+    },
+    "max_rounds": 800,
+    "patience": 18
+  },
+  "fingerprint": "55aa41bd842af71582be6e9d5bc37c66bca0687342dc17a1034433297338605c"
+}
